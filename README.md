@@ -61,6 +61,35 @@ Five readable workflow skills are available: `visual-manipulation`, `goal-decomp
 
 The default RGB executor uses `target_locked_approach_v2`: the brain chooses the task and current-image target; the motor controller approaches that same target and executes the operation. `initialize.control` declares the protocol. Set `MAS_LOCAL_MANIPULATION=0` for the previous explicit-navigation behavior. See [coordination, limits and validation](docs/local_manipulation.md).
 
+### Astra joint control in OmniGibson
+
+Start the simulator with `--arm-executor astra` to delegate every arm manipulation,
+including release, to a fresh native `gpt-6.2-astra` Codex CLI thread. Attach the usual
+outer controller to this episode's bridge. The simulator worker needs a configured Codex
+CLI with access to this model. The tested CLI version is 0.169.1.
+For a frozen batch, set `"arm_executor": "astra"` in its manifest.
+
+```bash
+PYTHONPATH=src python -m manipulation_agent.vision_cli \
+  --backend omnigibson --policy serve --arm-executor astra --agent-profile minimal \
+  --task turning_on_radio --instance 301 --unbounded-episode --output /path/to/new-episode
+```
+
+The parent passes the primitive, options and current RGB pixel. Within that action,
+the same thread receives four labeled RGB views, measured joint and finger positions,
+limits, the end-effector pose relative to the base, and gripper feedback. It returns
+absolute position setpoints for the robot's default arm (radians) and fingers (meters).
+Each command holds for 1–30 control ticks through `q_to_action` and `env.step`. The
+agent can issue another command after observing the result. The episode's existing
+budget and cancellation policy apply. Setpoints persist across parent actions.
+
+Use explicit `navigate_to` for base approaches. Navigation, look and wait use their
+existing executors. Native finger contacts trigger OmniGibson's assisted grasp. The
+motor receipt distinguishes agent-reported completion from independent task scoring.
+`arm_control.jsonl` joins image references, model thread, model latency and usage,
+measured state, commands and physics steps to the parent's request ID. The benchmark robot clock still charges its
+standard manipulation cost. Use physics-step deltas for measured simulated motion time.
+
 ## Installation and execution
 
 Python >=3.11 is required. The CPU core does not require simulator packages:

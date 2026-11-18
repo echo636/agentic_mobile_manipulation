@@ -110,7 +110,8 @@ class VisionHarness:
         self.surround = SurroundJobs(self)
         self.catalog = {t['name']: t for t in tool_specs(
             profile, rgb_reference_review=rgb_reference_review, require_intent=require_tool_intent,
-            scheduling_mode=scheduling_mode, planning_mode=planning_mode)}
+            scheduling_mode=scheduling_mode, planning_mode=planning_mode,
+            arm_executor=getattr(backend, 'arm_executor', 'ideal'))}
         self.cache,self.evidence={},{}
         self.rgb_reference_review = rgb_reference_review
         self._published_rgb = {}
@@ -188,6 +189,9 @@ class VisionHarness:
                 'Select the visible target directly; the robot can approach it before manipulating it.'
                 if self.backend.local_manipulation else
                 'Move within reach with navigate_to before manipulating a target.'}
+        if getattr(self.backend, 'arm_executor', 'ideal') == 'astra':
+            result['control'] = {'manipulation': 'Move within reach with navigate_to. Each arm action starts '
+                'a fresh joint-control agent. Check its reported result against the returned RGB.'}
         if 'task_notes' in self.catalog: result['notes']=self.task_notes.read()
         if self.require_tool_intent: result['tool_intent_protocol']=INTENT_PROTOCOL
         return result
@@ -471,6 +475,8 @@ class VisionHarness:
             if not self.deadline.expired and not self.deadline.stop_requested: self.refresh()
         if error: return {'ok':False,'error':error,'observation':self.snapshot,'actions_used':self.actions}
         effect={'primitive':primitive,'status':'completed','verification':'executor_operation_only'}
+        if details.get('implementation') == 'astra_joint_control':
+            effect.update(status='reported_complete', verification='motor_agent_report')
         if primitive=='open' and details.get('other_panels_not_operated') is True:
             effect['opening']={'other_panels_not_operated':True,
                 'message':'The opening command applied only to part of this object. '

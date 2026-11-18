@@ -375,6 +375,8 @@ def main():
           '--port',str(a.port),'--controller','codex:'+manifest['model'],
           '--output',str(a.data_root/'runs'/row['run_id'])]
     args += episode_budget_args(manifest)
+    if manifest.get('arm_executor', 'ideal') != 'ideal':
+        args += ['--arm-executor', manifest['arm_executor']]
     args+=['--goal-skill',manifest.get('goal_skill','hierarchical')]
     if manifest.get('rgb_reference_review'): args.append('--rgb-reference-review')
     if row.get('custom_task_spec'):

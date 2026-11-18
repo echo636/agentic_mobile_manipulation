@@ -143,24 +143,30 @@ def restore_static_floor_geometry(data, full):
     return added
 
 
-def configure_research_robot(robot_cfg, *, fixed_surround=False, image_size=256):
+def configure_research_robot(robot_cfg, *, fixed_surround=False, image_size=256, contact_grasp=False):
     """Use the same absolute-joint motor interface for native and imported scenes."""
     robot_cfg = copy.deepcopy(robot_cfg)
     robot_cfg.pop('eval', None)
-    robot_cfg.update(grasping_mode='sticky', disable_grasp_handling=True,
-                     obs_modalities=['rgb', 'depth_linear', 'proprio'])
+    robot_cfg.update(obs_modalities=['rgb', 'depth_linear', 'proprio'])
     if fixed_surround:
         robot_cfg['include_sensor_names'] = []
         robot_cfg.pop('exclude_sensor_names', None)
     robot_cfg['sensor_config']['VisionSensor']['sensor_kwargs'].update(
         image_height=image_size, image_width=image_size)
+    configure_joint_controllers(robot_cfg, contact_grasp=contact_grasp)
+    return robot_cfg
+
+
+def configure_joint_controllers(robot_cfg, *, contact_grasp):
+    robot_cfg.update(grasping_mode='assisted' if contact_grasp else 'sticky',
+                     disable_grasp_handling=not contact_grasp)
+    robot_cfg.setdefault('controller_config', {})
     for name in ('base', 'trunk', 'arm_left', 'arm_right', 'gripper_left', 'gripper_right'):
         robot_cfg['controller_config'][name] = dict(
             name='HolonomicBaseJointController' if name == 'base' else 'JointController',
             motor_type='position', command_input_limits=None, command_output_limits=None,
             use_impedances=False, use_delta_commands=False)
     robot_cfg['controller_config']['base'].pop('use_delta_commands')
-    return robot_cfg
 
 
 class OmniGibsonBackend:
@@ -420,7 +426,8 @@ class OmniGibsonBackend:
         robot_cfg = yaml.safe_load((Path(self.og.__file__).parent / "eval" / "r1pro.yaml").read_text())
         image_size = getattr(self, "image_size", 256)
         robot_cfg = configure_research_robot(robot_cfg,
-            fixed_surround=getattr(self, 'fixed_surround_rgb', False), image_size=image_size)
+            fixed_surround=getattr(self, 'fixed_surround_rgb', False), image_size=image_size,
+            contact_grasp=getattr(self, 'arm_executor', 'ideal') == 'astra')
         scene = task_cfg["scene_model"]
         template = instances / "scene_test" / "public" / scene / "json" / f"{scene}_task_{task}_0_0_template-partial_rooms.json"
         if getattr(self, "custom_spec", {}).get("reference_plan", {}).get("kind") == "full_workflow":

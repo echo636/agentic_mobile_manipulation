@@ -18,7 +18,7 @@ from ..tasks.lineage_goals import check_initial_lineages, evaluate_relational_go
 from ..tasks.native_definition import resolve_definition, register_definition
 from ..runtime.deadline import DEADLINE_STEP_SENTINEL
 from ..tasks.goal_grounding import FactoredGoalOptions, efficient_grounding, evaluate_once_per_literal
-from .omnigibson_backend import normalize_embedded_robot
+from .omnigibson_backend import configure_joint_controllers, normalize_embedded_robot
 from ..records import write_json
 from ..runtime.robot_clock import robot_clock_record
 
@@ -85,6 +85,8 @@ class CatalogRGBBackend(RGBBackend):
         args = embedded[0]['args']
         args.update(obs_modalities=['proprio'], include_sensor_names=[],
                     grasping_mode='sticky', disable_grasp_handling=True)
+        if getattr(self, 'arm_executor', 'ideal') == 'astra':
+            configure_joint_controllers(args, contact_grasp=True)
         args.pop('exclude_sensor_names', None)
         cache = Path(os.environ['OMNIGIBSON_APPDATA_PATH']) / 'mas-catalog-scenes'
         cache.mkdir(parents=True, exist_ok=True)

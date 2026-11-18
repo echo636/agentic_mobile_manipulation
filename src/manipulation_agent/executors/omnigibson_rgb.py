@@ -60,7 +60,11 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             raise RuntimeError('GPU RGB sensor was not initialized before physics: '+name)
         return sensor
 
-    def __init__(self,*args,record_video=False,**kwargs):
+    def __init__(self,*args,record_video=False,arm_executor='ideal',**kwargs):
+        if arm_executor not in ('ideal', 'astra'):
+            raise ValueError('Unknown arm executor')
+        self.arm_executor = arm_executor
+        self.joint_arm = None
         self.deadline=EpisodeDeadline.from_env()
         self.deadline.check()
         # A symbolic grasp creates the simulator's native grasp joint once.
@@ -70,6 +74,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         if self.demo_motion and not self.ideal_carry:
             raise ValueError('Demo motion requires controlled carry')
         self.local_manipulation = os.environ.get("MAS_LOCAL_MANIPULATION", "1") not in {"0", "false", "no"}
+        if arm_executor == 'astra':
+            self.local_manipulation = False
         self.local_limits = LocalLimits()
         self._local_operation = None
         self._demo_arm = None
@@ -110,6 +116,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         self._sensor_intrinsics={}
         self.rig = {}
         super().__init__(*args,**kwargs)
+        if arm_executor == 'astra':
+            from .arm_control import JointArm
+            self.joint_arm = JointArm(self)
         base_z = float(self.robot.get_position_orientation()[0][2])
         floor_z = min(self.env.scene.trav_map.floor_heights, key=lambda z: abs(z-base_z))
         self._base_floor_clearance = base_z-floor_z
@@ -502,7 +511,11 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         if trunk_target is not None:
             action = action.clone()
             action[self.robot.controller_action_idx['trunk']] = trunk_target.to(action)
-        closed_doors = self._snapshot_closed_doors()
+        joint_arm = getattr(self, 'joint_arm', None)
+        if joint_arm is not None:
+            action = joint_arm.hold(action)
+        # A native arm must be able to articulate a door through finger contact.
+        closed_doors = self._snapshot_closed_doors() if joint_arm is None else []
         # RGB observation boundaries and the video cadence already own rendering.
         # OmniGibson's ordinary env.step also renders implicitly, duplicating
         # that work. Its native no-render branch advances the same physics
@@ -592,6 +605,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 'stock_sensor_names':list(self.robot.sensors)})+'\n')
         if not unchanged: raise RuntimeError('Read-only camera capture changed robot state')
         self._video_frame('observation_boundary', rendered=rendered)
+        if getattr(self, 'arm_executor', 'ideal') == 'astra':
+            self.arm_images = images
         return {'images':images,'observation_mode':self.mode,'capture':capture}
 
     def image_bytes(self,ref):
@@ -848,6 +863,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         finish_pending_objects(self, remaining_steps)
 
     def _execute_visual(self,primitive,target,max_steps,**kwargs):
+        if getattr(self, 'arm_executor', 'ideal') == 'astra' and primitive not in {'look','wait','navigate_to'}:
+            from .arm_control import execute_arm_action
+            return clocked_leaf(self, lambda: execute_arm_action(self, primitive, target, max_steps, kwargs))
         if primitive in {'look','navigate_to','release','wait'} and getattr(self,'_demo_focus',None) is not None:
             self._demo_focus=None;self._spectator_anchor=None
         if primitive=='look':return self._turn(kwargs['yaw_degrees'],max_steps)
@@ -1021,6 +1039,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
     def evaluate(self):
         result=super().evaluate()
         result['protocol']='rgb_agent_ideal_executor_v9_shared_episode_clock'
+        if getattr(self, 'arm_executor', 'ideal') == 'astra':
+            result['protocol'] = 'rgb_agent_astra_joint_arm_v1'
         result['observation_mode']=self.mode
         result['demo_motion']=getattr(self,'demo_motion',False)
         result.update(robot_clock_record(self))
@@ -1098,6 +1118,17 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             'mount_radius_m':self.rig_radius,'mount_height_m':self.rig_height,'views':list(DIRECTIONS),
             'height_policy':'initial_visual_head_and_body_excluding_arms_and_hands_with_5cm_clearance',
             'stock_wrist_cameras_enabled':False}
+        if getattr(self, 'arm_executor', 'ideal') == 'astra':
+            from ..clients.astra_arm import MODEL
+            result.update(executor='astra_joint_arm_with_native_map_navigation',
+                arm_control={'model': MODEL, 'session': 'fresh_native_thread_per_manipulation',
+                             'command': 'absolute_joint_positions', 'feedback': 'four_rgb_and_proprioception'},
+                grounding='depth_backprojection_for_navigation_only',
+                private_grounding_provider='navigation_selected_pixel_depth_only',
+                grounding_protocol={'manipulation': 'model_selected_rgb_pixel', 'navigation': 'pixel_depth'},
+                manipulation_navigation={'implicit_navigation': False, 'protocol': 'explicit_navigate_to'},
+                grasp_protocol={'mode': 'native_contact_triggered_assisted_grasp', 'object_pose_transfer': False},
+                placement={'mode': 'joint_motion_and_finger_release', 'verification': 'motor_agent_report'})
         return result
 
     def close(self):

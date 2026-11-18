@@ -1,0 +1,143 @@
+"""A fresh native Codex CLI thread per manipulation, resumed for each feedback frame."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import tomllib
+from uuid import UUID
+
+from .codex import CodexAdapter
+from .types import ClientConfig
+
+
+MODEL = "gpt-6.2-astra"
+INSTRUCTIONS = """Control one simulated robot arm for the assigned operation. In the first
+four labeled RGB views the parent identifies the target by image_ref and normalized pixel.
+Track that target as the arm moves. Read measured joints and the end-effector pose in the
+robot base frame (+X forward, +Y left, +Z up). Issue absolute joint position targets by
+name, including finger joints for opening and closing. Untargeted joints hold their last
+setpoints. A move holds the targets for the specified control ticks. Inspect the next
+measurement and RGB before deciding again. Use done when the requested effect is visible
+or confirmed by gripper feedback, or blocked if a different base pose is needed or the
+operation cannot be achieved. Either terminal decision takes empty targets and zero ticks.
+Return one motor command matching the schema. Only this arm operation is delegated."""
+
+MAX_COMMAND_TICKS = 30
+COMMAND_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["decision", "targets", "ticks"],
+    "properties": {
+        "decision": {"type": "string", "enum": ["move", "done", "blocked"]},
+        "targets": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["joint", "position"],
+            "properties": {"joint": {"type": "string"}, "position": {"type": "number"}}}},
+        "ticks": {"type": "integer", "minimum": 0, "maximum": MAX_COMMAND_TICKS},
+    },
+}
+
+
+class ArmClientError(RuntimeError):
+    """Model client failure without raw provider payloads."""
+
+
+class ArmThread:
+    def __init__(self, directory, deadline):
+        self.directory = directory
+        self.deadline = deadline
+        self.thread_id = None
+        self.pid = None
+        self.usage = None
+        self.schema = directory / "command-schema.json"
+        self.schema.write_text(json.dumps(COMMAND_SCHEMA))
+        config_file = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml"
+        settings = tomllib.loads(config_file.read_text()) if config_file.exists() else {}
+        provider = settings.get("model_provider")
+        config = ClientConfig("codex", MODEL, "", sys.executable, [], directory, timeout=None,
+                              reasoning_effort="low",
+                              model_provider_profile=provider if provider in settings.get("model_providers", {}) else None)
+        self.adapter = CodexAdapter()
+        binary = shutil.which("codex") or Path.home() / ".local/bin/codex"
+        if not os.access(binary, os.X_OK):
+            raise ArmClientError("The simulator worker needs a Codex CLI executable")
+        self.binary = str(binary)
+        self.project = self.adapter.prepare_project(config, INSTRUCTIONS, [])
+
+    def decide(self, observation, images):
+        self.deadline.check()
+        self.pid = self.usage = None
+        prompt = json.dumps({**observation, "attached_rgb_in_order": [label for label, _, _ in images]},
+                            allow_nan=False)
+        project = (self.adapter.prepare_resume(self.project, self.thread_id, prompt)
+                   if self.thread_id else self.project)
+        with tempfile.TemporaryDirectory(dir=self.directory) as tmp:
+            files = Path(tmp)
+            answer = files / "command.json"
+            options = ["--output-schema", str(self.schema), "--output-last-message", str(answer),
+                       "--disable", "code_mode_host", "-c", "skills.include_instructions=false",
+                       "-c", "include_environment_context=false"]
+            for i, (_, data, mime) in enumerate(images):
+                image = files / (f"view-{i}.png" if mime == "image/png" else f"view-{i}.jpg")
+                image.write_bytes(data)
+                options += ["--image", str(image)]
+            # Resume accepts arguments before its two positional arguments (UUID and prompt).
+            offset = -2 if self.thread_id else -1
+            command = [self.binary, *project.argv[1:offset], *options, *project.argv[offset:]]
+            with (files / "input").open("w+") as stdin, (files / "events").open("w+") as events:
+                stdin.write(prompt)
+                stdin.seek(0)
+                try:
+                    proc = subprocess.Popen(command, cwd=project.cwd or self.directory, stdin=stdin,
+                        stdout=events, stderr=subprocess.DEVNULL, start_new_session=True)
+                except OSError as exc:
+                    raise ArmClientError("Could not start the Codex CLI") from exc
+                self.pid = proc.pid
+                try:
+                    while proc.poll() is None:
+                        self.deadline.check()
+                        try:
+                            proc.wait(timeout=.25)
+                        except subprocess.TimeoutExpired:
+                            pass
+                finally:
+                    if proc.poll() is None:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        proc.wait()
+                events.seek(0)
+                try:
+                    for line in events:
+                        event = json.loads(line)
+                        if event.get("type") == "thread.started":
+                            thread = str(UUID(event["thread_id"]))
+                            if self.thread_id and thread != self.thread_id:
+                                raise ArmClientError("Codex resumed a different arm thread")
+                            self.thread_id = thread
+                        elif event.get("type") == "turn.completed" and isinstance(event.get("usage"), dict):
+                            self.usage = {k: v for k, v in event["usage"].items()
+                                          if k.endswith("tokens") and type(v) is int}
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ArmClientError("Invalid Codex CLI event") from exc
+                if proc.returncode or not self.thread_id or not answer.is_file():
+                    raise ArmClientError(f"Codex arm turn failed (exit {proc.returncode})")
+            try:
+                return json.loads(answer.read_text())
+            except ValueError as exc:
+                raise ArmClientError("Codex returned an invalid motor command") from exc
+
+
+@contextmanager
+def start_arm_thread(deadline):
+    with tempfile.TemporaryDirectory(prefix="manip-arm-") as directory:
+        try:
+            agent = ArmThread(Path(directory), deadline)
+        except (OSError, ValueError) as exc:
+            raise ArmClientError("Could not prepare the Codex arm client") from exc
+        yield agent

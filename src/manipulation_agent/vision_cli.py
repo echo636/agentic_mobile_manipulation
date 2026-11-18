@@ -24,6 +24,8 @@ def main():
     faulthandler.enable();faulthandler.register(signal.SIGUSR1,all_threads=False)
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--backend',choices=['mock','omnigibson'],default='omnigibson')
+    p.add_argument('--arm-executor', choices=['ideal', 'astra'], default='ideal',
+                   help='Astra starts a fresh gpt-6.2-astra joint-control thread for each manipulation.')
     p.add_argument('--policy',choices=['serve','responses'],default='serve')
     p.add_argument('--task',default='turning_on_radio');p.add_argument('--instance',type=int,default=301)
     p.add_argument('--seed',type=int,default=0);p.add_argument('--output',type=Path,required=True)
@@ -59,6 +61,8 @@ def main():
     p.add_argument('--image-history-captures', type=int, default=0,
                    help='Native loop: keep the latest N RGB captures in requests; zero preserves all. Raw records are retained.')
     a=p.parse_args()
+    if a.arm_executor == 'astra' and a.backend != 'omnigibson':
+        p.error('--arm-executor astra requires the OmniGibson robot')
     if a.max_agent_steps is not None:
         if a.max_agent_steps<=0:p.error('--max-agent-steps must be positive')
         a.wall_seconds=None
@@ -103,14 +107,14 @@ def main():
             if a.backend!='omnigibson':raise ValueError('Catalog task trials require the real simulator')
             from .executors.catalog_task import CatalogRGBBackend
             backend=CatalogRGBBackend(a.catalog_task,a.output,max_steps=a.max_sim_steps,
-                                      inside_placement=a.inside_placement,record_video=a.record_video)
+                                      inside_placement=a.inside_placement,record_video=a.record_video,arm_executor=a.arm_executor)
         elif a.custom_task:
             if a.backend!='omnigibson':raise ValueError('Custom task trials require the real simulator')
             from .executors.custom_task import CustomTaskBackend
             backend=CustomTaskBackend(a.custom_task,a.output,max_steps=a.max_sim_steps,
-                                      inside_placement=a.inside_placement,record_video=a.record_video)
+                                      inside_placement=a.inside_placement,record_video=a.record_video,arm_executor=a.arm_executor)
         else:
-            backend=MockRGBBackend(a.output) if a.backend=='mock' else RGBBackend(a.task,a.instance,a.output,seed=a.seed,max_steps=a.max_sim_steps,inside_placement=a.inside_placement,record_video=a.record_video)
+            backend=MockRGBBackend(a.output) if a.backend=='mock' else RGBBackend(a.task,a.instance,a.output,seed=a.seed,max_steps=a.max_sim_steps,inside_placement=a.inside_placement,record_video=a.record_video,arm_executor=a.arm_executor)
         backend.deadline=deadline
         with startup_stage(a.output, 'first_observation_and_harness'):
             harness=VisionHarness(backend,recorder,Budget(max_actions=a.max_actions,max_sim_steps=a.max_sim_steps,

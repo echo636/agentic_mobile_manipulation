@@ -35,6 +35,10 @@ def labeled_rgb_images(observation, reference_image=None):
 
 
 ERROR_MESSAGES = {
+    "arm_blocked":"The arm agent could not complete this operation from the current pose. Inspect RGB.",
+    "arm_unconfirmed":"Gripper feedback did not confirm the arm agent's reported grasp or release.",
+    "arm_client_error":"The arm model session failed to return a command. Inspect the latest RGB.",
+    "arm_invalid_command":"The arm model returned a command outside the joint-control interface.",
     'articulation_endpoint_unresolved':'The executor could not find a checked, stable open position for the selected object\'s door or lid.',
     'look_rotation_blocked':'The requested turn has no checked clearance for the robot and carried item. Use the current four views; choose a different general approach if needed instead of repeating this turn.',
     'needs_macro_navigation':'The selected target is outside local adjustment range. Use navigate_to for a closer general approach, then select the target in the returned RGB.',

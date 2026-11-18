@@ -6,6 +6,15 @@ VISUAL_TARGET = object_schema({"image_ref": {"type":"string"}, "point": {
     "type":"array", "minItems":2, "maxItems":2, "items":{"type":"number","minimum":0,"maximum":1}}})
 VISUAL_TARGET["type"] = ["object", "null"]
 
+JOINT_ARM_DESCRIPTION = """Perform one action using the latest revision. For a visible target,
+select image_ref and normalized [x,y] (left to right, top to bottom). Use navigate_to to move
+within arm reach. A fresh arm controller attempts each manipulation using RGB, measured joints
+and finger contact. Select the item for grasp, the destination for placement, or the surface to
+operate on. For place_on_top/place_next_to, placement_yaw_degrees gives the requested relative
+yaw; place_on_top also accepts placement_roll_degrees. Release and wait take a null target.
+Only wait uses wait_seconds. Leave unused options null. Inspect the returned RGB after every
+attempt, including when the arm reports completion or blockage."""
+
 @register("act", """Perform one action on a visible target in the latest RGB. Select its image_ref and normalized [x,y]: x runs left to right, y top to bottom. Use the current revision and null for unused options.
 Request manipulation directly when the target is visible; the robot can approach it if needed. navigate_to selects a floor destination or an object to approach. Grasping a container carries its supported contents too. open/close require an empty hand. You can toggle a held object; toggling another object requires an empty hand.
 place_inside selects the receiving container; place_on_top its support surface; place_under the fixture to go under; place_next_to the reference object. attach joins the held item to a compatible mount; hang does the same for a nail, hook or hanger. fold requires empty hands and cloth resting on a surface.

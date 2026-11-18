@@ -1,0 +1,146 @@
+from contextlib import contextmanager
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from manipulation_agent.clients.astra_arm import ArmClientError
+from manipulation_agent.contracts import Budget
+from manipulation_agent.executors import arm_control
+from manipulation_agent.executors.omnigibson_rgb import RGBBackend
+from manipulation_agent.observations.mock_rgb import MockRGBBackend
+from manipulation_agent.records import Recorder
+from manipulation_agent.runtime.deadline import EpisodeDeadline
+from manipulation_agent.runtime.vision_harness import VisionHarness
+
+
+def move(position=.2, ticks=2):
+    return {"decision": "move", "targets": [{"joint": "elbow", "position": position}], "ticks": ticks}
+
+
+DONE = {"decision": "done", "targets": [], "ticks": 0}
+
+
+@pytest.mark.parametrize("command", [
+    move(float("nan")), move(float("inf")), move(True), move(2), move(ticks=0), move(ticks=31),
+    {**move(), "targets": move()["targets"] * 2},
+    {**move(), "targets": [{"joint": "base", "position": .1}]}, {**DONE, "ticks": 1},
+    {**move(), "object": "secret"}, {"decision": "blocked", "targets": None, "ticks": 0},
+])
+def test_atomic_command_validation(command):
+    with pytest.raises(ValueError):
+        arm_control.validate_command(command, {"elbow": (-1, 1)})
+
+
+class MotorFixture(MockRGBBackend):
+    arm_executor = "astra"
+
+    def __init__(self, output):
+        super().__init__(output)
+        self.deadline = EpisodeDeadline()
+        self.position = 0.
+        self.joint_arm = SimpleNamespace(limits={"elbow": (-1, 1)}, move=self.move,
+            measure=lambda: {"elbow": self.position, "gripper_holding": False})
+        self._ground = Mock(side_effect=AssertionError("symbolic grounding reached"))
+
+    def observe(self):
+        obs = super().observe()
+        self.arm_images = obs["images"]
+        return obs
+
+    def move(self, command):
+        self.position = command["targets"][0]["position"]
+        self.steps += command["ticks"]
+
+    def execute_visual(self, primitive, target, max_steps, **kwargs):
+        return RGBBackend._execute_visual(self, primitive, target, max_steps, **kwargs)
+
+
+def scripted_agents(monkeypatch, scripts):
+    sessions = []
+    @contextmanager
+    def start(deadline):
+        turns = []
+        sequence = iter(scripts[len(sessions)])
+        sessions.append(turns)
+        def decide(obs, images):
+            turns.append((obs, images))
+            result = next(sequence)
+            if isinstance(result, Exception):
+                raise result
+            return result
+        yield SimpleNamespace(thread_id=str(len(sessions)), pid=1, decide=decide)
+    monkeypatch.setattr(arm_control, "start_arm_thread", start)
+    return sessions
+
+
+def harness(tmp_path):
+    output = tmp_path / "episode"
+    recorder = Recorder(output, {"backend": "mock"})
+    return VisionHarness(MotorFixture(output), recorder, Budget(wall_seconds=None),
+                         profile="minimal", unbounded_episode=True)
+
+
+def test_public_act_fresh_session_feedback_and_idempotency(tmp_path, monkeypatch):
+    h = harness(tmp_path)
+    assert "joint-control agent" in h.initialize()["control"]["manipulation"]
+    assert "within arm reach" in h.catalog["act"]["description"]
+    sessions = scripted_agents(monkeypatch, [[move(), DONE], [DONE]])
+    target = {"image_ref": h.snapshot["images"][0]["image_ref"], "point": [.4, .6]}
+    args = {"primitive": "open", "target": target, "revision": h.revision}
+    result = h.call("act", args, "first")
+    assert result["ok"] and result["effect"]["verification"] == "motor_agent_report"
+    assert h.call("act", args, "first") == result
+    assert not h.call("act", args, "stale")["ok"]
+    assert len(sessions) == 1
+    a, b = sessions[0]
+    assert a[0]["operation"]["target"] == target and "operation" not in b[0]
+    assert a[0]["robot"]["elbow"] == 0 and b[0]["robot"]["elbow"] == .2
+    assert len(a[1]) == len(b[1]) == 4 and a[1][0][0] != b[1][0][0]
+    assert all(data.startswith(b"\x89PNG") for _, data, _ in a[1])
+    assert h.call("act", {"primitive": "release", "target": None, "revision": h.revision}, "second")["ok"]
+    assert sessions[1][0][0]["operation"] == {"primitive": "release", "target": None}
+    rows = [json.loads(s) for s in (h.backend.output / "arm_control.jsonl").read_text().splitlines()]
+    assert [r["thread_id"] for r in rows if r["event"] == "complete"] == ["1", "2"]
+    h.backend._ground.assert_not_called()
+
+
+@pytest.mark.parametrize("decision,code,changed", [
+    ([move(), ArmClientError("unavailable")], "arm_client_error", True),
+    ([move(2.)], "arm_invalid_command", False),
+    ([{"decision": "blocked", "targets": [], "ticks": 0}], "arm_blocked", False),
+    ([DONE], "arm_unconfirmed", False),
+])
+def test_motor_failures_preserve_physics_and_return_new_rgb(tmp_path, monkeypatch, decision, code, changed):
+    h = harness(tmp_path)
+    scripted_agents(monkeypatch, [decision])
+    target = {"image_ref": h.snapshot["images"][0]["image_ref"], "point": [.4, .6]}
+    r = h.call("act", {"primitive": "grasp", "target": target, "revision": h.revision}, "act")
+    assert not r["ok"] and r["error"]["code"] == code
+    assert r["error"]["world_may_have_changed"] is changed
+    assert h.backend.steps == (2 if changed else 0)
+    assert r["observation"]["images"][0]["image_ref"] != target["image_ref"]
+    h.backend._ground.assert_not_called()
+
+
+def test_position_targets_use_controller_mapping_and_latch_fingers_during_wait():
+    torch = pytest.importorskip("torch")
+    q = torch.tensor([.3, .1, .02])
+    # Action order differs from the robot DOF order; the base is unrelated to the arm.
+    robot = SimpleNamespace(arm_joint_names={"left": ["elbow"]}, finger_joint_names={"left": ["finger"]},
+        arm_control_idx={"left": torch.tensor([1])}, gripper_control_idx={"left": torch.tensor([2])},
+        controller_action_idx={"arm_left": torch.tensor([2]), "gripper_left": torch.tensor([0])},
+        joint_lower_limits=torch.tensor([-1., -1., 0.]), joint_upper_limits=torch.tensor([1., 1., .04]),
+        get_joint_positions=lambda: q, q_to_action=lambda values: values[[2, 0, 1]])
+    b = SimpleNamespace(robot=robot, primitives=SimpleNamespace(arm="left"), torch=torch, steps=0,
+                        deadline=EpisodeDeadline(), _step=Mock())
+    arm = arm_control.JointArm(b)
+    arm.move({"targets": [{"joint": "finger", "position": .035}], "ticks": 3})
+    assert b._step.call_count == 3
+    torch.testing.assert_close(q, torch.tensor([.3, .1, .02]))
+    torch.testing.assert_close(arm.hold(torch.tensor([0., .8, 0.])), torch.tensor([.035, .8, .1]))
+    b._step.side_effect = RuntimeError("before physics")
+    with pytest.raises(RuntimeError):
+        arm.move({"targets": [{"joint": "elbow", "position": .6}], "ticks": 1})
+    assert arm.setpoints["elbow"] == pytest.approx(.1)
