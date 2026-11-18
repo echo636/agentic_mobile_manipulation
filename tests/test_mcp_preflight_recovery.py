@@ -5,7 +5,10 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
+from manipulation_agent.batch import arm_executor_args
+from manipulation_agent.clients.types import ClientCapability, PreparedProject
 from manipulation_agent.runtime.deadline import EpisodeDeadline
 
 
@@ -28,6 +31,29 @@ for line in sys.stdin:
 
 
 class PreflightRecovery(unittest.TestCase):
+    def test_controller_checks_the_action_schema_for_the_chosen_robot(self):
+        cases = [
+            ({}, False),
+            ({'arm_executor': 'astra'}, True),
+            ({'arm_executor': 'astra', 'astra_control_scope': 'left-arm'}, False),
+        ]
+        for manifest, selects_hand in cases:
+            with self.subTest(manifest=manifest), tempfile.TemporaryDirectory() as folder:
+                output = Path(folder) / 'controller'
+                adapter = Mock()
+                adapter.probe.return_value = ClientCapability('codex', 'available', 'fixture', '/fixture/codex')
+                adapter.prepare_project.return_value = PreparedProject(['fixture'], output, '')
+                with patch.object(controller, 'get_adapter', return_value=adapter), patch.object(
+                    controller, 'preflight_server', side_effect=RuntimeError('stop before model startup')
+                ) as check:
+                    code = controller.main(['--instruction', 'test', '--agent-profile', 'minimal',
+                        '--mcp-command', 'fixture', '--mcp-args-json', '[]', '--output', str(output),
+                        *arm_executor_args(manifest)])
+                self.assertEqual(code, 2)
+                catalog = check.call_args.args[2]
+                action = next(tool for tool in catalog if tool['name'] == 'act')
+                self.assertEqual('hand' in action['inputSchema']['properties'], selects_hand)
+
     def test_timeout_reconnects_without_calls_and_preserves_both_attempts(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder); counter = output / 'starts'

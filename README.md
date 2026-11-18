@@ -65,7 +65,9 @@ The default RGB executor uses `target_locked_approach_v2`: the brain chooses the
 
 Start the simulator with `--arm-executor astra` to delegate every arm manipulation,
 including release, to a fresh native `gpt-6.2-astra` Codex CLI thread. Attach the usual
-outer controller to this episode's bridge. The simulator worker needs a configured Codex
+outer controller to this episode's bridge. Pass `--arm-executor astra` and the same
+control scope to `scripts/run_codex_controller.py` so that its MCP preflight checks
+the episode's action schema. The simulator worker needs a configured Codex
 CLI with access to this model. The tested CLI version is 0.169.1.
 For a frozen batch, set `"arm_executor": "astra"` in its manifest.
 

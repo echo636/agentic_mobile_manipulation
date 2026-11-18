@@ -244,6 +244,10 @@ def main(argv=None, *, allow_client=False):
     p.add_argument('--isolate-client-storage', action='store_true',
                    help='Use per-run native sessions and logs without changing HOME, CODEX_HOME or authentication')
     p.add_argument('--rgb-reference-review', action='store_true', help='Enable the episode RGB comparison tool parameter.')
+    p.add_argument('--arm-executor', choices=['ideal', 'astra'], default='ideal',
+                   help='Match the manipulation executor of the served episode.')
+    p.add_argument('--astra-control-scope', choices=['whole-body', 'left-arm'],
+                   help='Match the Astra motor controls. Astra defaults to whole-body.')
     p.add_argument('--agent-profile', choices=['minimal','basic-skills','goal-tree','skills','skills_inline','workflow'], default='skills')
     p.add_argument('--goal-skill',choices=['hierarchical','tree','none'],default='hierarchical')
     p.add_argument('--scheduling-mode', choices=['none','text','program'], default='none',
@@ -290,6 +294,10 @@ def main(argv=None, *, allow_client=False):
     deadline=(EpisodeDeadline() if args.execution_clock_command_json is not None else
               EpisodeDeadline(args.deadline_unix) if args.deadline_unix is not None else EpisodeDeadline.from_env())
     if args.timeout<0:p.error('--timeout must be nonnegative')
+    if args.astra_control_scope is not None and args.arm_executor != 'astra':
+        p.error('--astra-control-scope requires --arm-executor astra')
+    if args.arm_executor == 'astra' and args.astra_control_scope is None:
+        args.astra_control_scope = 'whole-body'
     if args.rolling_handoff_steps < 0:
         p.error('--rolling-handoff-steps must be nonnegative')
     if args.timeout==0:args.timeout=None
@@ -318,7 +326,8 @@ def main(argv=None, *, allow_client=False):
                                  planning_mode=args.planning_mode)
     catalog = tool_specs(args.agent_profile, rgb_reference_review=args.rgb_reference_review, require_intent=args.require_tool_intent,
                          scheduling_mode=args.scheduling_mode,
-                         planning_mode=args.planning_mode)
+                         planning_mode=args.planning_mode, arm_executor=args.arm_executor,
+                         astra_control_scope=args.astra_control_scope)
     raw_mcp_args = json.loads(args.mcp_args_json)
     if isinstance(raw_mcp_args, list) and (
         'manipulation_agent.mcp_server' in raw_mcp_args
@@ -382,6 +391,7 @@ def main(argv=None, *, allow_client=False):
                 "model_reasoning_effort": args.reasoning_effort, "observation_mode": "rgb_only",
                 "episode_deadline_unix":deadline.unix,"requested_timeout_seconds":args.timeout,
                 "agent_profile": args.agent_profile, "goal_skill": args.goal_skill,
+                "arm_executor": args.arm_executor, "astra_control_scope": args.astra_control_scope,
                 "rgb_reference_review": args.rgb_reference_review,
                 "require_tool_intent": args.require_tool_intent, "mcp_tool_exposure": args.mcp_tool_exposure,
                 "codex_context": args.codex_context,

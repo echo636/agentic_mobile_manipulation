@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'))
 from manipulation_agent.records import now, write_json, read_run, source_version
 from manipulation_agent.replay import render_replay
 from manipulation_agent.tools import tool_specs
+from manipulation_agent.batch import arm_executor_args
 from manipulation_agent.batch.batch_lifecycle import ExecutionCapacity, FileLease, WorkerLease, classify_episode_outcome, validate_manifest_coverage, require_completed_scope, preferred_gpu_worker, gpu_lease_available
 from manipulation_agent.batch.startup_progress import STARTUP_POLICY, startup_progress_update
 from manipulation_agent.batch.startup_logs import startup_reader_code
@@ -1187,6 +1188,7 @@ class Batch:
                  '--timeout',str(seconds if seconds is not None else 0),'--execution-clock-command-json',
                  json.dumps(self.execution_clock_command(clock_path,seconds,row=row)),
                  '--agent-profile',self.manifest['agent_profile'],'--goal-skill',self.manifest.get('goal_skill','hierarchical')]
+            cmd += arm_executor_args(self.manifest)
             if self.manifest.get('require_tool_intent'):cmd.append('--require-tool-intent')
             if self.manifest.get('rgb_reference_review'):cmd.append('--rgb-reference-review')
             if self.manifest.get('model_reasoning_effort'):
@@ -1496,6 +1498,7 @@ class Batch:
              '--mcp-args-json',json.dumps(self.c['ssh'][1:]+[remote]),'--output',str(controller),
              '--timeout',str(self.manifest['model_timeout_seconds'] or 0),'--agent-profile',self.manifest['agent_profile'],
              '--goal-skill',self.manifest.get('goal_skill','hierarchical')]
+        cmd += arm_executor_args(self.manifest)
         if self.manifest.get('require_tool_intent'):cmd.append('--require-tool-intent')
         if self.manifest.get('rgb_reference_review'):cmd.append('--rgb-reference-review')
         if self.manifest.get('model_reasoning_effort'):

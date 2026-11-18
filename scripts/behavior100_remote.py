@@ -12,6 +12,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from manipulation_agent.batch import arm_executor_args
 
 MIN_RUNTIME_FREE_BYTES = 16 * 1024**3
 
@@ -375,10 +376,7 @@ def main():
           '--port',str(a.port),'--controller','codex:'+manifest['model'],
           '--output',str(a.data_root/'runs'/row['run_id'])]
     args += episode_budget_args(manifest)
-    if manifest.get('arm_executor', 'ideal') != 'ideal':
-        args += ['--arm-executor', manifest['arm_executor']]
-    if manifest.get('astra_control_scope'):
-        args += ['--astra-control-scope', manifest['astra_control_scope']]
+    args += arm_executor_args(manifest)
     args+=['--goal-skill',manifest.get('goal_skill','hierarchical')]
     if manifest.get('rgb_reference_review'): args.append('--rgb-reference-review')
     if row.get('custom_task_spec'):
