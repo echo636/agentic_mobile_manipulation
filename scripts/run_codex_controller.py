@@ -13,7 +13,6 @@ import shutil
 import signal
 import sys
 import itertools
-import re
 import tomllib
 from dataclasses import asdict
 
@@ -23,7 +22,7 @@ if _SRC_ROOT not in sys.path:
 
 from manipulation_agent.task_objective import with_scoring_objective
 from manipulation_agent.clients import ClientConfig, get_adapter
-from manipulation_agent.clients.events import write_derived_events
+from manipulation_agent.clients.events import rate_limit_error, write_derived_events
 
 from manipulation_agent.tools import tool_specs
 from manipulation_agent.tools.intent import PROTOCOL as INTENT_PROTOCOL, LEGACY_PROTOCOL
@@ -34,25 +33,6 @@ from manipulation_agent.records import now, write_json, source_version
 from manipulation_agent.reporting.model_trace import export_summaries
 from manipulation_agent.transport.mcp_preflight import check_server
 from manipulation_agent.runtime.deadline import EpisodeDeadline, validate_execution_clock
-
-
-def rate_limit_error(events):
-    """Resume only after the latest terminal provider failure is transient."""
-    terminal = next((event for event in reversed(events)
-                     if event.get('type') in {'error', 'turn.failed', 'turn.completed'}), None)
-    if terminal is None or terminal.get('type') != 'turn.failed':
-        return False
-    message = str(terminal.get('message') or terminal.get('error') or '')
-    if any(marker in message for marker in ('PERMANENT_', '401 Unauthorized', '403 Forbidden',
-                                            'refresh token was revoked')):
-        return False
-    return (bool(re.search(r'\b(?:429 Too Many Requests|(?:status|HTTP) (?:429|500|502|503|504)\b)', message))
-            or 'API_KEY_CONCURRENCY_QUEUE_' in message
-            or 'selected model is at capacity' in message.lower()
-            or 'overloaded' in message.lower()
-            or 'rate limit' in message.lower()
-            or 'resource_exhausted' in message.lower()
-            or 'stream disconnected before completion' in message)
 
 
 # Harness option (--unfinished-turn-nudges, default 0 = off): a turn that completed normally without an accepted

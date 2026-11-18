@@ -82,6 +82,8 @@ absolute position setpoints for the robot's default arm (radians) and fingers (m
 Each command holds for 1–30 control ticks through `q_to_action` and `env.step`. The
 agent can issue another command after observing the result. The episode's existing
 budget and cancellation policy apply. Setpoints persist across parent actions.
+After a temporary provider failure the worker can retry the same observation in the same
+thread after 30 and 60 seconds. Physics resumes once it receives a valid command.
 
 Use explicit `navigate_to` for base approaches. Navigation, look and wait use their
 existing executors. Native finger contacts trigger OmniGibson's assisted grasp. The

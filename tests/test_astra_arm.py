@@ -1,11 +1,15 @@
 from contextlib import contextmanager
 import json
+from pathlib import Path
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from manipulation_agent.clients import astra_arm
 from manipulation_agent.clients.astra_arm import ArmClientError
+from manipulation_agent.clients.types import PreparedProject
 from manipulation_agent.contracts import Budget
 from manipulation_agent.executors import arm_control
 from manipulation_agent.executors.omnigibson_rgb import RGBBackend
@@ -80,6 +84,39 @@ def harness(tmp_path):
     recorder = Recorder(output, {"backend": "mock"})
     return VisionHarness(MotorFixture(output), recorder, Budget(wall_seconds=None),
                          profile="minimal", unbounded_episode=True)
+
+
+def test_rate_limited_feedback_resumes_same_thread_without_repeating_motion(tmp_path, monkeypatch):
+    h = harness(tmp_path)
+    thread = "cb733f4f-db90-44b4-a954-eb53543a9783"
+    monkeypatch.setattr(astra_arm, "PROVIDER_RETRY_DELAYS", (0,))
+    monkeypatch.setattr(astra_arm.shutil, "which", lambda name: sys.executable)
+    monkeypatch.setattr(astra_arm.CodexAdapter, "prepare_project",
+                        lambda *args: PreparedProject(["codex", "exec", "-"], tmp_path, ""))
+    calls = []
+
+    def invoke(argv, *, stdin, stdout, **kwargs):
+        calls.append((argv, json.load(stdin)))
+        print(json.dumps({"type": "thread.started", "thread_id": thread}), file=stdout)
+        if len(calls) == 2:
+            print(json.dumps({"type": "turn.failed", "error": {"message": "HTTP 429 Too Many Requests"}}),
+                  file=stdout)
+            code = 1
+        else:
+            answer = Path(argv[argv.index("--output-last-message") + 1])
+            answer.write_text(json.dumps(move() if len(calls) == 1 else DONE))
+            print(json.dumps({"type": "turn.completed"}), file=stdout)
+            code = 0
+        return SimpleNamespace(pid=1, poll=lambda: code, returncode=code)
+
+    monkeypatch.setattr(astra_arm.subprocess, "Popen", invoke)
+    target = {"image_ref": h.snapshot["images"][0]["image_ref"], "point": [.4, .6]}
+    result = h.call("act", {"primitive": "open", "target": target, "revision": h.revision}, "retry")
+    assert result["ok"] and h.backend.steps == 2
+    assert len(calls) == 3 and calls[1][1] == calls[2][1]
+    assert all(argv[-2:] == [thread, "-"] and argv[1:3] == ["exec", "resume"] for argv, _ in calls[1:])
+    rows = [json.loads(line) for line in (h.backend.output / "arm_control.jsonl").read_text().splitlines()]
+    assert [r["provider_retries"] for r in rows if r["event"] == "model_turn"] == [0, 1]
 
 
 def test_public_act_fresh_session_feedback_and_idempotency(tmp_path, monkeypatch):

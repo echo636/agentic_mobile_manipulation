@@ -6,8 +6,28 @@ Unknown records remain in model_events.jsonl. Missing clocks are not manufacture
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from .types import ParsedEvents
+
+
+def rate_limit_error(events):
+    """Resume only after the latest terminal provider failure is transient."""
+    terminal = next((event for event in reversed(events)
+                     if event.get('type') in {'error', 'turn.failed', 'turn.completed'}), None)
+    if terminal is None or terminal.get('type') != 'turn.failed':
+        return False
+    message = str(terminal.get('message') or terminal.get('error') or '')
+    if any(marker in message for marker in ('PERMANENT_', '401 Unauthorized', '403 Forbidden',
+                                            'refresh token was revoked')):
+        return False
+    return (bool(re.search(r'\b(?:429 Too Many Requests|(?:status|HTTP) (?:429|500|502|503|504)\b)', message))
+            or 'API_KEY_CONCURRENCY_QUEUE_' in message
+            or 'selected model is at capacity' in message.lower()
+            or 'overloaded' in message.lower()
+            or 'rate limit' in message.lower()
+            or 'resource_exhausted' in message.lower()
+            or 'stream disconnected before completion' in message)
 
 
 def event_path(directory: Path) -> Path:

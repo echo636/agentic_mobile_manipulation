@@ -129,7 +129,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                 finally:
                     thread_id = agent.thread_id
                     record("model_turn", pid=agent.pid, seconds=time.monotonic() - requested_at,
-                           usage=getattr(agent, "usage", None))
+                           usage=getattr(agent, "usage", None), provider_retries=getattr(agent, "provider_retries", 0))
                 backend.deadline.check()
                 try:
                     validate_command(command, arm.limits)

@@ -10,10 +10,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from uuid import UUID
 
 from .codex import CodexAdapter
+from .events import rate_limit_error
 from .types import ClientConfig
 
 
@@ -46,6 +48,13 @@ class ArmClientError(RuntimeError):
     """Model client failure without raw provider payloads."""
 
 
+class _TransientArmError(ArmClientError):
+    """The native CLI reported a temporary provider failure."""
+
+
+PROVIDER_RETRY_DELAYS = (30, 60)
+
+
 class ArmThread:
     def __init__(self, directory, deadline):
         self.directory = directory
@@ -53,6 +62,7 @@ class ArmThread:
         self.thread_id = None
         self.pid = None
         self.usage = None
+        self.provider_retries = 0
         self.schema = directory / "command-schema.json"
         self.schema.write_text(json.dumps(COMMAND_SCHEMA))
         config_file = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml"
@@ -69,6 +79,22 @@ class ArmThread:
         self.project = self.adapter.prepare_project(config, INSTRUCTIONS, [])
 
     def decide(self, observation, images):
+        self.provider_retries = 0
+        while True:
+            try:
+                return self._request_command(observation, images)
+            except _TransientArmError:
+                if not self.thread_id or self.provider_retries == len(PROVIDER_RETRY_DELAYS):
+                    raise
+                # The simulator has not consumed a command for this observation.
+                # Resume this exact thread and reattach the same measured state.
+                until = time.monotonic() + PROVIDER_RETRY_DELAYS[self.provider_retries]
+                self.provider_retries += 1
+                while (remaining := until - time.monotonic()) > 0:
+                    self.deadline.check()
+                    time.sleep(min(.25, remaining))
+
+    def _request_command(self, observation, images):
         self.deadline.check()
         self.pid = self.usage = None
         prompt = json.dumps({**observation, "attached_rgb_in_order": [label for label, _, _ in images]},
@@ -112,9 +138,12 @@ class ArmThread:
                             pass
                         proc.wait()
                 events.seek(0)
+                terminal = {}
                 try:
                     for line in events:
                         event = json.loads(line)
+                        if event.get("type") in {"error", "turn.failed", "turn.completed"}:
+                            terminal = event
                         if event.get("type") == "thread.started":
                             thread = str(UUID(event["thread_id"]))
                             if self.thread_id and thread != self.thread_id:
@@ -125,6 +154,8 @@ class ArmThread:
                                           if k.endswith("tokens") and type(v) is int}
                 except (KeyError, TypeError, ValueError) as exc:
                     raise ArmClientError("Invalid Codex CLI event") from exc
+                if proc.returncode and rate_limit_error([terminal]):
+                    raise _TransientArmError("Codex arm turn interrupted by the model service")
                 if proc.returncode or not self.thread_id or not answer.is_file():
                     raise ArmClientError(f"Codex arm turn failed (exit {proc.returncode})")
             try:
