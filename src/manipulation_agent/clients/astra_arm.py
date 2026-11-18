@@ -70,7 +70,10 @@ WHOLE_BODY_INSTRUCTIONS = "\n".join((_WHOLE_BODY_CONTROL, _CARTESIAN_CONTROL.rst
 JOINTS_ONLY_INSTRUCTIONS = "\n".join((_WHOLE_BODY_CONTROL,
     "distal_pads gives each measured pad position and its translational Jacobian in the base frame. "
     "joint_columns names the axes. in_frame_uv projects the robot pad into each camera from encoders "
-    "and camera calibration; an in-frame pad can be occluded. Use named joint targets for the arms.",
+    "and camera calibration; an in-frame pad can be occluded. For each pad, arm_delta_rad_per_cm_xyz "
+    "has one row per joint in that arm's controller group. Its three columns give local joint increments "
+    "for one centimeter forward, left, or up with the trunk and fingers fixed. These are damped "
+    "kinematic estimates at the measured pose. Use absolute named joint targets for movement.",
     _WHOLE_BODY_EFFECT, "Terminal decisions take empty targets, null base_delta and zero ticks."))
 
 MAX_COMMAND_TICKS = 30

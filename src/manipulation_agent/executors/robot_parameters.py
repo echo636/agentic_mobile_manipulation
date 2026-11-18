@@ -8,7 +8,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from ..observations.rig import camera_mount
-from .hand_servo import point_jacobian
+from .hand_servo import damped_inverse, point_jacobian
 
 
 def pad_image_points(position, cameras):
@@ -182,7 +182,9 @@ class RobotParameters:
                     chain = [*columns, indices[finger] + col_offset]
                     linear = self.pad_linear_jacobian(link_name, jac[self.finger_rows[link_name]][:, chain],
                                                       to_base @ T.quat2mat(orientation))
-                    pads[site].update(joint_columns=[*names, finger], linear_jacobian_base=linear.tolist())
+                    arm_linear = linear[:, len(self.groups["trunk"]):len(names)]
+                    pads[site].update(joint_columns=[*names, finger], linear_jacobian_base=linear.tolist(),
+                                      arm_delta_rad_per_cm_xyz=(.01 * damped_inverse(arm_linear)).tolist())
             hands[arm]["distal_pads"] = pads
             if getattr(self.backend, "astra_joints_only", False):
                 hands[arm]["distal_pad_positions_base_m"] = {k: pad["position_base_m"] for k, pad in pads.items()}

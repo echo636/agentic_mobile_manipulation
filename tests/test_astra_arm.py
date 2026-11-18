@@ -585,3 +585,15 @@ def test_pad_jacobian_uses_native_inertial_origin_and_preserves_finger_slide():
     jac[0, 0], jac[5, 0], jac[1, 1] = -.025, 1., 1.
     result = params.pad_linear_jacobian("finger", jac, link_to_base)
     torch.testing.assert_close(result, torch.tensor([[-.06, 0.], [0., 1.], [0., 0.]]))
+
+
+def test_local_displacement_basis_has_one_row_per_arm_joint_at_singular_poses():
+    from manipulation_agent.executors.hand_servo import damped_inverse
+    torch = pytest.importorskip("torch")
+    jac = torch.zeros(3, 7)
+    jac[0, 6], jac[1, 2] = .5, -.4
+    basis = .01 * damped_inverse(jac)
+    assert basis.shape == (7, 3) and basis.isfinite().all()
+    assert basis[6, 0] > 0 and basis[2, 1] < 0
+    assert basis[:, 2].count_nonzero() == 0
+    torch.testing.assert_close(jac @ basis, torch.diag(torch.tensor([.01, .01, 0.])), atol=.0001, rtol=0.)

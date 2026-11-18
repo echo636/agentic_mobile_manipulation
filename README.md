@@ -88,7 +88,8 @@ are feedback. The actuator commands use position control.
 For a direct-joint experiment, pass `--astra-joints-only` to the simulator and native
 controller, or set `"astra_joints_only": true` with `"arm_executor": "astra"` in a batch.
 The motor receives four RGB views, joint measurements, calibrated distal pad projections
-and their translational Jacobians.
+and their translational Jacobians. For each pad it also receives estimated increments
+of its seven arm joints for a 1 cm displacement along each base axis at the current pose.
 It commands named arm, finger and trunk positions and a local planar base displacement.
 
 | Data | Interface |

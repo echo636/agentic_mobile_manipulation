@@ -42,11 +42,16 @@ def point_jacobian(jacobian, offset):
     return jacobian[:3] + torch.linalg.cross(jacobian[3:].T, offset.expand_as(jacobian[3:].T)).T
 
 
+def damped_inverse(jacobian):
+    """Damped least-squares map from site displacement to joint increments."""
+    import torch
+    eye = torch.eye(jacobian.shape[0], device=jacobian.device, dtype=jacobian.dtype)
+    return torch.linalg.solve(jacobian @ jacobian.T + .035**2 * eye, jacobian).T
+
+
 def joint_increment(jacobian, error, joints, lower, upper):
     """Damped position IK with a joint-centering null-space motion near singularities."""
-    import torch
-    eye = torch.eye(jacobian.shape[0], device=joints.device, dtype=joints.dtype)
-    inverse = torch.linalg.solve(jacobian @ jacobian.T + .035**2 * eye, jacobian).T
+    inverse = damped_inverse(jacobian)
     # Cap both spatial and joint-space lead over the encoders for bounded contact commands.
     advance = error * (.06 / error.norm().clamp_min(.06))
     posture = .06 * ((lower + upper) / 2 - joints)
