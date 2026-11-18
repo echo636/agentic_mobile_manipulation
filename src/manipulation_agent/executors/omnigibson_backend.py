@@ -169,9 +169,9 @@ def configure_joint_controllers(robot_cfg, *, contact_grasp, whole_body=False):
             use_impedances=False, use_delta_commands=False)
     robot_cfg['controller_config']['base'].pop('use_delta_commands')
     if whole_body:
-        # Explicit PhysX drive gains. The framework defaults (1e7/1e5) drive
-        # this stock R1 Pro into torque saturation and base roll on step inputs.
-        gains = {'base': (1100., 500.), 'trunk': (1750., 140.),
+        # The stock holonomic base needs stiff drives to track its smooth reference
+        # on the floor. The trunk and arms need softer drives to settle under contact.
+        gains = {'base': (1e7, 1e5), 'trunk': (3200., 350.),
                  'arm_left': (330., 28.), 'arm_right': (330., 28.),
                  'gripper_left': (1750., 32.), 'gripper_right': (1750., 32.)}
         for group, (kp, kd) in gains.items():
