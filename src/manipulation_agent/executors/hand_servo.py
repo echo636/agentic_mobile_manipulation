@@ -45,7 +45,7 @@ def point_jacobian(jacobian, offset):
 def joint_increment(jacobian, error, joints, lower, upper):
     """Damped position IK with a joint-centering null-space motion near singularities."""
     import torch
-    eye = torch.eye(3, device=joints.device, dtype=joints.dtype)
+    eye = torch.eye(jacobian.shape[0], device=joints.device, dtype=joints.dtype)
     inverse = torch.linalg.solve(jacobian @ jacobian.T + .035**2 * eye, jacobian).T
     # Cap both spatial and joint-space lead over the encoders for bounded contact commands.
     advance = error * (.06 / error.norm().clamp_min(.06))
@@ -127,21 +127,36 @@ class HandServo:
         return goals
 
     def apply(self, q, goals):
-        """Update disjoint arm chains from the same pre-step measurement."""
-        from omnigibson.utils import transform_utils as T
+        """Solve relative and fixed site constraints on the explicitly commanded arms."""
+        import torch
         robot = self.robot
         measured = robot.get_joint_positions()
         jac = robot.get_relative_jacobian()
-        to_base = T.quat2mat(robot.get_position_orientation()[1]).T
-        for (side, site), goal in goals.items():
-            idx = robot.arm_control_idx[side]
-            eef = robot.eef_links[side].get_position_orientation()[0]
-            at = self.site_position(side, site)
-            offset = to_base @ (at - eef)
-            row = self.arm.parameters.eef_rows[side]
+        _, base_rotation = world_frame(robot)
+        to_base = base_rotation.T
+        sides = {side for side, _ in goals}
+        coupled = any(goal.reference_hand in sides for goal in goals.values())
+        groups = [list(goals)] if coupled else [[key] for key in goals]
+        for keys in groups:
+            idx = torch.cat([robot.arm_control_idx[side] for side, _ in keys])
             cols = idx + (jac.shape[-1] - len(measured))
-            linear = point_jacobian(jac[row][:, cols], offset)
-            q[idx] = joint_increment(linear, to_base @ (goal.world_position(robot) - at), measured[idx],
+            def jacobian_at(side, point):
+                origin = robot.eef_links[side].get_position_orientation()[0]
+                row = self.arm.parameters.eef_rows[side]
+                return point_jacobian(jac[row][:, cols], to_base @ (point - origin))
+            rows, errors = [], []
+            for side, site in keys:
+                goal = goals[side, site]
+                at = self.site_position(side, site)
+                target = goal.world_position(robot)
+                linear = jacobian_at(side, at)
+                if coupled and goal.reference_hand is not None:
+                    # The target also moves with the commanded support wrist. Its
+                    # angular Jacobian acts at the selected point's lever arm.
+                    linear = linear - jacobian_at(goal.reference_hand, target)
+                rows.append(linear)
+                errors.append(to_base @ (target - at))
+            q[idx] = joint_increment(torch.cat(rows), torch.cat(errors), measured[idx],
                                      robot.joint_lower_limits[idx], robot.joint_upper_limits[idx])
 
     def feedback(self, goals):

@@ -85,6 +85,11 @@ or `"left-arm"`. The left-arm comparison exposes the original seven arm and two 
 The R1 Pro exposes 25 command axes in whole-body mode. Velocity, effort and calibration
 are feedback. The actuator commands use position control.
 
+For a direct-joint experiment, pass `--astra-joints-only` to the simulator and native
+controller, or set `"astra_joints_only": true` with `"arm_executor": "astra"` in a batch.
+The motor receives four RGB views, joint measurements and calibrated distal pad positions.
+It commands named arm, finger and trunk positions and a local planar base displacement.
+
 | Data | Interface |
 | --- | --- |
 | Calibration on the first turn of each action | Model, controller groups, native joint axes and anchor frames, position limits, maximum speeds and efforts, drive gains, nominal URDF link inertials and kinematics, camera intrinsics and camera-to-base extrinsics. |

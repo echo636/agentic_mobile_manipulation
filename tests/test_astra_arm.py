@@ -498,3 +498,32 @@ def test_whole_body_joints_only_surface_and_executor(tmp_path, monkeypatch):
     h.backend._ground.assert_not_called()
     with pytest.raises(ValueError):
         arm_control.validate_command({**whole_body_move(), "hand_targets": []}, {}, whole_body=True, joints_only=True)
+
+
+def test_relative_site_solver_accounts_for_motion_of_both_wrist_chains(monkeypatch):
+    from manipulation_agent.executors import hand_servo
+    torch = pytest.importorskip("torch")
+    origin, remote = torch.zeros(3), torch.tensor([1., 0., 0.])
+    link = lambda p: SimpleNamespace(get_position_orientation=lambda: (p, None))
+    jac = torch.zeros(2, 6, 3)
+    jac[0, 0, :2] = 1.  # Either support joint can translate the holding hand.
+    jac[0, 5, 0] = 1.   # Only the first rotates the distant target about +Z.
+    jac[1, 0, 2] = 1.   # Follower can translate along X only.
+    robot = SimpleNamespace(get_joint_positions=lambda: torch.zeros(3), get_relative_jacobian=lambda: jac,
+                            arm_control_idx={"left": torch.tensor([0, 1]), "right": torch.tensor([2])},
+                            joint_lower_limits=-torch.ones(3), joint_upper_limits=torch.ones(3),
+                            eef_links={"left": link(origin), "right": link(remote)})
+    servo = hand_servo.HandServo(SimpleNamespace(backend=SimpleNamespace(robot=robot),
+        parameters=SimpleNamespace(eef_rows={"left": 0, "right": 1})))
+    monkeypatch.setattr(hand_servo, "world_frame", lambda body: (origin, torch.eye(3)))
+    monkeypatch.setattr(servo, "site_position", lambda side, site: origin if side == "left" else remote)
+    support = hand_servo.HandGoal(torch.tensor([.02, 0., 0.]), None)
+    follower = hand_servo.HandGoal(remote, "left")
+    q = torch.zeros(3)
+    servo.apply(q, {("left", "grasp_center"): support, ("right", "finger1"): follower})
+    assert q[0].abs() < .0001 and q[:2].sum() == pytest.approx(.02, abs=.0001)
+    assert q[2] == pytest.approx(q[:2].sum().item(), abs=.0001)
+    # A relative target on its own must leave every joint of the other arm alone.
+    q = torch.tensor([.1, .2, 0.])
+    servo.apply(q, {("right", "finger1"): follower})
+    torch.testing.assert_close(q[:2], torch.tensor([.1, .2]))
