@@ -323,7 +323,8 @@ def main(argv=None, *, allow_client=False):
                                  autonomy=args.autonomy_instruction == 'on',
                                  scheduling_mode=args.scheduling_mode,
                                  state_memory=args.state_memory == 'on',
-                                 planning_mode=args.planning_mode)
+                                 planning_mode=args.planning_mode,
+                                 whole_body=args.arm_executor == 'astra' and args.astra_control_scope == 'whole-body')
     catalog = tool_specs(args.agent_profile, rgb_reference_review=args.rgb_reference_review, require_intent=args.require_tool_intent,
                          scheduling_mode=args.scheduling_mode,
                          planning_mode=args.planning_mode, arm_executor=args.arm_executor,

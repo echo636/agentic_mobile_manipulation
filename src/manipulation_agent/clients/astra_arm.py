@@ -42,9 +42,11 @@ individual fingers, and the trunk with absolute named joint positions. Unspecifi
 their setpoints. For a local base adjustment, base_delta specifies one displacement from the
 start of this move in forward/left meters and yaw radians. Use null to hold the base.
 The controller tracks these targets for the requested ticks. Inspect fresh RGB and measured
-state before deciding again. Use the selected hand when the operation specifies one; otherwise
-choose the hand or hands for the task. A release with a hand specified empties that hand and
-preserves the other grip. An unqualified release empties both hands. Use done when the requested
+state before deciding again. You own hand choice, intermediate grasps and contact throughout
+the operation. Use one hand or coordinate both as the observed geometry and requested effect
+require. A hand can maintain a supporting grip across moves while the other makes contact.
+For release, identify the selected held item in RGB and let it go while retaining other items.
+A null release target means release all held items. Use done when the requested
 effect is visible or verified by hand feedback, and blocked when unable to complete it.
 Terminal decisions take empty targets, null base_delta and zero ticks."""
 

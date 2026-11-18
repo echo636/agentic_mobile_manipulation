@@ -113,7 +113,7 @@ def inline_skill_guidance(goal_skill='hierarchical'):
 
 
 def system_prompt(profile='skills', *, rgb_reference_review=False, goal_skill='hierarchical', require_tool_intent=False,
-                  autonomy=False, scheduling_mode='none', state_memory=False, planning_mode='off'):
+                  autonomy=False, scheduling_mode='none', state_memory=False, planning_mode='off', whole_body=False):
     if goal_skill not in {'hierarchical','tree','none'}: raise ValueError('Unknown goal skill mode')
     if scheduling_mode not in {'none', 'text', 'program'}: raise ValueError('Unknown scheduling mode')
     if planning_mode not in {'off', 'task_graph'}: raise ValueError('Unknown planning mode')
@@ -128,6 +128,9 @@ def system_prompt(profile='skills', *, rgb_reference_review=False, goal_skill='h
         prompt = {'minimal':MINIMAL_PROMPT,'basic-skills':BASIC_SKILLS_PROMPT,'goal-tree':GOAL_TREE_PROMPT,
                   'skills':SKILLS_BASE_PROMPT + (GOAL_SKILL_INSTRUCTION if goal_skill=='hierarchical' else ''),
                   'workflow':WORKFLOW_PROMPT}[profile]
+    if whole_body:
+        prompt = _replace_once(prompt, 'release and wait take target=null',
+            'wait takes target=null. For release, select the held item or use null to release everything')
     if scheduling_mode == 'text':
         prompt += TEXT_SCHEDULING_INSTRUCTION
     elif scheduling_mode == 'program':
@@ -165,7 +168,8 @@ class RGBResponsesPolicy(ResponsesPolicy):
             goal_skill=harness.goal_skill,
             require_tool_intent=getattr(harness, 'require_tool_intent', False),
             state_memory=getattr(harness, 'state_memory_enabled', False),
-            planning_mode=getattr(harness, 'planning_mode', 'off')),
+            planning_mode=getattr(harness, 'planning_mode', 'off'),
+            whole_body=getattr(harness.backend, 'astra_control_scope', None) == 'whole-body'),
                               request=self._request_with_observation_jobs,
                               config=LoopConfig(max_turns=self.max_turns, max_tokens=self.max_tokens,
                                                 image_history_captures=image_history_captures))

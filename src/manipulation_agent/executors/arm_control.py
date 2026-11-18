@@ -11,6 +11,7 @@ from ..clients.astra_arm import ArmClientError, MAX_COMMAND_TICKS, MODEL, start_
 from ..contracts import SkillError
 from ..records import now
 from ..runtime.robot_clock import BASE_SPEED_M_S, TURN_RATE_RAD_S, angle, clock_of
+from .carry import transport_grasps
 from .robot_parameters import RobotParameters, base_joint_goal
 
 
@@ -146,6 +147,10 @@ class JointArm:
                                      turn_seconds=turn / TURN_RATE_RAD_S)
 
 
+def _held_objects(robot):
+    return {obj for obj in transport_grasps(robot).values() if obj is not None}
+
+
 def execute_arm_action(backend, primitive, target, max_steps, options):
     arm = backend.joint_arm
     whole_body = getattr(backend, "astra_control_scope", "left-arm") == "whole-body"
@@ -156,7 +161,6 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
     start_step = backend.steps
     action_id = str(uuid.uuid4())
     thread_id = None
-    hand = options.get("hand")
     def record(event, **data):
         with (backend.output / "arm_control.jsonl").open("a") as stream:
             stream.write(json.dumps({"at": now(), "action_id": action_id, "thread_id": thread_id,
@@ -165,6 +169,8 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
 
     record("start", model=MODEL, operation=operation)
     try:
+        check_grip = primitive in ("grasp", "release")
+        initial_objects = _held_objects(backend.robot) if whole_body and check_grip else None
         with start_arm_thread(backend.deadline, whole_body=whole_body) as agent:
             first = True
             while True:
@@ -176,7 +182,6 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                     observation["operation"] = operation
                     if whole_body:
                         observation["robot_model"] = arm.parameters.calibration
-                        initial_hands = {k for k, v in state["hands"].items() if v["holding"]}
                         record("robot_model", calibration=observation["robot_model"])
                     first = False
                 record("observation", images=[f["image_ref"] for f in frames], robot=state)
@@ -197,14 +202,17 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                 if decision == "blocked":
                     raise SkillError("arm_blocked", "The arm agent reported blocked")
                 if decision == "done":
-                    if primitive in ("grasp", "release"):
+                    if check_grip:
                         if whole_body:
-                            holding = {side for side, feedback in state["hands"].items() if feedback["holding"]}
+                            holding = _held_objects(backend.robot)
                             if primitive == "grasp":
-                                acquired = holding - initial_hands
-                                confirmed = hand in acquired if hand else bool(acquired)
+                                confirmed = holding > initial_objects
+                            elif target is None:
+                                confirmed = not holding
                             else:
-                                confirmed = holding == (initial_hands - {hand} if hand else set())
+                                # The motor identifies the item visually. Native grip feedback
+                                # confirms one item was released and all other items retained.
+                                confirmed = holding < initial_objects and len(initial_objects - holding) == 1
                         else:
                             confirmed = state["gripper_holding"] == (primitive == "grasp")
                         if not confirmed:

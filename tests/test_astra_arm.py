@@ -40,6 +40,7 @@ def test_atomic_command_validation(command):
 
 class MotorFixture(MockRGBBackend):
     arm_executor = "astra"
+    astra_control_scope = "left-arm"
 
     def __init__(self, output):
         super().__init__(output)
@@ -92,52 +93,95 @@ class TwoHandFixture(MotorFixture):
 
     def __init__(self, output):
         super().__init__(output)
-        self.holding = {"left": True, "right": False}
+        self.items = {"left": "first", "right": None}
+        self.robot = SimpleNamespace(_ag_obj_in_hand=self.items, _ag_release_counter=dict.fromkeys(self.items))
         self.joint_arm.parameters = SimpleNamespace(
-            calibration={"model": "r1pro"}, hands_holding=lambda: dict(self.holding))
-        self.joint_arm.limits = {side: (0, 1) for side in self.holding}
+            calibration={"model": "r1pro"}, hands_holding=lambda: {k: v is not None for k, v in self.items.items()})
+        self.joint_arm.limits = {joint: (0, 1) for joint in [*self.items, "right_wrist"]}
         self.joint_arm.measure = lambda: {
-            "hands": {side: {"holding": value} for side, value in self.holding.items()},
-            "gripper_holding": any(self.holding.values())}
+            "hands": {k: {"holding": v is not None} for k, v in self.items.items()},
+            "gripper_holding": any(self.items.values())}
 
     def move(self, command):
         for item in command["targets"]:
-            self.holding[item["joint"]] = bool(item["position"])
+            joint = item["joint"]
+            if joint == "right_wrist":
+                self.on = bool(item["position"] and self.items["left"])
+            else:
+                self.items[joint] = joint + "_item" if item["position"] else None
         self.steps += command["ticks"]
+
+
+def whole_body_move(**joints):
+    return {"decision": "move", "ticks": 2, "base_delta": None,
+            "targets": [{"joint": joint, "position": position} for joint, position in joints.items()]}
+
+
+def visual_action(h, primitive, key, *, release_all=False):
+    target = None if release_all else {"image_ref": h.snapshot["images"][0]["image_ref"], "point": [.5, .5]}
+    return h.call("act", {"primitive": primitive, "target": target, "revision": h.revision}, key)
+
+
+def test_motor_assigns_both_hands_within_one_parent_action(tmp_path, monkeypatch):
+    h = harness(tmp_path, TwoHandFixture)
+    h.backend.items["left"] = None
+    initial_ref = h.snapshot["images"][0]["image_ref"]
+    sessions = scripted_agents(monkeypatch, [[whole_body_move(left=1), whole_body_move(right_wrist=1),
+                                              {**DONE, "base_delta": None}]])
+    result = visual_action(h, "toggle_on", "press")
+    assert result["ok"] and h.backend.on and result["robot"]["hands_holding"] == {"left": True, "right": False}
+    (turns,) = sessions
+    assert len(turns) == 3
+    assert turns[0][0]["operation"] == {"primitive": "toggle_on", "target": {
+        "image_ref": initial_ref, "point": [.5, .5]}}
+    assert [obs["robot"]["hands"]["left"]["holding"] for obs, _ in turns] == [False, True, True]
+    assert len({images[0][0] for _, images in turns}) == 3
+    h.backend._ground.assert_not_called()
 
 
 def test_public_two_hand_grasp_and_selective_release(tmp_path, monkeypatch):
     h = harness(tmp_path, TwoHandFixture)
     done = {**DONE, "base_delta": None}
-    def change(**hands):
-        return {"decision": "move", "ticks": 2, "base_delta": None,
-                "targets": [{"joint": side, "position": position} for side, position in hands.items()]}
     sessions = scripted_agents(monkeypatch, [
-        [change(right=1), done], [change(right=0), done], [done],
-        [change(right=1), done], [change(left=0, right=0), done]])
+        [whole_body_move(right=1), done], [whole_body_move(right=0), done], [done],
+        [whole_body_move(right=1), done], [whole_body_move(left=0, right=0), done],
+        [whole_body_move(left=1, right=1), done], [whole_body_move(left=0, right=0), done]])
     assert h.initialize()["robot"]["hands_holding"] == {"left": True, "right": False}
-    assert "hand" in h.catalog["act"]["inputSchema"]["properties"]
-
-    def call(primitive, key, hand):
-        target = None if primitive == "release" else {
-            "image_ref": h.snapshot["images"][0]["image_ref"], "point": [.5, .5]}
-        return h.call("act", {"primitive": primitive, "hand": hand, "target": target,
-                              "revision": h.revision}, key)
-
-    assert call("grasp", "pick", "right")["robot"]["hands_holding"] == {"left": True, "right": True}
+    assert "hand" not in h.catalog["act"]["inputSchema"]["properties"]
+    rejected = h.call("act", {"primitive": "release", "target": None, "revision": h.revision, "hand": "left"}, "old")
+    assert rejected["error"]["code"] == "invalid_arguments" and not sessions
+    assert visual_action(h, "grasp", "pick")["robot"]["hands_holding"] == {"left": True, "right": True}
     first, feedback = sessions[0]
-    assert first[0]["operation"]["hand"] == "right" and first[0]["robot_model"] == {"model": "r1pro"}
+    assert "hand" not in first[0]["operation"] and first[0]["robot_model"] == {"model": "r1pro"}
     assert not first[0]["robot"]["hands"]["right"]["holding"] and feedback[0]["robot"]["hands"]["right"]["holding"]
     assert "robot_model" not in feedback[0] and len(feedback[1]) == 4
-    placed = call("release", "drop-right", "right")
+    placed = visual_action(h, "release", "drop-one")
     assert placed["ok"] and placed["robot"]["hands_holding"] == {"left": True, "right": False}
-    assert call("grasp", "already-held", "left")["error"]["code"] == "arm_unconfirmed"
-    assert call("grasp", "re-grasp", None)["ok"]
-    wrong_release = call("release", "dropped-both", "right")
+    assert visual_action(h, "grasp", "already-held")["error"]["code"] == "arm_unconfirmed"
+    assert visual_action(h, "grasp", "re-grasp")["ok"]
+    wrong_release = visual_action(h, "release", "dropped-both")
     assert wrong_release["error"]["code"] == "arm_unconfirmed"
     assert wrong_release["robot"]["hands_holding"] == {"left": False, "right": False}
-    assert len(sessions) == 5
+    assert visual_action(h, "grasp", "pick-again")["ok"]
+    assert visual_action(h, "release", "drop-all", release_all=True)["ok"]
+    assert len(sessions) == 7
     h.backend._ground.assert_not_called()
+
+
+def test_release_one_shared_item_checks_that_both_grippers_let_go(tmp_path, monkeypatch):
+    h = harness(tmp_path, TwoHandFixture)
+    h.backend.items["right"] = h.backend.items["left"]
+    done = {**DONE, "base_delta": None}
+    scripted_agents(monkeypatch, [[whole_body_move(right=0), done], [whole_body_move(left=0), done]])
+    assert visual_action(h, "release", "still-held")["error"]["code"] == "arm_unconfirmed"
+    assert visual_action(h, "release", "let-go")["ok"]
+
+
+def test_single_arm_release_still_takes_a_null_target(tmp_path, monkeypatch):
+    h = harness(tmp_path)
+    sessions = scripted_agents(monkeypatch, [])
+    assert visual_action(h, "release", "wrong-target")["error"]["code"] == "invalid_target"
+    assert not sessions
 
 
 def test_rate_limited_feedback_resumes_same_thread_without_repeating_motion(tmp_path, monkeypatch):

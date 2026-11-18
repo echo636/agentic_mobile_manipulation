@@ -94,9 +94,11 @@ are feedback. The actuator commands use position control.
 A move lasts 1–30 control ticks and the same model thread sees the next measurements.
 The episode's existing budget and cancellation policy apply. After a temporary provider
 failure the worker can retry the same observation in the same thread after 30 and 60 seconds.
-A parent can select `hand: "left"` or `"right"` for a manipulation, or let the motor choose.
-A selected release must empty that hand and preserve the other grip. An unqualified release
-empties both. Initialize and action receipts report each hand's grasp occupancy. Native finger contacts
+The whole-body motor chooses the hands and any intermediate grasps for the requested effect.
+It can keep one grip engaged while moving the other hand within the same manipulation.
+For a selective release, the parent points to the held item in RGB. The motor identifies the item
+visually and grip feedback checks that one item was released and the others retained.
+A null release target empties both hands. Initialize and action receipts report each hand's grasp occupancy. Native finger contacts
 trigger OmniGibson's assisted grasp. Travel-scale `navigate_to` and `look` use the navigation
 executor. The whole-body motor can reposition locally using physical base drives.
 

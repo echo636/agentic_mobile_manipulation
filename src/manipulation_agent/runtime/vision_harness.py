@@ -195,8 +195,8 @@ class VisionHarness:
                 'a fresh joint-control agent. Check its reported result against the returned RGB.'}
             if getattr(self.backend, 'astra_control_scope', None) == 'whole-body':
                 result['control'] = {'manipulation': 'Use navigate_to for travel. Each manipulation starts a fresh '
-                    'agent with both arms, both grippers, the trunk and local base motion. Use hand to select left or '
-                    'right, including for release. An unqualified release empties both hands. '
+                    'motor agent that coordinates both hands, the trunk and local base motion. '
+                    'For release, select the held item or use null to release everything. '
                     'Check the reported result against the returned RGB.'}
                 result['robot'] = {'hands_holding': self.backend.joint_arm.parameters.hands_holding()}
         if 'task_notes' in self.catalog: result['notes']=self.task_notes.read()
@@ -459,8 +459,11 @@ class VisionHarness:
         if self.legacy_limits_active and (
                 self.actions>=self.budget.max_actions or self.backend.steps>=self.budget.max_sim_steps):
             raise SkillError('budget_exhausted','Action/step budget exhausted')
-        no_target=primitive in {'look','release','wait'}
-        if no_target!=(target is None): raise SkillError('invalid_target','Use a current RGB point, or null for release/wait')
+        if primitive == 'release':
+            if target is not None and getattr(self.backend, 'astra_control_scope', None) != 'whole-body':
+                raise SkillError('invalid_target','Use a null target for release')
+        elif (primitive in {'look', 'wait'}) != (target is None):
+            raise SkillError('invalid_target','Use a current RGB point for manipulation or navigation, and null for look/wait')
         if target and target['image_ref'] not in {i['image_ref'] for i in self.snapshot['images']}:
             raise SkillError('stale_image_ref','Select a point in the latest returned image')
         self.actions+=1

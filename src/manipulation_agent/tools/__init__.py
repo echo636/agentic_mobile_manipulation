@@ -60,11 +60,12 @@ def tool_specs(profile='skills', *, require_intent=False, scheduling_mode='none'
         description = t.description
         if t.name == 'act' and arm_executor == 'astra':
             description = action.JOINT_ARM_DESCRIPTION
-            if astra_control_scope == 'whole-body':
-                schema['properties']['hand'] = {'type': ['string', 'null'], 'enum': ['left', 'right', None]}
-                description += (" The motor agent controls the trunk, local base and both hands. For manipulation, "
-                                "hand selects left or right, or null lets the motor choose. For release, a selected "
-                                "hand lets go while the other keeps its grip. An unqualified release empties both.")
+            if astra_control_scope in (None, 'whole-body'):
+                description += (" The motor agent chooses and coordinates both hands, the trunk and local base "
+                                "for the requested effect. For release, select the held item to let go of, "
+                                "or use a null target to release all held items.")
+            else:
+                description += " Release takes a null target."
         if rgb_reference_review and t.name == 'initialize':
             description = observation.REFERENCE_REVIEW_DESCRIPTION
             schema['properties']['reference_image_ref'] = {'type': ['string', 'null'], 'minLength': 1}

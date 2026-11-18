@@ -37,7 +37,7 @@ class PreflightRecovery(unittest.TestCase):
             ({'arm_executor': 'astra'}, True),
             ({'arm_executor': 'astra', 'astra_control_scope': 'left-arm'}, False),
         ]
-        for manifest, selects_hand in cases:
+        for manifest, whole_body in cases:
             with self.subTest(manifest=manifest), tempfile.TemporaryDirectory() as folder:
                 output = Path(folder) / 'controller'
                 adapter = Mock()
@@ -52,7 +52,8 @@ class PreflightRecovery(unittest.TestCase):
                 self.assertEqual(code, 2)
                 catalog = check.call_args.args[2]
                 action = next(tool for tool in catalog if tool['name'] == 'act')
-                self.assertEqual('hand' in action['inputSchema']['properties'], selects_hand)
+                self.assertNotIn('hand', action['inputSchema']['properties'])
+                self.assertEqual('coordinates both hands' in action['description'], whole_body)
 
     def test_timeout_reconnects_without_calls_and_preserves_both_attempts(self):
         with tempfile.TemporaryDirectory() as folder:
