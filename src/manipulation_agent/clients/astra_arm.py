@@ -68,6 +68,9 @@ effect is visible or verified by hand feedback, and blocked when unable to compl
 WHOLE_BODY_INSTRUCTIONS = "\n".join((_WHOLE_BODY_CONTROL, _CARTESIAN_CONTROL.rstrip(), _WHOLE_BODY_EFFECT,
     "Terminal decisions take empty targets and hand_targets, null base_delta and zero ticks."))
 JOINTS_ONLY_INSTRUCTIONS = "\n".join((_WHOLE_BODY_CONTROL,
+    "base.tilt_from_upright_rad measures chassis inclination from gravity vertical. "
+    "external_contact_links lists your own links in external contact at the observation, including floor contact. "
+    "motion_feedback.finger_contact counts control ticks with any external finger contact during their physics substeps. "
     "distal_pads gives each measured pad position and its translational Jacobian in the base frame. "
     "joint_columns names the axes. in_frame_uv projects the robot pad into each camera from encoders "
     "and camera calibration; an in-frame pad can be occluded. For each pad, arm_delta_rad_per_cm_xyz "

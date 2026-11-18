@@ -100,13 +100,20 @@ class RobotParameters:
     def finger_paths(self):
         return {link.prim_path: link.body_name for links in self.robot.finger_links.values() for link in links}
 
-    def touching_fingers(self):
-        """Anonymous external contact on the robot's own finger links."""
+    @cached_property
+    def link_paths(self):
+        return {link.prim_path: link.body_name for link in self.robot.links.values()}
+
+    def _contact_names(self, paths, *, current_only):
         from omnigibson.utils.usd_utils import RigidContactAPI
-        pairs = RigidContactAPI.get_contact_pairs(self.robot.scene.idx, set(self.finger_paths),
-                                                  with_set=None, current_only=True)
-        own_prefix = self.robot.prim_path.rstrip("/") + "/"
-        return {self.finger_paths[path] for path, other in pairs if not other.startswith(own_prefix)}
+        pairs = RigidContactAPI.get_contact_pairs(self.robot.scene.idx, set(paths),
+                                                  with_set=None, current_only=current_only)
+        root = self.robot.prim_path.rstrip("/")
+        return {paths[path] for path, other in pairs if other != root and not other.startswith(root + "/")}
+
+    def touching_fingers(self):
+        """External finger contacts anywhere in the last control tick."""
+        return self._contact_names(self.finger_paths, current_only=False)
 
     @cached_property
     def calibration(self):
@@ -188,14 +195,19 @@ class RobotParameters:
             hands[arm]["distal_pads"] = pads
             if getattr(self.backend, "astra_joints_only", False):
                 hands[arm]["distal_pad_positions_base_m"] = {k: pad["position_base_m"] for k, pad in pads.items()}
-        return {"joints": {name: {"position": float(q[i]), "velocity": float(dq[i]), "effort": float(effort[i]),
+        base = {"position_odom_m": odom_pos.tolist(), "quaternion_odom_xyzw": odom_quat.tolist(),
+                "linear_velocity_base_m_s": (to_base @ robot.get_linear_velocity()).tolist(),
+                "angular_velocity_base_rad_s": (to_base @ robot.get_angular_velocity()).tolist(),
+                "joint_efforts_in_odometry_axes_order": effort[robot.base_idx].tolist()}
+        result = {"joints": {name: {"position": float(q[i]), "velocity": float(dq[i]), "effort": float(effort[i]),
                                   "setpoint": setpoints[name]} for name, i in indices.items()},
-                "base": {"position_odom_m": odom_pos.tolist(), "quaternion_odom_xyzw": odom_quat.tolist(),
-                         "linear_velocity_base_m_s": (to_base @ robot.get_linear_velocity()).tolist(),
-                         "angular_velocity_base_rad_s": (to_base @ robot.get_angular_velocity()).tolist(),
-                         "joint_efforts_in_odometry_axes_order": effort[robot.base_idx].tolist()},
+                "base": base,
                 "hands": hands, "gripper_holding": any(hand["holding"] for hand in hands.values()),
                 "control_tick_seconds": self.backend.og.sim.get_sim_step_dt()}
+        if getattr(self.backend, "astra_joints_only", False):
+            base["tilt_from_upright_rad"] = math.acos(max(-1., min(1., float(to_base[2, 2]))))
+            result["external_contact_links"] = sorted(self._contact_names(self.link_paths, current_only=True))
+        return result
 
 
 def base_joint_goal(q, delta, limits):

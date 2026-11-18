@@ -614,6 +614,32 @@ def test_pad_projection_inverts_rgb_pixel_centres_and_omits_off_camera_sites():
         assert pad_image_points(point(outside), {"left": camera}) == {}
 
 
+def test_contact_feedback_preserves_brief_touches_and_reports_only_robot_links(monkeypatch):
+    from manipulation_agent.executors.robot_parameters import RobotParameters
+
+    def link(name):
+        return SimpleNamespace(prim_path="/r1/" + name, body_name=name)
+
+    finger, wrist, base = (link(name) for name in ("finger", "wrist", "base"))
+    params = RobotParameters.__new__(RobotParameters)
+    params.robot = SimpleNamespace(prim_path="/r1", scene=SimpleNamespace(idx=2),
+        links={l.body_name: l for l in (finger, wrist, base)}, finger_links={"left": [finger]})
+
+    def pairs(scene, paths, *, with_set, current_only):
+        assert scene == 2 and with_set is None
+        # The finger brushed another body early, then touched only our own wrist.
+        held = {(finger.prim_path, wrist.prim_path), (wrist.prim_path, "/r1"),
+                (base.prim_path, "/room/floor")}
+        if not current_only:
+            held.add((finger.prim_path, "/r1_stand/surface"))
+        return {pair for pair in held if pair[0] in paths}
+
+    monkeypatch.setitem(sys.modules, "omnigibson.utils.usd_utils",
+                        SimpleNamespace(RigidContactAPI=SimpleNamespace(get_contact_pairs=pairs)))
+    assert params.touching_fingers() == {"finger"}
+    assert params._contact_names(params.link_paths, current_only=True) == {"base"}
+
+
 def test_pad_jacobian_uses_native_inertial_origin_and_preserves_finger_slide():
     from manipulation_agent.executors.robot_parameters import RobotParameters
     torch = pytest.importorskip("torch")

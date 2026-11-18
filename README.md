@@ -90,6 +90,9 @@ controller, or set `"astra_joints_only": true` with `"arm_executor": "astra"` in
 The motor receives four RGB views, joint measurements, calibrated distal pad projections
 and their translational Jacobians. For each pad it also receives estimated increments
 of its seven arm joints for a 1 cm displacement along each base axis at the current pose.
+Direct-joint observations include base tilt from vertical (radians) and the robot links
+in external contact at that instant, including floor contact. A finger's contact count
+increments once for each control tick in which any physics substep registered contact.
 It commands named arm, finger and trunk positions and a local planar base displacement.
 In direct-joint mode `arm_ramp_ticks` sets how many control ticks both arms and fingers
 take to reach their requested setpoints along a smooth position reference. Zero applies
