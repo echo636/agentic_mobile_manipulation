@@ -294,8 +294,10 @@ def build_navigation_grid(backend, floor, *, prospective_carry=(), robot_only=Fa
     yaw=math.atan2(forward[1],forward[0])
     # The base is wider than the torso. A single base-width column falsely
     # blocks motion beside desks/chair backs. Match occupancy by height band.
-    held=backend._get_held()
-    carried=[obj for obj in [held,*[o for o,_ in backend._carry_contents]] if obj is not None]
+    from ..carry import navigation_payloads
+    carried=[]
+    for held, contents in navigation_payloads(backend):
+        carried.extend([held, *[obj for obj, _ in contents]])
     carried.extend(obj for obj in prospective_carry if obj not in carried)
     from ..particle_payload import snapshot_particles, particle_bounds
     particles=snapshot_particles(scene,carried,include_supported=True) if carried else []

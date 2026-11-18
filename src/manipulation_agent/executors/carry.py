@@ -39,6 +39,21 @@ def attachment_relation(candidate, member):
     return kind
 
 
+def navigation_payloads(backend):
+    """Held loads and their relative contents for base transfers and route clearance."""
+    if getattr(backend, 'astra_control_scope', None) != 'whole-body':
+        held = backend._get_held()
+        return [(held, backend._carry_contents)] if held is not None else []
+    held = list(dict.fromkeys(obj for obj in backend.robot._ag_obj_in_hand.values() if obj is not None))
+    seen = set(held)
+    result = []
+    for obj in held:
+        contents = [(child, pose) for child, pose in backend._contents_for(obj) if child not in seen]
+        seen.update(child for child, _ in contents)
+        result.append((obj, contents))
+    return result
+
+
 class ControlledCarry:
 
     def _initialize_manipulation_arm(self):
@@ -459,7 +474,9 @@ class ControlledCarry:
 
     @property
     def _carry_contents(self):
-        held = self._get_held()
+        return self._contents_for(self._get_held())
+
+    def _contents_for(self, held):
         if held is None:
             return []
         saved = self._active_grasped_payload(held)
@@ -474,6 +491,8 @@ class ControlledCarry:
                 for child, _, _ in dependencies]
 
     def _get_held(self):
+        if getattr(self, 'astra_control_scope', None) == 'whole-body':
+            return next((obj for obj in self.robot._ag_obj_in_hand.values() if obj is not None), None)
         return self.primitives._get_obj_in_hand()
 
     def _carry_record(self, **data):

@@ -3,27 +3,41 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 import time
 import uuid
 
 from ..clients.astra_arm import ArmClientError, MAX_COMMAND_TICKS, MODEL, start_arm_thread
 from ..contracts import SkillError
 from ..records import now
+from ..runtime.robot_clock import BASE_SPEED_M_S, TURN_RATE_RAD_S, angle, clock_of
+from .robot_parameters import RobotParameters, base_joint_goal
 
 
-def validate_command(command, limits):
+def validate_command(command, limits, *, whole_body=False):
     """Validate the entire command before updating any setpoint."""
-    if not isinstance(command, dict) or set(command) != {"decision", "targets", "ticks"}:
-        raise ValueError("Expected decision, targets and ticks")
+    keys = {"decision", "targets", "ticks"}
+    if whole_body:
+        keys.add("base_delta")
+    if not isinstance(command, dict) or set(command) != keys:
+        raise ValueError("Expected " + ", ".join(sorted(keys)))
     decision, targets, ticks = command["decision"], command["targets"], command["ticks"]
     if type(ticks) is not int or not isinstance(targets, list):
         raise ValueError("Expected an integer tick count and a joint target list")
     if decision in ("done", "blocked"):
-        if targets or ticks != 0:
-            raise ValueError("A terminal decision takes empty targets and zero ticks")
+        if targets or ticks != 0 or command.get("base_delta") is not None:
+            raise ValueError("A terminal decision takes no movement and zero ticks")
         return
     if decision != "move" or not 1 <= ticks <= MAX_COMMAND_TICKS:
         raise ValueError("Invalid move or tick count")
+    delta = command.get("base_delta")
+    if delta is not None:
+        if not isinstance(delta, dict) or set(delta) != {"forward_m", "left_m", "yaw_rad"}:
+            raise ValueError("Expected forward_m, left_m and yaw_rad for base displacement")
+        if not all(type(v) in (int, float) and -sys.float_info.max <= v <= sys.float_info.max for v in delta.values()):
+            raise ValueError("Base displacement must be finite")
+        if abs(delta["yaw_rad"]) > math.pi:
+            raise ValueError("A relative heading must be within [-pi, pi]")
     seen = set()
     for entry in targets:
         if not isinstance(entry, dict) or set(entry) != {"joint", "position"}:
@@ -38,19 +52,28 @@ def validate_command(command, limits):
 
 
 class JointArm:
-    def __init__(self, backend):
+    def __init__(self, backend, *, whole_body=False):
         self.backend = backend
         robot = backend.robot
         self.arm = backend.primitives.arm
-        self.indices = dict(zip(
-            [*robot.arm_joint_names[self.arm], *robot.finger_joint_names[self.arm]],
-            [*robot.arm_control_idx[self.arm].tolist(), *robot.gripper_control_idx[self.arm].tolist()],
-            strict=True))
-        self.fingers = set(robot.finger_joint_names[self.arm])
+        groups, self.indices, self.fingers = {}, {}, set()
+        def add(group, names, indices):
+            groups[group] = list(names)
+            self.indices.update(zip(names, indices.tolist(), strict=True))
+        if whole_body:
+            add("trunk", robot.trunk_joint_names, robot.trunk_control_idx)
+        for arm in (robot.arm_names if whole_body else [self.arm]):
+            add("arm_" + arm, robot.arm_joint_names[arm], robot.arm_control_idx[arm])
+            add("gripper_" + arm, robot.finger_joint_names[arm], robot.gripper_control_idx[arm])
+            self.fingers.update(robot.finger_joint_names[arm])
         self.limits = {name: (float(robot.joint_lower_limits[i]), float(robot.joint_upper_limits[i]))
                        for name, i in self.indices.items()}
-        self.action_indices = backend.torch.cat([robot.controller_action_idx["arm_" + self.arm],
-                                                 robot.controller_action_idx["gripper_" + self.arm]])
+        self.action_indices = backend.torch.cat([robot.controller_action_idx[group] for group in groups])
+        self.parameters = None
+        if whole_body:
+            self.base_limits = [(float(robot.joint_lower_limits[i]), float(robot.joint_upper_limits[i]))
+                                for i in robot.base_control_idx.tolist()]
+            self.parameters = RobotParameters(backend, {**groups, "base": list(robot.base_joint_names)})
         q = robot.get_joint_positions()
         self.setpoints = {name: float(q[i]) for name, i in self.indices.items()}
         self.controller_target = robot.q_to_action(q)[self.action_indices].clone()
@@ -61,6 +84,8 @@ class JointArm:
         return action
 
     def measure(self):
+        if self.parameters is not None:
+            return self.parameters.measure(self.indices, self.setpoints)
         robot = self.backend.robot
         q = robot.get_joint_positions()
         position, rotation = robot.get_relative_eef_pose(self.arm)
@@ -81,22 +106,49 @@ class JointArm:
         q = robot.get_joint_positions().clone()
         for joint, value in setpoints.items():
             q[self.indices[joint]] = value
+        delta = command.get("base_delta")
+        track_base = delta is not None and any(delta.values())
+        if track_base:
+            prev_base = q[robot.base_control_idx].tolist()
+            try:
+                goal = base_joint_goal(prev_base, delta, self.base_limits)
+            except ValueError as exc:
+                raise SkillError("arm_invalid_command", str(exc)) from exc
+            q[robot.base_control_idx] = q.new_tensor(goal)
+        distance = turn = 0.
         action = robot.q_to_action(q)
         self.backend.deadline.check()
         previous = self.controller_target, self.setpoints
         before = self.backend.steps
         self.controller_target, self.setpoints = action[self.action_indices].clone(), setpoints
         try:
-            for _ in range(command["ticks"]):
-                self.backend._step(action)
+            for tick in range(command["ticks"]):
+                # The holonomic position controller takes a displacement from the
+                # current pose. Reconvert the single absolute goal on every tick.
+                step_before = self.backend.steps
+                try:
+                    self.backend._step(robot.q_to_action(q) if track_base and tick else action)
+                finally:
+                    if track_base and self.backend.steps > step_before:
+                        base = robot.get_joint_positions()[robot.base_control_idx].tolist()
+                        distance += math.dist(prev_base[:2], base[:2])
+                        turn += abs(angle(base[2] - prev_base[2]))
+                        prev_base = base
         except Exception:
             if self.backend.steps == before:
                 self.controller_target, self.setpoints = previous
             raise
+        finally:
+            if track_base and (distance or turn):
+                clock = clock_of(self.backend)
+                if clock is not None:
+                    clock.add_motion(distance, distance / BASE_SPEED_M_S + turn / TURN_RATE_RAD_S,
+                                     turn_seconds=turn / TURN_RATE_RAD_S)
 
 
 def execute_arm_action(backend, primitive, target, max_steps, options):
     arm = backend.joint_arm
+    whole_body = getattr(backend, "astra_control_scope", "left-arm") == "whole-body"
     frames = backend.arm_images
     if target is not None and target["image_ref"] not in {frame["image_ref"] for frame in frames}:
         raise SkillError("stale_image_ref", "Use a current RGB target")
@@ -104,6 +156,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
     start_step = backend.steps
     action_id = str(uuid.uuid4())
     thread_id = None
+    hand = options.get("hand")
     def record(event, **data):
         with (backend.output / "arm_control.jsonl").open("a") as stream:
             stream.write(json.dumps({"at": now(), "action_id": action_id, "thread_id": thread_id,
@@ -112,7 +165,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
 
     record("start", model=MODEL, operation=operation)
     try:
-        with start_arm_thread(backend.deadline) as agent:
+        with start_arm_thread(backend.deadline, whole_body=whole_body) as agent:
             first = True
             while True:
                 backend.deadline.check()
@@ -121,6 +174,10 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                 observation = {"robot": state, "sim_step": backend.steps}
                 if first:
                     observation["operation"] = operation
+                    if whole_body:
+                        observation["robot_model"] = arm.parameters.calibration
+                        initial_hands = {k for k, v in state["hands"].items() if v["holding"]}
+                        record("robot_model", calibration=observation["robot_model"])
                     first = False
                 record("observation", images=[f["image_ref"] for f in frames], robot=state)
                 requested_at = time.monotonic()
@@ -132,7 +189,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                            usage=getattr(agent, "usage", None), provider_retries=getattr(agent, "provider_retries", 0))
                 backend.deadline.check()
                 try:
-                    validate_command(command, arm.limits)
+                    validate_command(command, arm.limits, whole_body=whole_body)
                 except ValueError as exc:
                     raise SkillError("arm_invalid_command", str(exc)) from exc
                 record("command", command=command)
@@ -140,8 +197,18 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                 if decision == "blocked":
                     raise SkillError("arm_blocked", "The arm agent reported blocked")
                 if decision == "done":
-                    if primitive in ("grasp", "release") and state["gripper_holding"] != (primitive == "grasp"):
-                        raise SkillError("arm_unconfirmed", "Gripper feedback disagrees with completion")
+                    if primitive in ("grasp", "release"):
+                        if whole_body:
+                            holding = {side for side, feedback in state["hands"].items() if feedback["holding"]}
+                            if primitive == "grasp":
+                                acquired = holding - initial_hands
+                                confirmed = hand in acquired if hand else bool(acquired)
+                            else:
+                                confirmed = holding == (initial_hands - {hand} if hand else set())
+                        else:
+                            confirmed = state["gripper_holding"] == (primitive == "grasp")
+                        if not confirmed:
+                            raise SkillError("arm_unconfirmed", "Gripper feedback disagrees with completion")
                     record("complete")
                     return {"primitive": primitive, "implementation": "astra_joint_control",
                             "steps": backend.steps - start_step, "verification": "motor_agent_report"}

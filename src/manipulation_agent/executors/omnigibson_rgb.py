@@ -15,7 +15,7 @@ from ..records import JsonlAppend, now
 from ..runtime.robot_clock import charge_base_motion, clocked_action, clocked_leaf, robot_clock_record
 from .placement import CheckedPlacement
 from .profiling import component, action_profile
-from .carry import ControlledCarry
+from .carry import ControlledCarry, navigation_payloads
 from .cloth_actions import CheckedClothActions
 from .material_actions import CheckedMaterialActions
 from .material_transfer import CheckedMaterialTransfer
@@ -60,10 +60,13 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             raise RuntimeError('GPU RGB sensor was not initialized before physics: '+name)
         return sensor
 
-    def __init__(self,*args,record_video=False,arm_executor='ideal',**kwargs):
+    def __init__(self,*args,record_video=False,arm_executor='ideal',astra_control_scope=None,**kwargs):
         if arm_executor not in ('ideal', 'astra'):
             raise ValueError('Unknown arm executor')
         self.arm_executor = arm_executor
+        if astra_control_scope not in (None, 'whole-body', 'left-arm'):
+            raise ValueError('Unknown Astra control scope')
+        self.astra_control_scope = (astra_control_scope or 'whole-body') if arm_executor == 'astra' else None
         self.joint_arm = None
         self.deadline=EpisodeDeadline.from_env()
         self.deadline.check()
@@ -116,9 +119,6 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         self._sensor_intrinsics={}
         self.rig = {}
         super().__init__(*args,**kwargs)
-        if arm_executor == 'astra':
-            from .arm_control import JointArm
-            self.joint_arm = JointArm(self)
         base_z = float(self.robot.get_position_orientation()[0][2])
         floor_z = min(self.env.scene.trav_map.floor_heights, key=lambda z: abs(z-base_z))
         self._base_floor_clearance = base_z-floor_z
@@ -128,10 +128,11 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         # restored posture through the position controller instead of adopting
         # each load-induced deflection as the next no-op target. Physics still
         # owns the measured joints; no pose is reset during stepping.
-        self._trunk_hold_target = (None if self.demo_motion else
+        self._trunk_hold_target = (None if self.demo_motion or self.astra_control_scope == 'whole-body' else
             self.robot.get_joint_positions()[self.robot.trunk_control_idx].clone())
         (self.output/'trunk_control.json').write_text(json.dumps({
-            'policy': 'explicit_demo_motion' if self.demo_motion else 'fixed_restored_position_target',
+            'policy': ('astra_position_targets' if self.astra_control_scope == 'whole-body' else
+                       'explicit_demo_motion' if self.demo_motion else 'fixed_restored_position_target'),
             'target': None if self._trunk_hold_target is None else self._trunk_hold_target.tolist(),
             'actuation': 'ordinary_position_controller', 'per_step_joint_pose_writes': False,
         }, indent=2)+'\n')
@@ -157,6 +158,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         # Use the grasp posture for the first observation and navigation.
         with self._startup_stage('initialize_manipulation_arm'):
             self._initialize_manipulation_arm()
+        if arm_executor == 'astra':
+            from .arm_control import JointArm
+            self.joint_arm = JointArm(self, whole_body=self.astra_control_scope == 'whole-body')
         with self._startup_stage('surround_camera_setup_and_warmup'):
             for direction in DIRECTIONS:
                 sensor = self._preloaded_rgb_sensor('mas_rgb_'+direction)
@@ -786,17 +790,17 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         """One symbolic state transfer of the robot and its currently held load."""
         from omnigibson.utils import transform_utils as T
         from .particle_payload import snapshot_particles, relocate_particles
-        held=self._get_held()
-        contents=[] if held is None else list(self._carry_contents)
-        objects=[] if held is None else [held,*[child for child,_ in contents]]
+        payloads = navigation_payloads(self)
+        objects = [obj for held, contents in payloads for obj in [held, *[child for child, _ in contents]]]
         # Robot.set_position_orientation already transports the native AG
         # object. Carry only its loose contents across this symbolic change.
         particles=snapshot_particles(self.env.scene,objects,include_supported=True) if objects else []
         self.robot.set_position_orientation(position,orientation)
-        for obj,pose in contents:
-            obj.set_position_orientation(*T.pose_transform(*held.get_position_orientation(),*pose))
-            if hasattr(obj, 'keep_still'):
-                obj.keep_still()
+        for held, contents in payloads:
+            for obj, pose in contents:
+                obj.set_position_orientation(*T.pose_transform(*held.get_position_orientation(), *pose))
+                if hasattr(obj, 'keep_still'):
+                    obj.keep_still()
         relocate_particles(self.env.scene,particles)
 
     def _execute_base_path(self, points, end_yaw, max_steps):
@@ -1040,7 +1044,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         result=super().evaluate()
         result['protocol']='rgb_agent_ideal_executor_v9_shared_episode_clock'
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
-            result['protocol'] = 'rgb_agent_astra_joint_arm_v1'
+            result['protocol'] = ('rgb_agent_astra_whole_body_v2' if self.astra_control_scope == 'whole-body'
+                                  else 'rgb_agent_astra_joint_arm_v1')
         result['observation_mode']=self.mode
         result['demo_motion']=getattr(self,'demo_motion',False)
         result.update(robot_clock_record(self))
@@ -1122,7 +1127,10 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             from ..clients.astra_arm import MODEL
             result.update(executor='astra_joint_arm_with_native_map_navigation',
                 arm_control={'model': MODEL, 'session': 'fresh_native_thread_per_manipulation',
-                             'command': 'absolute_joint_positions', 'feedback': 'four_rgb_and_proprioception'},
+                             'scope': self.astra_control_scope,
+                             'command': ('joint_positions_and_body_relative_planar_displacement'
+                                         if self.astra_control_scope == 'whole-body' else 'absolute_joint_positions'),
+                             'feedback': 'four_rgb_and_proprioception'},
                 grounding='depth_backprojection_for_navigation_only',
                 private_grounding_provider='navigation_selected_pixel_depth_only',
                 grounding_protocol={'manipulation': 'model_selected_rgb_pixel', 'navigation': 'pixel_depth'},

@@ -111,7 +111,8 @@ class VisionHarness:
         self.catalog = {t['name']: t for t in tool_specs(
             profile, rgb_reference_review=rgb_reference_review, require_intent=require_tool_intent,
             scheduling_mode=scheduling_mode, planning_mode=planning_mode,
-            arm_executor=getattr(backend, 'arm_executor', 'ideal'))}
+            arm_executor=getattr(backend, 'arm_executor', 'ideal'),
+            astra_control_scope=getattr(backend, 'astra_control_scope', None))}
         self.cache,self.evidence={},{}
         self.rgb_reference_review = rgb_reference_review
         self._published_rgb = {}
@@ -192,6 +193,12 @@ class VisionHarness:
         if getattr(self.backend, 'arm_executor', 'ideal') == 'astra':
             result['control'] = {'manipulation': 'Move within reach with navigate_to. Each arm action starts '
                 'a fresh joint-control agent. Check its reported result against the returned RGB.'}
+            if getattr(self.backend, 'astra_control_scope', None) == 'whole-body':
+                result['control'] = {'manipulation': 'Use navigate_to for travel. Each manipulation starts a fresh '
+                    'agent with both arms, both grippers, the trunk and local base motion. Use hand to select left or '
+                    'right, including for release. An unqualified release empties both hands. '
+                    'Check the reported result against the returned RGB.'}
+                result['robot'] = {'hands_holding': self.backend.joint_arm.parameters.hands_holding()}
         if 'task_notes' in self.catalog: result['notes']=self.task_notes.read()
         if self.require_tool_intent: result['tool_intent_protocol']=INTENT_PROTOCOL
         return result
@@ -348,6 +355,8 @@ class VisionHarness:
                 hand = self._public_hand_state()
                 if hand is not None:
                     result['robot'] = {'hand': hand}
+            if getattr(self.backend, 'astra_control_scope', None) == 'whole-body':
+                result.setdefault('robot', {})['hands_holding'] = self.backend.joint_arm.parameters.hands_holding()
             if self.auxiliary_feedback:
                 if not result.get('ok') and isinstance(result.get('error'), dict):
                     err_code = result['error'].get('code')

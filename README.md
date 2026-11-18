@@ -75,22 +75,32 @@ PYTHONPATH=src python -m manipulation_agent.vision_cli \
   --task turning_on_radio --instance 301 --unbounded-episode --output /path/to/new-episode
 ```
 
-The parent passes the primitive, options and current RGB pixel. Within that action,
-the same thread receives four labeled RGB views, measured joint and finger positions,
-limits, the end-effector pose relative to the base, and gripper feedback. It returns
-absolute position setpoints for the robot's default arm (radians) and fingers (meters).
-Each command holds for 1–30 control ticks through `q_to_action` and `env.step`. The
-agent can issue another command after observing the result. The episode's existing
-budget and cancellation policy apply. Setpoints persist across parent actions.
-After a temporary provider failure the worker can retry the same observation in the same
-thread after 30 and 60 seconds. Physics resumes once it receives a valid command.
+The parent passes the primitive, options and current RGB pixel. Astra defaults to
+`--astra-control-scope whole-body`. A frozen manifest can select `"astra_control_scope": "whole-body"`
+or `"left-arm"`. The left-arm comparison exposes the original seven arm and two finger axes.
 
-Use explicit `navigate_to` for base approaches. Navigation, look and wait use their
-existing executors. Native finger contacts trigger OmniGibson's assisted grasp. The
-motor receipt distinguishes agent-reported completion from independent task scoring.
-`arm_control.jsonl` joins image references, model thread, model latency and usage,
-measured state, commands and physics steps to the parent's request ID. The benchmark robot clock still charges its
-standard manipulation cost. Use physics-step deltas for measured simulated motion time.
+In whole-body mode the child receives the following robot data.
+
+| Data | Interface |
+| --- | --- |
+| Calibration on the first turn of each action | Model, controller groups, native joint axes and anchor frames, position limits, maximum speeds and efforts, drive gains, nominal URDF link inertials and kinematics, camera intrinsics and camera-to-base extrinsics. |
+| Feedback after each move | Four RGB views, joint positions, setpoints, speeds and measured efforts, episode-relative base odometry and twist, both end-effector poses, velocities, finger link positions, grasp feedback and the two end-effector Jacobians. Jacobian rows are linear XYZ followed by angular XYZ, expressed in the current base frame. |
+| Absolute position targets | Four torso joints, seven joints per arm (radians), and two independently commanded fingers per hand (meters). Unspecified joints hold the previous target across parent actions. |
+| Planar base control | `base_delta` is either null or an object with `forward_m`, `left_m` and `yaw_rad` from the heading at the beginning of that move. The controller tracks one endpoint across its ticks. Height, roll and pitch are observed through odometry. |
+
+A move lasts 1–30 control ticks and the same model thread sees the next measurements.
+The episode's existing budget and cancellation policy apply. After a temporary provider
+failure the worker can retry the same observation in the same thread after 30 and 60 seconds.
+A parent can select `hand: "left"` or `"right"` for a manipulation, or let the motor choose.
+A selected release must empty that hand and preserve the other grip. An unqualified release
+empties both. Initialize and action receipts report each hand's grasp occupancy. Native finger contacts
+trigger OmniGibson's assisted grasp. Travel-scale `navigate_to` and `look` use the navigation
+executor. The whole-body motor can reposition locally using physical base drives.
+
+`arm_control.jsonl` joins image references, calibration, model thread, latency, usage,
+measured state and commands to the parent's request ID. The benchmark robot clock charges
+its standard manipulation cost and counts measured local base travel and rotation.
+Physics-step deltas give the actual simulated motion time.
 
 ## Installation and execution
 

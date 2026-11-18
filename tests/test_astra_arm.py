@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 import json
+import math
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -64,7 +65,7 @@ class MotorFixture(MockRGBBackend):
 def scripted_agents(monkeypatch, scripts):
     sessions = []
     @contextmanager
-    def start(deadline):
+    def start(deadline, *, whole_body=False):
         turns = []
         sequence = iter(scripts[len(sessions)])
         sessions.append(turns)
@@ -79,11 +80,64 @@ def scripted_agents(monkeypatch, scripts):
     return sessions
 
 
-def harness(tmp_path):
+def harness(tmp_path, backend_type=MotorFixture):
     output = tmp_path / "episode"
     recorder = Recorder(output, {"backend": "mock"})
-    return VisionHarness(MotorFixture(output), recorder, Budget(wall_seconds=None),
+    return VisionHarness(backend_type(output), recorder, Budget(wall_seconds=None),
                          profile="minimal", unbounded_episode=True)
+
+
+class TwoHandFixture(MotorFixture):
+    astra_control_scope = "whole-body"
+
+    def __init__(self, output):
+        super().__init__(output)
+        self.holding = {"left": True, "right": False}
+        self.joint_arm.parameters = SimpleNamespace(
+            calibration={"model": "r1pro"}, hands_holding=lambda: dict(self.holding))
+        self.joint_arm.limits = {side: (0, 1) for side in self.holding}
+        self.joint_arm.measure = lambda: {
+            "hands": {side: {"holding": value} for side, value in self.holding.items()},
+            "gripper_holding": any(self.holding.values())}
+
+    def move(self, command):
+        for item in command["targets"]:
+            self.holding[item["joint"]] = bool(item["position"])
+        self.steps += command["ticks"]
+
+
+def test_public_two_hand_grasp_and_selective_release(tmp_path, monkeypatch):
+    h = harness(tmp_path, TwoHandFixture)
+    done = {**DONE, "base_delta": None}
+    def change(**hands):
+        return {"decision": "move", "ticks": 2, "base_delta": None,
+                "targets": [{"joint": side, "position": position} for side, position in hands.items()]}
+    sessions = scripted_agents(monkeypatch, [
+        [change(right=1), done], [change(right=0), done], [done],
+        [change(right=1), done], [change(left=0, right=0), done]])
+    assert h.initialize()["robot"]["hands_holding"] == {"left": True, "right": False}
+    assert "hand" in h.catalog["act"]["inputSchema"]["properties"]
+
+    def call(primitive, key, hand):
+        target = None if primitive == "release" else {
+            "image_ref": h.snapshot["images"][0]["image_ref"], "point": [.5, .5]}
+        return h.call("act", {"primitive": primitive, "hand": hand, "target": target,
+                              "revision": h.revision}, key)
+
+    assert call("grasp", "pick", "right")["robot"]["hands_holding"] == {"left": True, "right": True}
+    first, feedback = sessions[0]
+    assert first[0]["operation"]["hand"] == "right" and first[0]["robot_model"] == {"model": "r1pro"}
+    assert not first[0]["robot"]["hands"]["right"]["holding"] and feedback[0]["robot"]["hands"]["right"]["holding"]
+    assert "robot_model" not in feedback[0] and len(feedback[1]) == 4
+    placed = call("release", "drop-right", "right")
+    assert placed["ok"] and placed["robot"]["hands_holding"] == {"left": True, "right": False}
+    assert call("grasp", "already-held", "left")["error"]["code"] == "arm_unconfirmed"
+    assert call("grasp", "re-grasp", None)["ok"]
+    wrong_release = call("release", "dropped-both", "right")
+    assert wrong_release["error"]["code"] == "arm_unconfirmed"
+    assert wrong_release["robot"]["hands_holding"] == {"left": False, "right": False}
+    assert len(sessions) == 5
+    h.backend._ground.assert_not_called()
 
 
 def test_rate_limited_feedback_resumes_same_thread_without_repeating_motion(tmp_path, monkeypatch):
@@ -181,3 +235,87 @@ def test_position_targets_use_controller_mapping_and_latch_fingers_during_wait()
     with pytest.raises(RuntimeError):
         arm.move({"targets": [{"joint": "elbow", "position": .6}], "ticks": 1})
     assert arm.setpoints["elbow"] == pytest.approx(.1)
+
+
+def test_whole_body_moves_each_controller_and_does_not_repeat_a_base_delta():
+    torch = pytest.importorskip("torch")
+    # Joint and action vectors deliberately have different orders.
+    q = torch.tensor([0., 0., 0., .1, -.2, .04, .3, .04])
+    order = [5, 6, 0, 1, 2, 3, 4, 7]
+    calls = []
+    def q_to_action(target):
+        command = target[order].clone()
+        command[2:5] -= q[:3]
+        return command
+
+    robot = SimpleNamespace(arm_names=["left","right"], arm_joint_names={"left":["L"],"right":["R"]},
+        finger_joint_names={"left":["LF"],"right":["RF"]}, trunk_joint_names=["T"], base_joint_names=["X","Y","W"],
+        arm_control_idx={"left":torch.tensor([4]),"right":torch.tensor([6])},
+        gripper_control_idx={"left":torch.tensor([5]),"right":torch.tensor([7])},
+        trunk_control_idx=torch.tensor([3]),base_control_idx=torch.tensor([0,1,2]),
+        controller_action_idx={k:torch.tensor(v) for k,v in {"base":[2,3,4],"trunk":[5],"arm_left":[6],
+            "arm_right":[1],"gripper_left":[0],"gripper_right":[7]}.items()},
+        joint_lower_limits=torch.full((8,),-2.),joint_upper_limits=torch.full((8,),2.),get_joint_positions=lambda:q,
+        q_to_action=q_to_action,get_position_orientation=lambda:(torch.zeros(3),torch.tensor([0.,0.,0.,1.])))
+    be = SimpleNamespace(robot=robot,primitives=SimpleNamespace(arm="left"),torch=torch,steps=0,deadline=EpisodeDeadline())
+    arm = arm_control.JointArm(be,whole_body=True)
+    def step(command):
+        action = arm.hold(command)
+        calls.append(action.tolist())
+        q[:3] += action[2:5]
+        q[3:] = action[[5,6,0,1,7]]
+        be.steps += 1
+    be._step = step
+    command = {"decision":"move","targets":[{"joint":"T","position":.2},{"joint":"R","position":-.2},
+               {"joint":"RF","position":.01}],"ticks":4,"base_delta":{"forward_m":.1,"left_m":.05,"yaw_rad":.02}}
+    arm_control.validate_command(command,arm.limits,whole_body=True)
+    arm.move(command)
+    torch.testing.assert_close(q,torch.tensor([.1,.05,.02,.2,-.2,.04,-.2,.01]))
+    assert calls[1][2:5] == pytest.approx([0,0,0])
+    assert be.robot_clock.travel_m == pytest.approx((.1**2 + .05**2)**.5)
+    # The next navigate/look can command the base while these upper-body joint targets hold.
+    request = torch.zeros(8)
+    request[2] = .4
+    assert arm.hold(request)[2].item() == pytest.approx(.4)
+    before = q.clone()
+    with pytest.raises(Exception,match="Base target outside"):
+        arm.move({**command,"base_delta":{"forward_m":10,"left_m":0,"yaw_rad":0}})
+    torch.testing.assert_close(q,before)
+    def step_then_fail(action):
+        step(action)
+        raise RuntimeError("after physics")
+    be._step = step_then_fail
+    charged = be.robot_clock.travel_m
+    with pytest.raises(RuntimeError, match="after physics"):
+        arm.move(command)
+    assert be.robot_clock.travel_m - charged == pytest.approx(math.dist(q[:2].tolist(), before[:2].tolist()))
+
+
+def test_whole_body_command_is_atomic_and_urdf_contains_only_robot_calibration(tmp_path):
+    from manipulation_agent.executors.robot_parameters import base_joint_goal, urdf_description
+    delta = {"forward_m":.1,"left_m":.02,"yaw_rad":.1}
+    assert base_joint_goal([1.,2.,math.pi/2],delta,[(-5,5)]*3) == pytest.approx([.98,2.1,math.pi/2+.1])
+    for malformed in ({"forward_m":1}, {**delta,"yaw_rad":4}, {**delta,"left_m":True},
+                      {**delta,"forward_m":float("nan")}):
+        with pytest.raises(ValueError):
+            arm_control.validate_command({**move(),"base_delta":malformed},{"elbow":(-1,1)},whole_body=True)
+    with pytest.raises(ValueError):
+        arm_control.validate_command({**DONE,"base_delta":delta},{},whole_body=True)
+    with pytest.raises(ValueError):
+        arm_control.validate_command({**move(),"base_delta":delta},{"elbow":(-1,1)})
+    p = tmp_path/"robot.urdf"
+    p.write_text('<robot name="r"><link name="arm"><visual><geometry><mesh filename="/private/model"/></geometry></visual></link>'
+                 '<joint name="j" type="revolute"><parent link="base"/><child link="arm"/><origin xyz="0 0 .12"/>'
+                 '<axis xyz="0 1 0"/></joint></robot>')
+    spec = urdf_description(p)
+    assert spec["joints"]["j"]["xyz_m"] == [0.,0.,.12] and spec["joints"]["j"]["axis"] == [0.,1.,0.]
+    assert "/private" not in json.dumps(spec)
+
+
+def test_navigation_includes_both_held_loads_and_each_content_once():
+    from manipulation_agent.executors.carry import navigation_payloads
+    backend = SimpleNamespace(astra_control_scope="whole-body",
+        robot=SimpleNamespace(_ag_obj_in_hand={"left": "tray", "right": "cup"}),
+        _contents_for=lambda obj: {
+            "tray": [("block", 1), ("cup", 2)], "cup": [("bead", 3), ("block", 4)]}[obj])
+    assert navigation_payloads(backend) == [("tray", [("block", 1)]), ("cup", [("bead", 3)])]

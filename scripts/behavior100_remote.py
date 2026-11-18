@@ -377,6 +377,8 @@ def main():
     args += episode_budget_args(manifest)
     if manifest.get('arm_executor', 'ideal') != 'ideal':
         args += ['--arm-executor', manifest['arm_executor']]
+    if manifest.get('astra_control_scope'):
+        args += ['--astra-control-scope', manifest['astra_control_scope']]
     args+=['--goal-skill',manifest.get('goal_skill','hierarchical')]
     if manifest.get('rgb_reference_review'): args.append('--rgb-reference-review')
     if row.get('custom_task_spec'):

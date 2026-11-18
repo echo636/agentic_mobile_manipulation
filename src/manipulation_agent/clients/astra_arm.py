@@ -31,6 +31,23 @@ or confirmed by gripper feedback, or blocked if a different base pose is needed 
 operation cannot be achieved. Either terminal decision takes empty targets and zero ticks.
 Return one motor command matching the schema. Only this arm operation is delegated."""
 
+WHOLE_BODY_INSTRUCTIONS = """Control the R1 Pro for the one manipulation selected by the parent.
+Identify its target in the first four labeled RGB views by image_ref and normalized pixel.
+The first observation includes robot calibration: named controller groups, native joint
+limits and units, URDF kinematics and inertials, and the optical calibration of these cameras.
+Read the joint encoders, velocities, efforts, both end-effector poses and Jacobians, finger
+positions and grasp feedback after every move. The robot base frame is +X forward, +Y left,
++Z up. Odometry is relative to the starting robot pose. Command either or both arms, their
+individual fingers, and the trunk with absolute named joint positions. Unspecified joints hold
+their setpoints. For a local base adjustment, base_delta specifies one displacement from the
+start of this move in forward/left meters and yaw radians. Use null to hold the base.
+The controller tracks these targets for the requested ticks. Inspect fresh RGB and measured
+state before deciding again. Use the selected hand when the operation specifies one; otherwise
+choose the hand or hands for the task. A release with a hand specified empties that hand and
+preserves the other grip. An unqualified release empties both hands. Use done when the requested
+effect is visible or verified by hand feedback, and blocked when unable to complete it.
+Terminal decisions take empty targets, null base_delta and zero ticks."""
+
 MAX_COMMAND_TICKS = 30
 COMMAND_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["decision", "targets", "ticks"],
@@ -42,6 +59,14 @@ COMMAND_SCHEMA = {
         "ticks": {"type": "integer", "minimum": 0, "maximum": MAX_COMMAND_TICKS},
     },
 }
+
+BASE_DELTA_SCHEMA = {
+    "type": ["object", "null"], "additionalProperties": False,
+    "required": ["forward_m", "left_m", "yaw_rad"],
+    "properties": {name: {"type": "number"} for name in ("forward_m", "left_m", "yaw_rad")},
+}
+WHOLE_BODY_SCHEMA = {**COMMAND_SCHEMA, "required": [*COMMAND_SCHEMA["required"], "base_delta"],
+                     "properties": {**COMMAND_SCHEMA["properties"], "base_delta": BASE_DELTA_SCHEMA}}
 
 
 class ArmClientError(RuntimeError):
@@ -56,7 +81,7 @@ PROVIDER_RETRY_DELAYS = (30, 60)
 
 
 class ArmThread:
-    def __init__(self, directory, deadline):
+    def __init__(self, directory, deadline, *, whole_body=False):
         self.directory = directory
         self.deadline = deadline
         self.thread_id = None
@@ -64,7 +89,7 @@ class ArmThread:
         self.usage = None
         self.provider_retries = 0
         self.schema = directory / "command-schema.json"
-        self.schema.write_text(json.dumps(COMMAND_SCHEMA))
+        self.schema.write_text(json.dumps(WHOLE_BODY_SCHEMA if whole_body else COMMAND_SCHEMA))
         config_file = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml"
         settings = tomllib.loads(config_file.read_text()) if config_file.exists() else {}
         provider = settings.get("model_provider")
@@ -76,7 +101,7 @@ class ArmThread:
         if not os.access(binary, os.X_OK):
             raise ArmClientError("The simulator worker needs a Codex CLI executable")
         self.binary = str(binary)
-        self.project = self.adapter.prepare_project(config, INSTRUCTIONS, [])
+        self.project = self.adapter.prepare_project(config, WHOLE_BODY_INSTRUCTIONS if whole_body else INSTRUCTIONS, [])
 
     def decide(self, observation, images):
         self.provider_retries = 0
@@ -165,10 +190,10 @@ class ArmThread:
 
 
 @contextmanager
-def start_arm_thread(deadline):
+def start_arm_thread(deadline, *, whole_body=False):
     with tempfile.TemporaryDirectory(prefix="manip-arm-") as directory:
         try:
-            agent = ArmThread(Path(directory), deadline)
+            agent = ArmThread(Path(directory), deadline, whole_body=whole_body)
         except (OSError, ValueError) as exc:
             raise ArmClientError("Could not prepare the Codex arm client") from exc
         yield agent

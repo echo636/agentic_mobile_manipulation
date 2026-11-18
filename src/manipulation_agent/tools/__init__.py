@@ -36,7 +36,7 @@ for _name, _metadata in _METADATA.items():
         REGISTRY[_name] = replace(REGISTRY[_name], metadata=_metadata)
 
 def tool_specs(profile='skills', *, require_intent=False, scheduling_mode='none', planning_mode='off',
-               rgb_reference_review=False, arm_executor='ideal'):
+               rgb_reference_review=False, arm_executor='ideal', astra_control_scope=None):
     if profile not in {*PROFILE_TOOLS, 'workflow'}:
         raise ValueError('Unknown agent profile')
     if scheduling_mode not in {'none', 'text', 'program'}:
@@ -60,6 +60,11 @@ def tool_specs(profile='skills', *, require_intent=False, scheduling_mode='none'
         description = t.description
         if t.name == 'act' and arm_executor == 'astra':
             description = action.JOINT_ARM_DESCRIPTION
+            if astra_control_scope == 'whole-body':
+                schema['properties']['hand'] = {'type': ['string', 'null'], 'enum': ['left', 'right', None]}
+                description += (" The motor agent controls the trunk, local base and both hands. For manipulation, "
+                                "hand selects left or right, or null lets the motor choose. For release, a selected "
+                                "hand lets go while the other keeps its grip. An unqualified release empties both.")
         if rgb_reference_review and t.name == 'initialize':
             description = observation.REFERENCE_REVIEW_DESCRIPTION
             schema['properties']['reference_image_ref'] = {'type': ['string', 'null'], 'minLength': 1}
