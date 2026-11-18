@@ -1,5 +1,4 @@
 """Regression tests for grasped open-carrier payload retention and closed-door latching."""
-from contextlib import nullcontext
 import types
 from types import SimpleNamespace as NS
 import unittest
@@ -327,7 +326,7 @@ class ClosedDoorLatchTests(unittest.TestCase):
         backend.robot = NS(name='robot')
         backend.env = NS(scene=NS(objects=[fridge, oven, open_cab, backend.robot]))
         sync_mock = Mock()
-        backend.og = NS(sim=NS(_render_on_step=True, render_on_step=lambda _: nullcontext(),
+        backend.og = NS(sim=NS(_render_on_step=True, _non_physics_step=Mock(),
                                sync_physx_to_fabric=sync_mock))
         backend._check_placement_objects = Mock()
         backend._video_frame = Mock()
@@ -370,7 +369,7 @@ class ClosedDoorLatchTests(unittest.TestCase):
         backend.robot = NS(name='robot')
         backend.env = NS(scene=NS(objects=[fridge, oven, backend.robot], active_systems={}))
         backend.primitives = NS(_empty_action=lambda: 'noop')
-        backend.og = NS(sim=NS(_render_on_step=True, render_on_step=lambda _: nullcontext(),
+        backend.og = NS(sim=NS(_render_on_step=True, _non_physics_step=Mock(),
                                sync_physx_to_fabric=Mock()))
         backend._check_placement_objects = Mock()
         backend._video_frame = Mock()

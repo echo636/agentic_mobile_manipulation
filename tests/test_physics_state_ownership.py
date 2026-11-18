@@ -1,5 +1,4 @@
 """Physics results must survive an executor step, including failed actions."""
-from contextlib import nullcontext
 from types import SimpleNamespace as NS
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -15,7 +14,7 @@ class PhysicsStateOwnershipTests(TestCase):
         backend._check_renderer_health = Mock()
         backend.deadline = NS(check=Mock())
         backend._base_target = None
-        backend.og = NS(sim=NS(_render_on_step=True, render_on_step=lambda _: nullcontext()))
+        backend.og = NS(sim=NS(_render_on_step=True, _non_physics_step=Mock(), sync_physx_to_fabric=Mock()))
         backend._check_placement_objects = Mock()
         backend._video_frame = Mock()
         backend._transfer_base_pose = Mock()
@@ -51,12 +50,36 @@ class PhysicsStateOwnershipTests(TestCase):
         backend._transfer_base_pose.assert_called_once_with(2., 0.)
         self.assertIsNone(backend._base_target)
 
+    def test_native_state_reads_moving_geometry_on_each_unrendered_step(self):
+        backend = self.backend()
+        sim = backend.og.sim
+        pose = NS(physical=0, visual=0)
+        seen = []
+        native_update = sim._non_physics_step = lambda: seen.append(pose.visual)
+        sim.sync_physx_to_fabric.side_effect = lambda: setattr(pose, 'visual', pose.physical)
+
+        def step(_):
+            self.assertFalse(sim._render_on_step)
+            pose.physical += 1
+            sim._non_physics_step()
+
+        with patch.object(OmniGibsonBackend, '_step', side_effect=step):
+            backend._step('move')
+            backend._step('move')
+        self.assertEqual(seen, [1, 2])
+        self.assertEqual(sim.sync_physx_to_fabric.call_count, 2)
+        self.assertIs(sim._non_physics_step, native_update)
+
     def test_native_failure_restores_render_setting_not_world_state(self):
         backend = self.backend()
-        with patch.object(OmniGibsonBackend, '_step', side_effect=RuntimeError('Native fault')):
+        sim = backend.og.sim
+        native_update = sim._non_physics_step
+        native_update.side_effect = RuntimeError('Native fault')
+        with patch.object(OmniGibsonBackend, '_step', side_effect=lambda _: sim._non_physics_step()):
             with self.assertRaisesRegex(RuntimeError, 'Native fault'):
                 backend._step('hold')
-        self.assertTrue(backend.og.sim._render_on_step)
+        self.assertTrue(sim._render_on_step)
+        self.assertIs(sim._non_physics_step, native_update)
         backend._transfer_base_pose.assert_not_called()
 
     def test_settling_keeps_trunk_command_after_load_deflects_measured_joints(self):

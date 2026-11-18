@@ -40,7 +40,7 @@ class PhysicsFailureRecording(unittest.TestCase):
     def test_transition_error_keeps_the_executed_physics_step_in_video(self):
         b=RGBBackend.__new__(RGBBackend)
         b.deadline=Mock();b._base_target=None;b.steps=0
-        b.og=SimpleNamespace(sim=SimpleNamespace(_render_on_step=True,render_on_step=lambda _:nullcontext()))
+        b.og=SimpleNamespace(sim=SimpleNamespace(_render_on_step=True,_non_physics_step=Mock()))
         b._check_renderer_health=Mock()
         b._restore_object_anchor=Mock();b._restore_stabilized_containers=Mock();b._carry_follow=Mock()
         b._check_placement_objects=Mock(side_effect=SkillError('target_changed','object replaced',changed=True))

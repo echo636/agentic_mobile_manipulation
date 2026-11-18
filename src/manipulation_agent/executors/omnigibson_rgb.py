@@ -523,19 +523,27 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             action = joint_arm.hold(action)
         # A native arm must be able to articulate a door through finger contact.
         closed_doors = self._snapshot_closed_doors() if joint_arm is None else []
-        # RGB observation boundaries and the video cadence already own rendering.
-        # OmniGibson's ordinary env.step also renders implicitly, duplicating
-        # that work. Its native no-render branch advances the same physics
-        # substeps, state transitions, task evaluation and simulation clock.
-        # Restore explicitly even on exceptions: OG 3.9.2's context manager
-        # does not put its own restoration in a finally block.
-        implicit_render = self.og.sim._render_on_step
+        # RGB capture owns rendering. In OG 3.9.2 headless physics advances rigid
+        # bodies without publishing their mounted visual geometry to Fabric.
+        # Native object states query that geometry inside sim.step(), before
+        # env.step() returns. Sync once after the substeps, before those queries.
+        sim = self.og.sim
+        implicit_render = sim._render_on_step
+        native_update = sim._non_physics_step
+
+        def update_from_current_poses():
+            sim.sync_physx_to_fabric()
+            return native_update()
+
         try:
-            with self.og.sim.render_on_step(False):
-                with component(self,'physics_and_metrics'):super()._step(action)
-            self._restore_closed_doors(closed_doors)
+            sim._render_on_step = False
+            sim._non_physics_step = update_from_current_poses
+            with component(self, 'physics_and_metrics'):
+                super()._step(action)
         finally:
-            self.og.sim._render_on_step = implicit_render
+            sim._non_physics_step = native_update
+            sim._render_on_step = implicit_render
+        self._restore_closed_doors(closed_doors)
         try:
             self._check_placement_objects()
         finally:
