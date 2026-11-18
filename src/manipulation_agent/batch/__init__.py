@@ -8,4 +8,6 @@ def arm_executor_args(manifest):
         args.extend(['--arm-executor', manifest['arm_executor']])
     if manifest.get('astra_control_scope'):
         args.extend(['--astra-control-scope', manifest['astra_control_scope']])
+    if manifest.get('astra_joints_only'):
+        args.append('--astra-joints-only')
     return args

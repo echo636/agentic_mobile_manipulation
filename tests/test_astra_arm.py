@@ -66,7 +66,7 @@ class MotorFixture(MockRGBBackend):
 def scripted_agents(monkeypatch, scripts):
     sessions = []
     @contextmanager
-    def start(deadline, *, whole_body=False):
+    def start(deadline, *, whole_body=False, joints_only=False):
         turns = []
         sequence = iter(scripts[len(sessions)])
         sessions.append(turns)
@@ -477,3 +477,24 @@ def test_whole_body_drive_configuration_is_scoped():
         for c in cfg["controller_config"].values():
             assert ("isaac_kp" in c and "isaac_kd" in c) is whole
         assert cfg["grasping_mode"] == "assisted"
+
+
+def test_whole_body_joints_only_surface_and_executor(tmp_path, monkeypatch):
+    from manipulation_agent.batch import arm_executor_args
+    h = harness(tmp_path, TwoHandFixture)
+    h.backend.astra_joints_only = True
+    schema = astra_arm.JOINTS_ONLY_SCHEMA
+    assert set(schema["required"]) == set(schema["properties"]) == {"decision", "targets", "ticks", "base_delta"}
+    assert arm_executor_args({"arm_executor": "astra", "astra_joints_only": True}) == [
+        "--arm-executor", "astra", "--astra-joints-only"]
+    @contextmanager
+    def start(deadline, *, whole_body, joints_only):
+        assert whole_body and joints_only
+        commands = iter([whole_body_move(right_wrist=1), {**DONE, "base_delta": None}])
+        yield SimpleNamespace(thread_id="direct", pid=1, decide=lambda obs, imgs: next(commands))
+    monkeypatch.setattr(arm_control, "start_arm_thread", start)
+    monkeypatch.setattr(arm_control, "HandServo", Mock(side_effect=AssertionError("Cartesian solver reached")))
+    assert visual_action(h, "toggle_on", "direct")["ok"] and h.backend.on
+    h.backend._ground.assert_not_called()
+    with pytest.raises(ValueError):
+        arm_control.validate_command({**whole_body_move(), "hand_targets": []}, {}, whole_body=True, joints_only=True)

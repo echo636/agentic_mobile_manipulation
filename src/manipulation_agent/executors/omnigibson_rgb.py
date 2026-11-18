@@ -60,13 +60,16 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             raise RuntimeError('GPU RGB sensor was not initialized before physics: '+name)
         return sensor
 
-    def __init__(self,*args,record_video=False,arm_executor='ideal',astra_control_scope=None,**kwargs):
+    def __init__(self,*args,record_video=False,arm_executor='ideal',astra_control_scope=None,astra_joints_only=False,**kwargs):
         if arm_executor not in ('ideal', 'astra'):
             raise ValueError('Unknown arm executor')
         self.arm_executor = arm_executor
         if astra_control_scope not in (None, 'whole-body', 'left-arm'):
             raise ValueError('Unknown Astra control scope')
         self.astra_control_scope = (astra_control_scope or 'whole-body') if arm_executor == 'astra' else None
+        if astra_joints_only and self.astra_control_scope != 'whole-body':
+            raise ValueError('Joints-only control requires the whole-body Astra motor')
+        self.astra_joints_only = astra_joints_only
         self.joint_arm = None
         self.deadline=EpisodeDeadline.from_env()
         self.deadline.check()
@@ -699,6 +702,17 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         source=tuple(trav.world_to_map(start).tolist())
         if not (0<=source[0]<occupancy.shape[0] and 0<=source[1]<occupancy.shape[1]):
             raise SkillError('navigation_invalid_start','Start is outside the native map')
+        retreat = []
+        route_start = start
+        row, col = source
+        neighbors = occupancy[max(0, row-1):row+2, max(0, col-1):col+2]
+        if getattr(self, 'astra_control_scope', None) == 'whole-body' and not neighbors.any():
+            from .navigation.native_retreat import clearance_exit
+            radius = float(self.robot.reset_joint_pos_aabb_extent[:2].norm()) / 2 + .2
+            retreat = clearance_exit(trav.floor_map[floor].cpu().numpy(), occupancy, start.tolist(),
+                                     trav.map_resolution, radius, self.deadline.check)
+            route_start = start.new_tensor(retreat[-1])
+            source = tuple(trav.world_to_map(route_start).tolist())
         # Native A* seeds the actual start even in a blocked cell, then admits
         # traversable eight-connected neighbors. Match that graph for selection
         # without changing the native map or making the start a destination.
@@ -760,26 +774,52 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 'native_map_open_doors':opened_doors,'native_map_added_fixtures':added_fixtures,
                 'reach_fallback_m':reach_fallback,'floor_click_snap_m':floor_snap,
                 'dynamic_collision_check':False}
+        navigation_start_step = self.steps
         try:
             self.deadline.check()
-            path,length=trav.get_shortest_path(floor,start,endpoint,entire_path=True,robot=self.robot)
+            path,length=trav.get_shortest_path(floor,route_start,endpoint,entire_path=True,robot=self.robot)
             if path is None:
                 raise SkillError('navigation_unreachable','Native pathfinder found no route to the destination')
-            route=[start.tolist(),*path.cpu().tolist(),endpoint.tolist()]
+            route=[route_start.tolist(),*path.cpu().tolist(),endpoint.tolist()]
             heading=hint-(start if floor_click and floor_snap is None else endpoint)
             yaw=math.atan2(float(heading[1]),float(heading[0]))
-            record.update(status='planned',path=route,path_distance_m=float(length))
-            result=self._execute_base_path(route,yaw,max_steps)
+            retreat_steps = 0
+            retreat_distance = 0.
+            total_length = float(length)
+            record.update(status='planned',path=route,path_distance_m=total_length)
+            if retreat:
+                from .navigation.native_retreat import drive_clearance_exit
+                exit_length = sum(math.dist(a, b) for a, b in zip([start.tolist(), *retreat], retreat))
+                total_length += exit_length
+                record.update(clearance_exit_waypoints=retreat, clearance_exit_motor='native_planar_drive',
+                              path=[start.tolist(), *retreat, *route[1:]], path_distance_m=total_length)
+                departure = drive_clearance_exit(self, retreat, max_steps - 1, trav.map_resolution)
+                retreat_steps, retreat_distance = departure['steps'], departure['measured_segment_distance_m']
+                record['clearance_exit_execution'] = departure
+                actual_start = self.robot.get_position_orientation()[0][:2].cpu()
+                if tuple(trav.world_to_map(actual_start).tolist()) != source:
+                    raise SkillError('navigation_invalid_start', 'Base did not reach the native route start',
+                                     changed=retreat_steps > 0)
+                route[0] = actual_start.tolist()
+                self.navigation_distance += retreat_distance
+            result=self._execute_base_path(route,yaw,max_steps-retreat_steps)
             self.navigation_distance+=result['actual_path_distance_m']
+            if retreat:
+                result.update(steps=result['steps']+retreat_steps, motion_steps=result['motion_steps']+retreat_steps,
+                              actual_path_distance_m=result['actual_path_distance_m']+retreat_distance,
+                              planned_route_distance_m=result['planned_route_distance_m']+exit_length,
+                              distance_measure='physical retreat segments and observed route endpoint displacement',
+                              clearance_exit_steps=retreat_steps)
             actual=self.robot.get_position_orientation()[0][:2].cpu()
             target_distance=float(self.torch.linalg.norm(actual-hint))
             tolerance=(trav.map_resolution if floor_click else self.local_limits.reach_m if reach_fallback is None
                        else min(self.local_limits.fallback_reach_m,reach_fallback+2*float(trav.map_resolution)))
             nav_status=('reached' if floor_click else 'approached') if target_distance<=tolerance else 'incomplete'
-            return {**result,'strategy':record['strategy'],'path_distance_m':float(length),
+            return {**result,'strategy':record['strategy'],'path_distance_m':total_length,
                     'nav_status':nav_status,
                     'dynamic_collision_check':False,'precomputed_walkability':True}
         except SkillError as exc:
+            exc.changed |= self.steps > navigation_start_step
             record.update(status='failed',error_code=exc.code,error=str(exc))
             raise
         finally:
@@ -1046,6 +1086,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
             result['protocol'] = ('rgb_agent_astra_whole_body_v5' if self.astra_control_scope == 'whole-body'
                                   else 'rgb_agent_astra_joint_arm_v1')
+            if getattr(self, 'astra_joints_only', False):
+                result['protocol'] = 'rgb_agent_astra_whole_body_joints_v1'
         result['observation_mode']=self.mode
         result['demo_motion']=getattr(self,'demo_motion',False)
         result.update(robot_clock_record(self))
@@ -1141,6 +1183,11 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 manipulation_navigation={'implicit_navigation': False, 'protocol': 'explicit_navigate_to'},
                 grasp_protocol={'mode': 'native_contact_triggered_assisted_grasp', 'object_pose_transfer': False},
                 placement={'mode': 'joint_motion_and_finger_release', 'verification': 'motor_agent_report'})
+            if getattr(self, 'astra_joints_only', False):
+                result['arm_control']['command'] = 'absolute_named_joint_positions_and_planar_displacement'
+                result['arm_control']['feedback'] = 'four_rgb_proprioception_and_anonymous_touch'
+                result['grounding'] = result['private_grounding_provider'] = 'navigation_selected_pixel_depth_only'
+                result['grounding_protocol']['manipulation'] = 'rgb_and_robot_proprioception'
         return result
 
     def close(self):

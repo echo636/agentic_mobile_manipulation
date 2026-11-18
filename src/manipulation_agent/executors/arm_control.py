@@ -46,13 +46,13 @@ def _validate_hand_targets(entries):
             raise ValueError("Image point must be within the current frame")
 
 
-def validate_command(command, limits, *, whole_body=False):
+def validate_command(command, limits, *, whole_body=False, joints_only=False):
     """Validate the entire command before updating any setpoint."""
     keys = {"decision", "targets", "ticks"}
     if whole_body:
         keys.add("base_delta")
         # Recorded direct-joint commands predate the Cartesian interface.
-        if isinstance(command, dict) and "hand_targets" in command:
+        if not joints_only and isinstance(command, dict) and "hand_targets" in command:
             keys.add("hand_targets")
     if not isinstance(command, dict) or set(command) != keys:
         raise ValueError("Expected " + ", ".join(sorted(keys)))
@@ -245,6 +245,7 @@ def _held_objects(robot):
 def execute_arm_action(backend, primitive, target, max_steps, options):
     arm = backend.joint_arm
     whole_body = getattr(backend, "astra_control_scope", "left-arm") == "whole-body"
+    joints_only = getattr(backend, "astra_joints_only", False)
     frames = backend.arm_images
     if target is not None and target["image_ref"] not in {frame["image_ref"] for frame in frames}:
         raise SkillError("stale_image_ref", "Use a current RGB target")
@@ -264,7 +265,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
     try:
         check_grip = primitive in ("grasp", "release")
         initial_objects = _held_objects(backend.robot) if whole_body and check_grip else None
-        with start_arm_thread(backend.deadline, whole_body=whole_body) as agent:
+        with start_arm_thread(backend.deadline, whole_body=whole_body, joints_only=joints_only) as agent:
             first = True
             servo = None
             feedback = None
@@ -292,7 +293,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                            usage=getattr(agent, "usage", None), provider_retries=getattr(agent, "provider_retries", 0))
                 backend.deadline.check()
                 try:
-                    validate_command(command, arm.limits, whole_body=whole_body)
+                    validate_command(command, arm.limits, whole_body=whole_body, joints_only=joints_only)
                 except ValueError as exc:
                     raise SkillError("arm_invalid_command", str(exc)) from exc
                 record("command", command=command)

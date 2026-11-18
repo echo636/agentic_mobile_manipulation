@@ -31,7 +31,7 @@ or confirmed by gripper feedback, or blocked if a different base pose is needed 
 operation cannot be achieved. Either terminal decision takes empty targets and zero ticks.
 Return one motor command matching the schema. Only this arm operation is delegated."""
 
-WHOLE_BODY_INSTRUCTIONS = """Control the R1 Pro for the one manipulation selected by the parent.
+_WHOLE_BODY_CONTROL = """Control the R1 Pro for the one manipulation selected by the parent.
 The public task_goal gives the context and constraints for your assigned operation.
 Identify its target in the first four labeled RGB views by image_ref and normalized pixel.
 The first observation includes robot calibration: named controller groups, native joint
@@ -41,8 +41,9 @@ positions and grasp feedback after every move. The robot base frame is +X forwar
 +Z up. Odometry is relative to the starting robot pose. Command either or both arms, their
 individual fingers, and the trunk with absolute named joint positions. Unspecified joints hold
 their setpoints. For a local base adjustment, base_delta requests one displacement from the
-start of this move in forward/left meters and yaw radians. Use null to hold the base.
-hand_targets positions a grasp_center or an individual distal pad (finger1 or finger2).
+start of this move in forward/left meters and yaw radians. Use null to hold the base."""
+
+_CARTESIAN_CONTROL = """hand_targets positions a grasp_center or an individual distal pad (finger1 or finger2).
 Choose a hand and site, then give target as a current RGB {image_ref, point:[u,v]} with
 normalized coordinates, "current" for a relative movement, or "previous" for that site's last
 goal in this operation. offset_m is [forward,left,up] in meters in the starting base frame.
@@ -54,13 +55,19 @@ either a Cartesian target or named arm joints per move; its fingers and torso ca
 Motion feedback reports the measured distance to each hand goal, remaining base displacement,
 and which fingers touched an external surface, including the first, last and total contact ticks.
 The residual measures positioning error. Inspect the next RGB and measurements for the requested effect.
-You own hand choice, intermediate grasps and contact throughout
+"""
+
+_WHOLE_BODY_EFFECT = """You own hand choice, intermediate grasps and contact throughout
 the operation. Use one hand or coordinate both as the observed geometry and requested effect
 require. A hand can maintain a supporting grip across moves while the other makes contact.
 For release, identify the selected held item in RGB and let it go while retaining other items.
 A null release target means release all held items. Use done when the requested
-effect is visible or verified by hand feedback, and blocked when unable to complete it.
-Terminal decisions take empty targets and hand_targets, null base_delta and zero ticks."""
+effect is visible or verified by hand feedback, and blocked when unable to complete it."""
+WHOLE_BODY_INSTRUCTIONS = "\n".join((_WHOLE_BODY_CONTROL, _CARTESIAN_CONTROL.rstrip(), _WHOLE_BODY_EFFECT,
+    "Terminal decisions take empty targets and hand_targets, null base_delta and zero ticks."))
+JOINTS_ONLY_INSTRUCTIONS = "\n".join((_WHOLE_BODY_CONTROL,
+    "The calibrated distal finger pads are reported in the base frame. Move the arms using named joint targets.",
+    _WHOLE_BODY_EFFECT, "Terminal decisions take empty targets, null base_delta and zero ticks."))
 
 MAX_COMMAND_TICKS = 30
 COMMAND_SCHEMA = {
@@ -97,6 +104,10 @@ HAND_TARGET_SCHEMA = {
         "offset_m": _vector_schema(3),
     },
 }
+JOINTS_ONLY_SCHEMA = {
+    **COMMAND_SCHEMA, "required": [*COMMAND_SCHEMA["required"], "base_delta"],
+    "properties": {**COMMAND_SCHEMA["properties"], "base_delta": BASE_DELTA_SCHEMA},
+}
 WHOLE_BODY_SCHEMA = {
     **COMMAND_SCHEMA, "required": [*COMMAND_SCHEMA["required"], "base_delta", "hand_targets"],
     "properties": {**COMMAND_SCHEMA["properties"], "base_delta": BASE_DELTA_SCHEMA,
@@ -116,7 +127,7 @@ PROVIDER_RETRY_DELAYS = (30, 60)
 
 
 class ArmThread:
-    def __init__(self, directory, deadline, *, whole_body=False):
+    def __init__(self, directory, deadline, *, whole_body=False, joints_only=False):
         self.directory = directory
         self.deadline = deadline
         self.thread_id = None
@@ -124,7 +135,11 @@ class ArmThread:
         self.usage = None
         self.provider_retries = 0
         self.schema = directory / "command-schema.json"
-        self.schema.write_text(json.dumps(WHOLE_BODY_SCHEMA if whole_body else COMMAND_SCHEMA))
+        schema, instructions = COMMAND_SCHEMA, INSTRUCTIONS
+        if whole_body:
+            schema, instructions = ((JOINTS_ONLY_SCHEMA, JOINTS_ONLY_INSTRUCTIONS) if joints_only
+                                    else (WHOLE_BODY_SCHEMA, WHOLE_BODY_INSTRUCTIONS))
+        self.schema.write_text(json.dumps(schema))
         config_file = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml"
         settings = tomllib.loads(config_file.read_text()) if config_file.exists() else {}
         provider = settings.get("model_provider")
@@ -136,7 +151,7 @@ class ArmThread:
         if not os.access(binary, os.X_OK):
             raise ArmClientError("The simulator worker needs a Codex CLI executable")
         self.binary = str(binary)
-        self.project = self.adapter.prepare_project(config, WHOLE_BODY_INSTRUCTIONS if whole_body else INSTRUCTIONS, [])
+        self.project = self.adapter.prepare_project(config, instructions, [])
 
     def decide(self, observation, images):
         self.provider_retries = 0
@@ -225,10 +240,10 @@ class ArmThread:
 
 
 @contextmanager
-def start_arm_thread(deadline, *, whole_body=False):
+def start_arm_thread(deadline, *, whole_body=False, joints_only=False):
     with tempfile.TemporaryDirectory(prefix="manip-arm-") as directory:
         try:
-            agent = ArmThread(Path(directory), deadline, whole_body=whole_body)
+            agent = ArmThread(Path(directory), deadline, whole_body=whole_body, joints_only=joints_only)
         except (OSError, ValueError) as exc:
             raise ArmClientError("Could not prepare the Codex arm client") from exc
         yield agent

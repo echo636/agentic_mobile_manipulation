@@ -46,6 +46,11 @@ class RobotParameters:
         self.odom_origin = tuple(v.clone() for v in self.robot.get_position_orientation())
 
     @cached_property
+    def hand_sites(self):
+        from .hand_servo import HandSites
+        return HandSites(self.robot)
+
+    @cached_property
     def eef_rows(self):
         from omnigibson.utils.usd_utils import ControllableObjectViewAPI
         robot = self.robot
@@ -128,6 +133,10 @@ class RobotParameters:
                 "holding": holding[arm],
                 "jacobian_columns": names, "jacobian_base_linear_then_angular": jac[self.eef_rows[arm]][:, columns].tolist(),
             }
+            if getattr(self.backend, "astra_joints_only", False):
+                hands[arm]["distal_pad_positions_base_m"] = {
+                    site: (to_base @ (self.hand_sites.site_position(arm, site) - pos)).tolist()
+                    for site in ("finger1", "finger2")}
         return {"joints": {name: {"position": float(q[i]), "velocity": float(dq[i]), "effort": float(effort[i]),
                                   "setpoint": setpoints[name]} for name, i in indices.items()},
                 "base": {"position_odom_m": odom_pos.tolist(), "quaternion_odom_xyzw": odom_quat.tolist(),

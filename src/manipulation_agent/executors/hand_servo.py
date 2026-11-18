@@ -56,13 +56,10 @@ def joint_increment(jacobian, error, joints, lower, upper):
     return (joints + delta).clamp(lower, upper)
 
 
-class HandServo:
-    """The last requested target is local to one motor thread and hand/site pair."""
-    def __init__(self, arm):
-        self.arm = arm
-        self.backend = arm.backend
-        self.robot = arm.backend.robot
-        self.previous = {}
+class HandSites:
+    """Robot-geometry calibration and world positions of the actuator contact sites."""
+    def __init__(self, robot):
+        self.robot = robot
 
     @cached_property
     def pad_offsets(self):
@@ -89,6 +86,17 @@ class HandServo:
         name = self.robot.finger_link_names[side][index]
         origin, orientation = self.robot.links[name].get_position_orientation()
         return origin + T.quat2mat(orientation) @ self.pad_offsets[name].to(origin)
+
+class HandServo:
+    """The last requested target is local to one motor thread and hand/site pair."""
+    def __init__(self, arm):
+        self.arm = arm
+        self.backend = arm.backend
+        self.robot = arm.backend.robot
+        self.previous = {}
+
+    def site_position(self, side, site):
+        return self.arm.parameters.hand_sites.site_position(side, site)
 
     def resolve(self, entries):
         """Resolve all targets before issuing the first actuator command."""
