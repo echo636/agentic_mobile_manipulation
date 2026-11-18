@@ -91,6 +91,10 @@ The motor receives four RGB views, joint measurements, calibrated distal pad pro
 and their translational Jacobians. For each pad it also receives estimated increments
 of its seven arm joints for a 1 cm displacement along each base axis at the current pose.
 It commands named arm, finger and trunk positions and a local planar base displacement.
+In direct-joint mode `arm_ramp_ticks` sets how many control ticks both arms and fingers
+take to reach their requested setpoints along a smooth position reference. Zero applies
+them immediately. The remaining ticks hold the endpoint, and uncommanded joints keep
+their existing setpoints.
 
 | Data | Interface |
 | --- | --- |

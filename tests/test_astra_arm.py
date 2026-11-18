@@ -281,7 +281,7 @@ def test_position_targets_use_controller_mapping_and_latch_fingers_during_wait()
     assert arm.setpoints["elbow"] == pytest.approx(.1)
 
 
-def test_whole_body_moves_each_controller_and_does_not_repeat_a_base_delta():
+def whole_body_drives():
     torch = pytest.importorskip("torch")
     # Joint and action vectors deliberately have different orders.
     q = torch.tensor([0., 0., 0., .1, -.2, .04, .3, .04])
@@ -312,6 +312,13 @@ def test_whole_body_moves_each_controller_and_does_not_repeat_a_base_delta():
         q[3:] = action[[5,6,0,1,7]]
         be.steps += 1
     be._step = step
+    return be, arm, q, calls
+
+
+def test_whole_body_moves_each_controller_and_does_not_repeat_a_base_delta():
+    torch = pytest.importorskip("torch")
+    be, arm, q, calls = whole_body_drives()
+    step = be._step
     command = {"decision":"move","targets":[{"joint":"T","position":.2},{"joint":"R","position":-.2},
                {"joint":"RF","position":.01}],"ticks":30,"base_delta":{"forward_m":.1,"left_m":.05,"yaw_rad":.02}}
     arm_control.validate_command(command,arm.limits,whole_body=True)
@@ -337,6 +344,42 @@ def test_whole_body_moves_each_controller_and_does_not_repeat_a_base_delta():
     with pytest.raises(RuntimeError, match="after physics"):
         arm.move(command)
     assert be.robot_clock.travel_m - charged == pytest.approx(math.dist(q[:2].tolist(), before[:2].tolist()))
+
+
+def test_timed_joint_targets_share_phase_and_hold_untargeted_fingers():
+    _, arm, _, calls = whole_body_drives()
+    cmd = {"decision": "move", "targets": [{"joint": "L", "position": .8}, {"joint": "R", "position": -.7},
+                                           {"joint": "RF", "position": .02}],
+           "arm_ramp_ticks": 4, "ticks": 6, "base_delta": None}
+    arm_control.validate_command(cmd, arm.limits, whole_body=True, joints_only=True)
+    arm.move(cmd)
+    for phase, action in zip((.15625, .5, .84375, 1, 1, 1), calls, strict=True):
+        assert [action[i] for i in (6, 1, 7, 0)] == pytest.approx(
+            [-.2 + phase, .3 - phase, .04 - .02 * phase, .04], abs=1e-6)
+    for invalid in (-1, True, 7):
+        with pytest.raises(ValueError, match="arm_ramp_ticks"):
+            arm_control.validate_command({**cmd, "arm_ramp_ticks": invalid}, arm.limits, whole_body=True, joints_only=True)
+    with pytest.raises(ValueError):
+        arm_control.validate_command(cmd, arm.limits, whole_body=True)
+
+
+@pytest.mark.parametrize("after_physics", [False, True])
+def test_interrupted_ramp_retains_last_executed_reference(after_physics):
+    backend, arm, _, calls = whole_body_drives()
+    step = backend._step
+    def fail_second(action):
+        if not calls:
+            return step(action)
+        if after_physics:
+            step(action)
+        raise RuntimeError("interrupted")
+    backend._step = fail_second
+    with pytest.raises(RuntimeError, match="interrupted"):
+        arm.move({"targets": [{"joint": "R", "position": -.7}], "arm_ramp_ticks": 4, "ticks": 6})
+    assert arm.setpoints["R"] == pytest.approx(calls[-1][1], abs=1e-6)
+    backend._step = step
+    arm.move({"targets": [], "ticks": 1})
+    assert calls[-1] == pytest.approx(calls[-2])
 
 
 def test_whole_body_command_is_atomic_and_urdf_contains_only_robot_calibration(tmp_path):
@@ -484,7 +527,8 @@ def test_whole_body_joints_only_surface_and_executor(tmp_path, monkeypatch):
     h = harness(tmp_path, TwoHandFixture)
     h.backend.astra_joints_only = True
     schema = astra_arm.JOINTS_ONLY_SCHEMA
-    assert set(schema["required"]) == set(schema["properties"]) == {"decision", "targets", "ticks", "base_delta"}
+    assert set(schema["required"]) == set(schema["properties"]) == {
+        "decision", "targets", "ticks", "base_delta", "arm_ramp_ticks"}
     assert arm_executor_args({"arm_executor": "astra", "astra_joints_only": True}) == [
         "--arm-executor", "astra", "--astra-joints-only"]
     @contextmanager

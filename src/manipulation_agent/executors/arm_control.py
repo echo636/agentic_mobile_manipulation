@@ -51,6 +51,8 @@ def validate_command(command, limits, *, whole_body=False, joints_only=False):
     keys = {"decision", "targets", "ticks"}
     if whole_body:
         keys.add("base_delta")
+        if joints_only and isinstance(command, dict) and "arm_ramp_ticks" in command:
+            keys.add("arm_ramp_ticks")
         # Recorded direct-joint commands predate the Cartesian interface.
         if not joints_only and isinstance(command, dict) and "hand_targets" in command:
             keys.add("hand_targets")
@@ -59,6 +61,9 @@ def validate_command(command, limits, *, whole_body=False, joints_only=False):
     decision, targets, ticks = command["decision"], command["targets"], command["ticks"]
     if type(ticks) is not int or not isinstance(targets, list):
         raise ValueError("Expected an integer tick count and a joint target list")
+    ramp_ticks = command.get("arm_ramp_ticks", 0)
+    if type(ramp_ticks) is not int or not 0 <= ramp_ticks <= ticks:
+        raise ValueError("arm_ramp_ticks must be an integer between zero and ticks")
     hand_targets = command.get("hand_targets", [])
     _validate_hand_targets(hand_targets)
     if decision in ("done", "blocked"):
@@ -153,6 +158,9 @@ class JointArm:
             arm_indices[side] = robot.arm_control_idx[side][free]
         for item in command["targets"]:
             setpoints[item["joint"]] = item["position"]
+        ramp_ticks = command.get("arm_ramp_ticks", 0)
+        ramp = {name: (self.indices[name], self.setpoints[name], setpoints[name]) for name in named
+                if ramp_ticks and name not in robot.trunk_joint_names and self.setpoints[name] != setpoints[name]}
         q = robot.get_joint_positions().clone()
         for joint, value in setpoints.items():
             q[self.indices[joint]] = value
@@ -172,6 +180,7 @@ class JointArm:
         action = robot.q_to_action(q)
         self.backend.deadline.check()
         previous = self.controller_target, self.setpoints, self.trunk_profile
+        last_executed_target = self.controller_target
         before = self.backend.steps
         if self.parameters is not None and any(setpoints[n] != self.setpoints[n] for n in robot.trunk_joint_names):
             start = robot.get_joint_positions()[robot.trunk_control_idx].clone()
@@ -185,6 +194,12 @@ class JointArm:
         self.controller_target, self.setpoints = action[self.action_indices].clone(), setpoints
         try:
             for tick in range(command["ticks"]):
+                ramp_positions = {}
+                if ramp and tick < ramp_ticks:
+                    fraction = smoothstep((tick + 1) / ramp_ticks)
+                    for name, (index, start, end) in ramp.items():
+                        ramp_positions[name] = end if tick + 1 == ramp_ticks else start + fraction * (end - start)
+                        q[index] = ramp_positions[name]
                 if track_base:
                     weight = smoothstep((tick + 1) * dt / duration)
                     waypoint = [base_start[i] + weight * (goal[i] - base_start[i]) for i in (0, 1)]
@@ -208,6 +223,9 @@ class JointArm:
                             contact = touches.setdefault(name, {"first_tick": tick + 1, "ticks": 0})
                             contact.update(last_tick=tick + 1, ticks=contact["ticks"] + 1)
                 finally:
+                    if ramp and self.backend.steps > step_before:
+                        self.setpoints.update(ramp_positions)
+                        last_executed_target = self.controller_target
                     if track_base and self.backend.steps > step_before:
                         base = robot.get_joint_positions()[robot.base_control_idx].tolist()
                         distance += math.dist(prev_base[:2], base[:2])
@@ -216,6 +234,8 @@ class JointArm:
         except Exception:
             if self.backend.steps == before:
                 self.controller_target, self.setpoints, self.trunk_profile = previous
+            elif ramp:
+                self.controller_target = last_executed_target
             raise
         finally:
             if track_base and (distance or turn):

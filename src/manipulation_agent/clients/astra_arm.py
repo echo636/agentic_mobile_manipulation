@@ -73,7 +73,11 @@ JOINTS_ONLY_INSTRUCTIONS = "\n".join((_WHOLE_BODY_CONTROL,
     "and camera calibration; an in-frame pad can be occluded. For each pad, arm_delta_rad_per_cm_xyz "
     "has one row per joint in that arm's controller group. Its three columns give local joint increments "
     "for one centimeter forward, left, or up with the trunk and fingers fixed. These are damped "
-    "kinematic estimates at the measured pose. Use absolute named joint targets for movement.",
+    "kinematic estimates at the measured pose. Use absolute named joint targets for movement. "
+    "arm_ramp_ticks controls the timing of the named arm and finger targets on both hands. "
+    "Zero applies them on the first tick. A positive value up to ticks interpolates from their "
+    "previous setpoints with a smooth start and stop, then holds them for the remaining ticks. "
+    "Use zero for done or blocked.",
     _WHOLE_BODY_EFFECT, "Terminal decisions take empty targets, null base_delta and zero ticks."))
 
 MAX_COMMAND_TICKS = 30
@@ -112,8 +116,9 @@ HAND_TARGET_SCHEMA = {
     },
 }
 JOINTS_ONLY_SCHEMA = {
-    **COMMAND_SCHEMA, "required": [*COMMAND_SCHEMA["required"], "base_delta"],
-    "properties": {**COMMAND_SCHEMA["properties"], "base_delta": BASE_DELTA_SCHEMA},
+    **COMMAND_SCHEMA, "required": [*COMMAND_SCHEMA["required"], "base_delta", "arm_ramp_ticks"],
+    "properties": {**COMMAND_SCHEMA["properties"], "base_delta": BASE_DELTA_SCHEMA,
+                   "arm_ramp_ticks": {"type": "integer", "minimum": 0, "maximum": MAX_COMMAND_TICKS}},
 }
 WHOLE_BODY_SCHEMA = {
     **COMMAND_SCHEMA, "required": [*COMMAND_SCHEMA["required"], "base_delta", "hand_targets"],
