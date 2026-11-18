@@ -39,6 +39,7 @@ class ExplicitNavigationTests(unittest.TestCase):
             get_position_orientation=lambda: (self.base.copy(), self.orientation.copy()))
         self.point = np.array([2., 0., 1.])
         self.obj = types.SimpleNamespace(name='private_target', states={}, fixed_base=False, category='hook')
+        self.b.env = types.SimpleNamespace(scene=types.SimpleNamespace(objects=[self.obj]))
         self.tool = object()
         self.held = None
         self.effects = []
@@ -49,7 +50,7 @@ class ExplicitNavigationTests(unittest.TestCase):
         self.b._navigate = lambda *a, **kw: self.fail('Manipulation attempted implicit navigation')
         self.b._capture_cut_target = lambda obj: None
         for method in ('_grasp_state', '_checked_attach', '_checked_surface_action', '_checked_soak',
-                       '_checked_cut', '_checked_transfer', '_state_action', '_checked_place_on_top',
+                       '_checked_cut', '_checked_fold', '_checked_transfer', '_state_action', '_checked_place_on_top',
                        '_checked_place_under', '_checked_place_next_to', '_checked_place_inside'):
             def effect(*args, method=method, **kwargs):
                 self.effects.append(method)
@@ -59,12 +60,19 @@ class ExplicitNavigationTests(unittest.TestCase):
         states = types.ModuleType('omnigibson.object_states')
         states.Open = type('Open', (), {})
         states.Inside = type('Inside', (), {})
-        self.modules = patch.dict(sys.modules, {'omnigibson.object_states': states})
+        states.Folded = type('Folded', (), {})
+        constants = types.ModuleType('omnigibson.utils.constants')
+        constants.PrimType = types.SimpleNamespace(CLOTH='cloth', RIGID='rigid')
+        self.cloth = types.SimpleNamespace(name='private_cloth', category='cloth', prim_type=constants.PrimType.CLOTH,
+                                          states={states.Folded: object()}, fixed_base=False)
+        self.modules = patch.dict(sys.modules, {'omnigibson.object_states': states, 'omnigibson.utils.constants': constants})
         self.modules.start()
         self.addCleanup(self.modules.stop)
 
     def run_action(self, primitive):
         self.held = self.tool if primitive in NEEDS_HELD else None
+        selected = self.cloth if primitive == 'fold' else self.obj
+        self.b._ground = lambda *a, **kw: (selected, self.point.copy(), {'object': selected.name})
         return RGBBackend.execute_visual.__wrapped__(self.b, primitive, object(), 700)
 
     def test_every_distant_manipulation_rejects_without_motion_or_effect(self):
