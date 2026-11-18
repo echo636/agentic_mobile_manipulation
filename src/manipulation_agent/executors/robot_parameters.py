@@ -82,6 +82,17 @@ class RobotParameters:
         return {name: ControllableObjectViewAPI.get_link_index(self.robot.articulation_root_path, name) - 1
                 for names in self.robot.finger_link_names.values() for name in names}
 
+    @cached_property
+    def finger_centers_of_mass(self):
+        return {name: self.robot.links[name].center_of_mass.clone()
+                for names in self.robot.finger_link_names.values() for name in names}
+
+    def pad_linear_jacobian(self, link_name, jacobian, link_to_base):
+        # PhysX reports the linear velocity at the rigid body's centre of mass.
+        # Both offsets below are measured in the same finger link frame.
+        lever = self.hand_sites.pad_offsets[link_name] - self.finger_centers_of_mass[link_name]
+        return point_jacobian(jacobian, link_to_base @ lever.to(link_to_base))
+
     def hands_holding(self):
         return {arm: int(self.robot.is_grasping(arm)) == 1 for arm in self.robot.arm_names}
 
@@ -166,10 +177,11 @@ class RobotParameters:
                 pads[site] = {"position_base_m": position,
                               "in_frame_uv": pad_image_points(position, self.calibration["cameras"])}
                 if getattr(self.backend, "astra_joints_only", False):
-                    origin = robot.links[link_name].get_position_orientation()[0]
+                    orientation = robot.links[link_name].get_position_orientation()[1]
                     finger = robot.finger_joint_names[arm][i]
                     chain = [*columns, indices[finger] + col_offset]
-                    linear = point_jacobian(jac[self.finger_rows[link_name]][:, chain], to_base @ (pad - origin))
+                    linear = self.pad_linear_jacobian(link_name, jac[self.finger_rows[link_name]][:, chain],
+                                                      to_base @ T.quat2mat(orientation))
                     pads[site].update(joint_columns=[*names, finger], linear_jacobian_base=linear.tolist())
             hands[arm]["distal_pads"] = pads
             if getattr(self.backend, "astra_joints_only", False):

@@ -568,3 +568,20 @@ def test_pad_projection_inverts_rgb_pixel_centres_and_omits_off_camera_sites():
     assert uv["left"] == pytest.approx([61/319, 171/239])
     for outside in ([0, 0, -1], [4, 0, 1]):
         assert pad_image_points(point(outside), {"left": camera}) == {}
+
+
+def test_pad_jacobian_uses_native_inertial_origin_and_preserves_finger_slide():
+    from manipulation_agent.executors.robot_parameters import RobotParameters
+    torch = pytest.importorskip("torch")
+    link = SimpleNamespace(center_of_mass=torch.tensor([.025, 0., 0.]))
+    robot = SimpleNamespace(links={"finger": link}, finger_link_names={"right": ["finger"]})
+    params = RobotParameters.__new__(RobotParameters)
+    params.robot = robot
+    params.hand_sites = SimpleNamespace(pad_offsets={"finger": torch.tensor([.06, 0., 0.])})
+    link_to_base = torch.tensor([[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]])
+    # The wrist rotates about the link origin. Its COM travels at -25 mm/rad
+    # along base X, while the slide translates along base Y at both sites.
+    jac = torch.zeros(6, 2)
+    jac[0, 0], jac[5, 0], jac[1, 1] = -.025, 1., 1.
+    result = params.pad_linear_jacobian("finger", jac, link_to_base)
+    torch.testing.assert_close(result, torch.tensor([[-.06, 0.], [0., 1.], [0., 0.]]))
