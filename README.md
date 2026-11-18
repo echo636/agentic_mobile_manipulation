@@ -87,7 +87,8 @@ are feedback. The actuator commands use position control.
 
 For a direct-joint experiment, pass `--astra-joints-only` to the simulator and native
 controller, or set `"astra_joints_only": true` with `"arm_executor": "astra"` in a batch.
-The motor receives four RGB views, joint measurements and calibrated distal pad positions.
+The motor receives four RGB views, joint measurements, calibrated distal pad projections
+and their translational Jacobians.
 It commands named arm, finger and trunk positions and a local planar base displacement.
 
 | Data | Interface |
@@ -96,7 +97,7 @@ It commands named arm, finger and trunk positions and a local planar base displa
 | Feedback after each move | Four RGB views, joint positions, setpoints, speeds and measured efforts, episode-relative base odometry and twist, both end-effector poses, velocities, finger link positions, grasp feedback and the two end-effector Jacobians. Jacobian rows are linear XYZ followed by angular XYZ, expressed in the current base frame. |
 | Absolute position targets | Four torso joints, seven joints per arm (radians), and two independently commanded fingers per hand (meters). Unspecified joints hold the previous target across parent actions. |
 | Planar base control | `base_delta` requests `forward_m`, `left_m` and `yaw_rad` from the heading at the beginning of the move. A speed- and acceleration-limited reference drives the base for the requested ticks. The receipt reports remaining translation and yaw. |
-| Optional Cartesian control | Each `hand_targets` entry selects a hand, a grasp center or distal finger pad, and a target. A current RGB click uses the camera range sample at that pixel inside the executor. `current` applies a relative move and `previous` continues from the last goal for that site in this motor thread. `offset_m` uses the initial base axes of this move. Both arms can run closed-loop IK in the same physics steps while the model commands grippers, trunk and base. |
+| Optional Cartesian control | Each `hand_targets` entry selects a hand, a grasp center or distal finger pad, and a target. A current RGB click uses the camera range sample at that pixel inside the executor. `current` applies a relative move and `previous` continues from the last goal for that site in this motor thread. `offset_m` uses the initial base axes of this move. Both arms can run closed-loop IK in the same physics steps while the model commands grippers, trunk and base. Named arm axes keep their targets while the remaining axes track the hand site. |
 
 A move lasts 1–30 control ticks and the same model thread sees the next measurements,
 the Cartesian residual for each requested site and an anonymous record of finger contacts

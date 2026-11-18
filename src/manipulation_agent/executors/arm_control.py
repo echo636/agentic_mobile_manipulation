@@ -143,6 +143,14 @@ class JointArm:
     def move(self, command, *, servo=None, goals=None):
         robot = self.backend.robot
         setpoints = dict(self.setpoints)
+        named = {item["joint"] for item in command["targets"]}
+        arm_indices = dict(robot.arm_control_idx) if goals else {}
+        for side, _ in goals or ():
+            names = robot.arm_joint_names[side]
+            free = [i for i, name in enumerate(names) if name not in named]
+            if not free:
+                raise SkillError("arm_invalid_command", "A hand site needs at least one free arm joint")
+            arm_indices[side] = robot.arm_control_idx[side][free]
         for item in command["targets"]:
             setpoints[item["joint"]] = item["position"]
         q = robot.get_joint_positions().clone()
@@ -183,7 +191,7 @@ class JointArm:
                     waypoint.append(angle(base_start[2] + weight * angle(goal[2] - base_start[2])))
                     q[robot.base_control_idx] = q.new_tensor(waypoint)
                 if goals:
-                    servo.apply(q, goals)
+                    servo.apply(q, goals, arm_indices=arm_indices)
                     for side, _ in goals:
                         for name in robot.arm_joint_names[side]:
                             self.setpoints[name] = float(q[self.indices[name]])
@@ -326,8 +334,8 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                         servo = HandServo(arm)
                     named = {entry["joint"] for entry in command["targets"]}
                     entries = command["hand_targets"]
-                    if any(named.intersection(backend.robot.arm_joint_names[e["hand"]]) for e in entries):
-                        feedback = {"error": "Use one arm controller per hand in each move"}
+                    if any(named.issuperset(backend.robot.arm_joint_names[e["hand"]]) for e in entries):
+                        feedback = {"error": "Leave at least one arm joint free for each requested hand site"}
                         continue
                     try:
                         goals = servo.resolve(entries)

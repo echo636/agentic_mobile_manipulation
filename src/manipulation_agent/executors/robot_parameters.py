@@ -158,20 +158,21 @@ class RobotParameters:
                 "holding": holding[arm],
                 "jacobian_columns": names, "jacobian_base_linear_then_angular": jac[self.eef_rows[arm]][:, columns].tolist(),
             }
-            if getattr(self.backend, "astra_joints_only", False):
-                pads = {}
-                for i, link_name in enumerate(robot.finger_link_names[arm]):
-                    site = f"finger{i+1}"
-                    pad = self.hand_sites.site_position(arm, site)
+            pads = {}
+            for i, link_name in enumerate(robot.finger_link_names[arm]):
+                site = f"finger{i+1}"
+                pad = self.hand_sites.site_position(arm, site)
+                position = (to_base @ (pad - pos)).tolist()
+                pads[site] = {"position_base_m": position,
+                              "in_frame_uv": pad_image_points(position, self.calibration["cameras"])}
+                if getattr(self.backend, "astra_joints_only", False):
                     origin = robot.links[link_name].get_position_orientation()[0]
-                    position = (to_base @ (pad - pos)).tolist()
                     finger = robot.finger_joint_names[arm][i]
                     chain = [*columns, indices[finger] + col_offset]
                     linear = point_jacobian(jac[self.finger_rows[link_name]][:, chain], to_base @ (pad - origin))
-                    pads[site] = {"position_base_m": position,
-                                  "in_frame_uv": pad_image_points(position, self.calibration["cameras"]),
-                                  "joint_columns": [*names, finger], "linear_jacobian_base": linear.tolist()}
-                hands[arm]["distal_pads"] = pads
+                    pads[site].update(joint_columns=[*names, finger], linear_jacobian_base=linear.tolist())
+            hands[arm]["distal_pads"] = pads
+            if getattr(self.backend, "astra_joints_only", False):
                 hands[arm]["distal_pad_positions_base_m"] = {k: pad["position_base_m"] for k, pad in pads.items()}
         return {"joints": {name: {"position": float(q[i]), "velocity": float(dq[i]), "effort": float(effort[i]),
                                   "setpoint": setpoints[name]} for name, i in indices.items()},

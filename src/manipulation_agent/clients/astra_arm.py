@@ -50,8 +50,10 @@ goal in this operation. offset_m is [forward,left,up] in meters in the starting 
 A pixel selects the visible surface. Set its relative_to_hand to null for a fixed spatial goal
 or to the other hand to track the selected point in that gripper's moving frame. previous
 retains that frame. Reselect a pixel if the surface shifts within the gripper. Both hands can
-servo simultaneously. Each arm accepts
-either a Cartesian target or named arm joints per move; its fingers and torso can move with either.
+servo simultaneously. Named joints keep their requested angles while the remaining arm joints
+track the selected site. Leave at least one arm joint free for a Cartesian target.
+The fingers and trunk take named positions in the same move. distal_pads projects each measured
+finger pad into the calibrated RGB views (in_frame_uv), including when occluded.
 Motion feedback reports the measured distance to each hand goal, remaining base displacement,
 and which fingers touched an external surface, including the first, last and total contact ticks.
 The residual measures positioning error. Inspect the next RGB and measurements for the requested effect.

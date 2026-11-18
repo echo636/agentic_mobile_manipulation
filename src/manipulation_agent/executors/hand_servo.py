@@ -126,10 +126,12 @@ class HandServo:
             goals[key] = HandGoal.from_world(self.robot, goal, reference)
         return goals
 
-    def apply(self, q, goals):
+    def apply(self, q, goals, *, arm_indices=None):
         """Solve relative and fixed site constraints on the explicitly commanded arms."""
         import torch
         robot = self.robot
+        if arm_indices is None:
+            arm_indices = robot.arm_control_idx
         measured = robot.get_joint_positions()
         jac = robot.get_relative_jacobian()
         _, base_rotation = world_frame(robot)
@@ -138,7 +140,7 @@ class HandServo:
         coupled = any(goal.reference_hand in sides for goal in goals.values())
         groups = [list(goals)] if coupled else [[key] for key in goals]
         for keys in groups:
-            idx = torch.cat([robot.arm_control_idx[side] for side, _ in keys])
+            idx = torch.cat([arm_indices[side] for side, _ in keys])
             cols = idx + (jac.shape[-1] - len(measured))
             def jacobian_at(side, point):
                 origin = robot.eef_links[side].get_position_orientation()[0]

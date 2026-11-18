@@ -527,6 +527,32 @@ def test_relative_site_solver_accounts_for_motion_of_both_wrist_chains(monkeypat
     q = torch.tensor([.1, .2, 0.])
     servo.apply(q, {("right", "finger1"): follower})
     torch.testing.assert_close(q[:2], torch.tensor([.1, .2]))
+    q = torch.tensor([.18, 0., 0.])
+    free_axes = {"left": torch.tensor([1]), "right": torch.tensor([2])}
+    servo.apply(q, {("left", "grasp_center"): support, ("right", "finger1"): follower}, arm_indices=free_axes)
+    assert q[0] == pytest.approx(.18) and q[1] == pytest.approx(.02, abs=.0001)
+
+
+def test_cartesian_and_named_wrist_share_a_public_move(tmp_path, monkeypatch):
+    h = harness(tmp_path, TwoHandFixture)
+    h.backend.robot.arm_joint_names = {"right": ["right_elbow", "right_wrist"]}
+    h.backend.joint_arm.limits["right_elbow"] = (0., 1.)
+    site = {"hand": "right", "site": "finger1", "target": "current", "offset_m": [.01, 0., 0.]}
+    mixed = {**whole_body_move(right_wrist=.2), "hand_targets": [site]}
+    full = {**whole_body_move(right_wrist=.2, right_elbow=.3), "hand_targets": [site]}
+    servo = Mock()
+    monkeypatch.setattr(arm_control, "HandServo", lambda arm: servo)
+    calls = []
+    def execute(cmd, **kwargs):
+        calls.append(cmd)
+        h.backend.steps += cmd["ticks"]
+        return {"ticks": cmd["ticks"]}
+    h.backend.joint_arm.move = execute
+    sessions = scripted_agents(monkeypatch, [[full, mixed, {**DONE, "base_delta": None}]])
+    assert visual_action(h, "toggle_on", "mixed")["ok"] and calls == [mixed]
+    turns = sessions[0]
+    assert "free" in turns[1][0]["motion_feedback"]["error"]
+    assert turns[0][0]["sim_step"] == turns[1][0]["sim_step"]
 
 
 def test_pad_projection_inverts_rgb_pixel_centres_and_omits_off_camera_sites():
