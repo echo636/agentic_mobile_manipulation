@@ -77,7 +77,8 @@ PYTHONPATH=src python -m manipulation_agent.vision_cli \
   --task turning_on_radio --instance 301 --unbounded-episode --output /path/to/new-episode
 ```
 
-The parent passes the primitive, options and current RGB pixel. Astra defaults to
+The parent passes the primitive, options and current RGB pixel. Each whole-body motor session
+also receives the public task instruction so its assigned movement can respect the overall goal. Astra defaults to
 `--astra-control-scope whole-body`. A frozen manifest can select `"astra_control_scope": "whole-body"`
 or `"left-arm"`. The left-arm comparison exposes the original seven arm and two finger axes.
 
@@ -94,8 +95,10 @@ are feedback. The actuator commands use position control.
 
 A move lasts 1–30 control ticks and the same model thread sees the next measurements,
 the Cartesian residual for each requested site and an anonymous record of finger contacts
-during the move. A visual target is fixed in space for that command. The model can
-select a new pixel for an object that moves. Object identities and task predicates stay private.
+during the move. For a pixel target, `relative_to_hand: null` fixes the sampled point in space.
+Setting it to the opposite gripper binds that point to the gripper's measured pose at the click.
+Each control tick follows its translation and rotation. Reusing `previous` preserves the reference.
+The model can select a new pixel if the surface slips within the grip. Object identities and task predicates stay private.
 The episode's existing budget and cancellation policy apply. After a temporary provider
 failure the worker can retry the same observation in the same thread after 30 and 60 seconds.
 The whole-body motor chooses the hands and any intermediate grasps for the requested effect.

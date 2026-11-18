@@ -36,8 +36,12 @@ def _validate_hand_targets(entries):
             raise ValueError("Hand offsets must be three finite numbers")
         if target in ("current", "previous"):
             continue
-        if not isinstance(target, dict) or set(target) != {"image_ref", "point"} or not isinstance(target["image_ref"], str):
+        if (not isinstance(target, dict) or set(target) not in ({"image_ref", "point"}, {"image_ref", "point", "relative_to_hand"})
+                or not isinstance(target["image_ref"], str)):
             raise ValueError("Expected a current image and normalized point")
+        reference = target.get("relative_to_hand")
+        if reference not in (None, "left", "right"):
+            raise ValueError("Unknown gripper reference")
         if not _finite_vector(target["point"], 2) or not all(0 <= x <= 1 for x in target["point"]):
             raise ValueError("Image point must be within the current frame")
 
@@ -245,6 +249,8 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
     if target is not None and target["image_ref"] not in {frame["image_ref"] for frame in frames}:
         raise SkillError("stale_image_ref", "Use a current RGB target")
     operation = {"primitive": primitive, "target": target, **options}
+    if whole_body and getattr(backend, "motor_task_goal", None):
+        operation["task_goal"] = backend.motor_task_goal
     start_step = backend.steps
     action_id = str(uuid.uuid4())
     thread_id = None

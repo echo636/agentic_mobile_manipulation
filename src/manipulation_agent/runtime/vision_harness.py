@@ -93,6 +93,8 @@ class VisionHarness:
         self.agent_step_limit=agent_step_limit;self.agent_steps=0
         self.agent_steps_exhausted_at=None
         self.backend,self.recorder,self.budget=backend,recorder,budget
+        if getattr(backend, 'astra_control_scope', None) == 'whole-body':
+            backend.motor_task_goal = recorder.run.get('config', {}).get('instruction')
         self.owner=threading.get_ident(); self.started=time.monotonic()
         self.deadline=getattr(backend,'deadline',None) or EpisodeDeadline.from_env()
         backend.deadline=self.deadline

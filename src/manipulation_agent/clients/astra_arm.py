@@ -32,6 +32,7 @@ operation cannot be achieved. Either terminal decision takes empty targets and z
 Return one motor command matching the schema. Only this arm operation is delegated."""
 
 WHOLE_BODY_INSTRUCTIONS = """Control the R1 Pro for the one manipulation selected by the parent.
+The public task_goal gives the context and constraints for your assigned operation.
 Identify its target in the first four labeled RGB views by image_ref and normalized pixel.
 The first observation includes robot calibration: named controller groups, native joint
 limits and units, URDF kinematics and inertials, and the optical calibration of these cameras.
@@ -45,12 +46,14 @@ hand_targets positions a grasp_center or an individual distal pad (finger1 or fi
 Choose a hand and site, then give target as a current RGB {image_ref, point:[u,v]} with
 normalized coordinates, "current" for a relative movement, or "previous" for that site's last
 goal in this operation. offset_m is [forward,left,up] in meters in the starting base frame.
-A pixel selects the visible surface; the servo holds the selected spatial goal for this move.
-Select a fresh pixel if the object moves. Both hands can servo simultaneously. Each arm accepts
+A pixel selects the visible surface. Set its relative_to_hand to null for a fixed spatial goal
+or to the other hand to track the selected point in that gripper's moving frame. previous
+retains that frame. Reselect a pixel if the surface shifts within the gripper. Both hands can
+servo simultaneously. Each arm accepts
 either a Cartesian target or named arm joints per move; its fingers and torso can move with either.
 Motion feedback reports the measured distance to each hand goal, remaining base displacement,
 and which fingers touched an external surface, including the first, last and total contact ticks.
-The requested ticks are a time slice. Inspect the next RGB and measurements.
+The residual measures positioning error. Inspect the next RGB and measurements for the requested effect.
 You own hand choice, intermediate grasps and contact throughout
 the operation. Use one hand or coordinate both as the observed geometry and requested effect
 require. A hand can maintain a supporting grip across moves while the other makes contact.
@@ -87,8 +90,9 @@ HAND_TARGET_SCHEMA = {
         "site": {"type": "string", "enum": ["grasp_center", "finger1", "finger2"]},
         "target": {"anyOf": [
             {"type": "string", "enum": ["current", "previous"]},
-            {"type": "object", "additionalProperties": False, "required": ["image_ref", "point"],
-             "properties": {"image_ref": {"type": "string"}, "point": _vector_schema(2)}},
+            {"type": "object", "additionalProperties": False, "required": ["image_ref", "point", "relative_to_hand"],
+             "properties": {"image_ref": {"type": "string"}, "point": _vector_schema(2),
+                            "relative_to_hand": {"type": ["string", "null"], "enum": ["left", "right", None]}}},
         ]},
         "offset_m": _vector_schema(3),
     },

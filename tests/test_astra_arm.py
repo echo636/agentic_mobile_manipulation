@@ -81,9 +81,9 @@ def scripted_agents(monkeypatch, scripts):
     return sessions
 
 
-def harness(tmp_path, backend_type=MotorFixture):
+def harness(tmp_path, backend_type=MotorFixture, instruction=None):
     output = tmp_path / "episode"
-    recorder = Recorder(output, {"backend": "mock"})
+    recorder = Recorder(output, {"backend": "mock", "instruction": instruction})
     return VisionHarness(backend_type(output), recorder, Budget(wall_seconds=None),
                          profile="minimal", unbounded_episode=True)
 
@@ -414,7 +414,8 @@ def test_cartesian_target_validation_and_singular_kinematics():
 
 def test_cartesian_recovery_and_feedback_stay_in_same_motor_thread(tmp_path, monkeypatch):
     from manipulation_agent.contracts import SkillError
-    h = harness(tmp_path, TwoHandFixture)
+    public_goal = "Place the two objects together."
+    h = harness(tmp_path, TwoHandFixture, instruction=public_goal)
     h.backend.robot.arm_joint_names = {"left": ["left_wrist"], "right": ["right_wrist"]}
     goal = {"hand": "right", "site": "finger2", "target": "previous", "offset_m": [0, 0, 0]}
     cmd = {**whole_body_move(), "hand_targets": [goal]}
@@ -430,10 +431,42 @@ def test_cartesian_recovery_and_feedback_stay_in_same_motor_thread(tmp_path, mon
                                               {**DONE, "base_delta": None, "hand_targets": []}]])
     assert visual_action(h, "toggle_on", "servo")["ok"]
     turns = sessions[0]
+    assert turns[0][0]["operation"]["task_goal"] == public_goal
+    assert "operation" not in turns[1][0]
     assert turns[1][0]["sim_step"] == turns[0][0]["sim_step"]
     assert turns[1][0]["motion_feedback"] == {"error": "No prior goal"}
     assert turns[2][0]["sim_step"] == turns[0][0]["sim_step"] + 2
     assert turns[2][0]["motion_feedback"]["hand_targets"][0]["residual_m"] == .002
+
+
+def test_clicked_point_follows_only_the_selected_gripper_frame(monkeypatch):
+    from manipulation_agent.contracts import SkillError
+    from manipulation_agent.executors import hand_servo
+
+    torch = pytest.importorskip("torch")
+    left = SimpleNamespace(frame=(torch.zeros(3), torch.eye(3)))
+    robot = SimpleNamespace(frame=(torch.zeros(3), torch.eye(3)), eef_links={"left": left})
+    pixel = {"image_ref": "front", "point": [.4, .6]}
+    ground = Mock(return_value=(None, torch.tensor([.2, 0., 0.]), None))
+    servo = hand_servo.HandServo(SimpleNamespace(backend=SimpleNamespace(robot=robot, _ground=ground)))
+    monkeypatch.setattr(hand_servo, "world_frame", lambda body: body.frame)
+    goal = {"hand": "right", "site": "finger1", "target": dict(pixel, relative_to_hand="left"), "offset_m": [0, 0, 0]}
+    arm_control.validate_command({**whole_body_move(), "hand_targets": [goal]}, {}, whole_body=True)
+    anchored = servo.resolve([goal])
+    ground.assert_called_once_with(pixel, require_object=False)
+    fixed = servo.resolve([{**goal, "target": pixel}])
+    servo.previous.update(anchored)
+    left.frame = torch.tensor([1., 2., 0.]), torch.tensor([[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]])
+    key = ("right", "finger1")
+    torch.testing.assert_close(fixed[key].world_position(robot), torch.tensor([.2, 0., 0.]))
+    torch.testing.assert_close(anchored[key].world_position(robot), torch.tensor([1., 2.2, 0.]))
+    resumed = servo.resolve([{**goal, "target": "previous", "offset_m": [0., .01, 0.]}])
+    assert resumed[key].reference_hand == "left"
+    torch.testing.assert_close(resumed[key].world_position(robot), torch.tensor([1., 2.21, 0.]))
+    monkeypatch.setattr(servo, "site_position", lambda *args: torch.tensor([1., 2.2, 0.]))
+    assert servo.feedback(resumed)[0]["residual_m"] == pytest.approx(.01, abs=1e-6)
+    with pytest.raises(SkillError):
+        servo.resolve([{**goal, "target": dict(pixel, relative_to_hand="right")}])
 
 
 def test_whole_body_drive_configuration_is_scoped():

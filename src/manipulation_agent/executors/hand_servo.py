@@ -1,9 +1,39 @@
 """Position servo for model-selected points on either R1 Pro hand."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import cached_property
+from typing import TYPE_CHECKING
 
 from ..contracts import SkillError
+
+if TYPE_CHECKING:
+    from torch import Tensor
+
+
+def world_frame(body):
+    from omnigibson.utils import transform_utils as T
+    position, orientation = body.get_position_orientation()
+    return position, T.quat2mat(orientation)
+
+
+@dataclass(frozen=True)
+class HandGoal:
+    point: Tensor
+    reference_hand: str | None
+
+    @classmethod
+    def from_world(cls, robot, point, reference_hand):
+        if reference_hand is None:
+            return cls(point, None)
+        origin, rotation = world_frame(robot.eef_links[reference_hand])
+        return cls(rotation.T @ (point - origin), reference_hand)
+
+    def world_position(self, robot):
+        if self.reference_hand is None:
+            return self.point
+        origin, rotation = world_frame(robot.eef_links[self.reference_hand])
+        return origin + rotation @ self.point
 
 
 def point_jacobian(jacobian, offset):
@@ -62,25 +92,30 @@ class HandServo:
 
     def resolve(self, entries):
         """Resolve all targets before issuing the first actuator command."""
-        from omnigibson.utils import transform_utils as T
-        base_rotation = T.quat2mat(self.robot.get_position_orientation()[1])
+        _, base_rotation = world_frame(self.robot)
         goals = {}
         for entry in entries:
             key = (entry["hand"], entry["site"])
             target = entry["target"]
+            reference = None
             if target == "current":
                 point = self.site_position(*key)
             elif target == "previous":
                 if key not in self.previous:
                     raise SkillError("arm_target_unavailable", "This hand site has no previous Cartesian goal")
-                point = self.previous[key]
+                previous = self.previous[key]
+                point = previous.world_position(self.robot)
+                reference = previous.reference_hand
             else:
-                # Use only the visible range sample at the chosen pixel. No object lookup.
-                _, point, _ = self.backend._ground(target, require_object=False)
+                reference = target.get("relative_to_hand")
+                if reference == key[0]:
+                    raise SkillError("arm_target_unavailable", "Use the opposite gripper as reference or select a fixed point")
+                pixel = {"image_ref": target["image_ref"], "point": target["point"]}
+                _, point, _ = self.backend._ground(pixel, require_object=False)
             goal = point.to(base_rotation) + base_rotation @ base_rotation.new_tensor(entry["offset_m"])
             if not goal.isfinite().all():
                 raise SkillError("arm_target_unavailable", "The requested Cartesian goal exceeds the coordinate range")
-            goals[key] = goal
+            goals[key] = HandGoal.from_world(self.robot, goal, reference)
         return goals
 
     def apply(self, q, goals):
@@ -98,9 +133,15 @@ class HandServo:
             row = self.arm.parameters.eef_rows[side]
             cols = idx + (jac.shape[-1] - len(measured))
             linear = point_jacobian(jac[row][:, cols], offset)
-            q[idx] = joint_increment(linear, to_base @ (goal - at), measured[idx],
+            q[idx] = joint_increment(linear, to_base @ (goal.world_position(robot) - at), measured[idx],
                                      robot.joint_lower_limits[idx], robot.joint_upper_limits[idx])
 
     def feedback(self, goals):
-        return [{"hand": side, "site": site, "residual_m": float((goal-self.site_position(side, site)).norm())}
-                for (side, site), goal in goals.items()]
+        feedback = []
+        for (side, site), goal in goals.items():
+            error = goal.world_position(self.robot) - self.site_position(side, site)
+            item = {"hand": side, "site": site, "residual_m": float(error.norm())}
+            if goal.reference_hand is not None:
+                item["relative_to_hand"] = goal.reference_hand
+            feedback.append(item)
+        return feedback
