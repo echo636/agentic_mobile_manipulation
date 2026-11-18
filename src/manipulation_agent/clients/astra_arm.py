@@ -66,7 +66,9 @@ effect is visible or verified by hand feedback, and blocked when unable to compl
 WHOLE_BODY_INSTRUCTIONS = "\n".join((_WHOLE_BODY_CONTROL, _CARTESIAN_CONTROL.rstrip(), _WHOLE_BODY_EFFECT,
     "Terminal decisions take empty targets and hand_targets, null base_delta and zero ticks."))
 JOINTS_ONLY_INSTRUCTIONS = "\n".join((_WHOLE_BODY_CONTROL,
-    "The calibrated distal finger pads are reported in the base frame. Move the arms using named joint targets.",
+    "distal_pads gives each measured pad position and its translational Jacobian in the base frame. "
+    "joint_columns names the axes. in_frame_uv projects the robot pad into each camera from encoders "
+    "and camera calibration; an in-frame pad can be occluded. Use named joint targets for the arms.",
     _WHOLE_BODY_EFFECT, "Terminal decisions take empty targets, null base_delta and zero ticks."))
 
 MAX_COMMAND_TICKS = 30

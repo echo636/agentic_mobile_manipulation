@@ -527,3 +527,18 @@ def test_relative_site_solver_accounts_for_motion_of_both_wrist_chains(monkeypat
     q = torch.tensor([.1, .2, 0.])
     servo.apply(q, {("right", "finger1"): follower})
     torch.testing.assert_close(q[:2], torch.tensor([.1, .2]))
+
+
+def test_pad_projection_inverts_rgb_pixel_centres_and_omits_off_camera_sites():
+    from manipulation_agent.executors.robot_parameters import pad_image_points
+    from manipulation_agent.observations.rig import camera_mount
+    np = pytest.importorskip("numpy")
+    origin, usd = camera_mount("left", 1.2, pitch_degrees=32)
+    rotation = np.array(usd) @ np.diag([1, -1, -1])
+    camera = {"origin_base_m": origin, "optical_to_base_rotation": rotation.tolist(),
+              "size_px": [320, 240], "K_px": [[170., 0., 160.], [0., 165., 120.], [0., 0., 1.]]}
+    point = lambda xyz: (origin + rotation @ np.asarray(xyz)).tolist()
+    uv = pad_image_points(point([2*(61.5-160)/170, 2*(171.5-120)/165, 2.]), {"left": camera})
+    assert uv["left"] == pytest.approx([61/319, 171/239])
+    for outside in ([0, 0, -1], [4, 0, 1]):
+        assert pad_image_points(point(outside), {"left": camera}) == {}

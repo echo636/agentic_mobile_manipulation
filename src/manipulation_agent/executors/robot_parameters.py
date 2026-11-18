@@ -8,6 +8,25 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from ..observations.rig import camera_mount
+from .hand_servo import point_jacobian
+
+
+def pad_image_points(position, cameras):
+    """Project the measured robot site to normalized pixel centres in each RGB view."""
+    points = {}
+    for view, camera in cameras.items():
+        rotation = camera["optical_to_base_rotation"]
+        delta = [v - o for v, o in zip(position, camera["origin_base_m"])]
+        x, y, z = (sum(v * row[i] for v, row in zip(delta, rotation)) for i in range(3))
+        if z <= 0:
+            continue
+        k = camera["K_px"]
+        width, height = camera["size_px"]
+        u = (k[0][0] * x / z + k[0][2] - .5) / (width - 1)
+        v = (k[1][1] * y / z + k[1][2] - .5) / (height - 1)
+        if 0 <= u <= 1 and 0 <= v <= 1:
+            points[view] = [u, v]
+    return points
 
 
 def urdf_description(path):
@@ -56,6 +75,12 @@ class RobotParameters:
         robot = self.robot
         return {arm: ControllableObjectViewAPI.get_link_index(robot.articulation_root_path, robot.eef_link_names[arm]) - 1
                 for arm in robot.arm_names}
+
+    @cached_property
+    def finger_rows(self):
+        from omnigibson.utils.usd_utils import ControllableObjectViewAPI
+        return {name: ControllableObjectViewAPI.get_link_index(self.robot.articulation_root_path, name) - 1
+                for names in self.robot.finger_link_names.values() for name in names}
 
     def hands_holding(self):
         return {arm: int(self.robot.is_grasping(arm)) == 1 for arm in self.robot.arm_names}
@@ -134,9 +159,20 @@ class RobotParameters:
                 "jacobian_columns": names, "jacobian_base_linear_then_angular": jac[self.eef_rows[arm]][:, columns].tolist(),
             }
             if getattr(self.backend, "astra_joints_only", False):
-                hands[arm]["distal_pad_positions_base_m"] = {
-                    site: (to_base @ (self.hand_sites.site_position(arm, site) - pos)).tolist()
-                    for site in ("finger1", "finger2")}
+                pads = {}
+                for i, link_name in enumerate(robot.finger_link_names[arm]):
+                    site = f"finger{i+1}"
+                    pad = self.hand_sites.site_position(arm, site)
+                    origin = robot.links[link_name].get_position_orientation()[0]
+                    position = (to_base @ (pad - pos)).tolist()
+                    finger = robot.finger_joint_names[arm][i]
+                    chain = [*columns, indices[finger] + col_offset]
+                    linear = point_jacobian(jac[self.finger_rows[link_name]][:, chain], to_base @ (pad - origin))
+                    pads[site] = {"position_base_m": position,
+                                  "in_frame_uv": pad_image_points(position, self.calibration["cameras"]),
+                                  "joint_columns": [*names, finger], "linear_jacobian_base": linear.tolist()}
+                hands[arm]["distal_pads"] = pads
+                hands[arm]["distal_pad_positions_base_m"] = {k: pad["position_base_m"] for k, pad in pads.items()}
         return {"joints": {name: {"position": float(q[i]), "velocity": float(dq[i]), "effort": float(effort[i]),
                                   "setpoint": setpoints[name]} for name, i in indices.items()},
                 "base": {"position_odom_m": odom_pos.tolist(), "quaternion_odom_xyzw": odom_quat.tolist(),
