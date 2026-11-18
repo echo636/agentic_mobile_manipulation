@@ -143,7 +143,8 @@ def restore_static_floor_geometry(data, full):
     return added
 
 
-def configure_research_robot(robot_cfg, *, fixed_surround=False, image_size=256, contact_grasp=False):
+def configure_research_robot(robot_cfg, *, fixed_surround=False, image_size=256, contact_grasp=False,
+                             whole_body=False):
     """Use the same absolute-joint motor interface for native and imported scenes."""
     robot_cfg = copy.deepcopy(robot_cfg)
     robot_cfg.pop('eval', None)
@@ -153,11 +154,11 @@ def configure_research_robot(robot_cfg, *, fixed_surround=False, image_size=256,
         robot_cfg.pop('exclude_sensor_names', None)
     robot_cfg['sensor_config']['VisionSensor']['sensor_kwargs'].update(
         image_height=image_size, image_width=image_size)
-    configure_joint_controllers(robot_cfg, contact_grasp=contact_grasp)
+    configure_joint_controllers(robot_cfg, contact_grasp=contact_grasp, whole_body=whole_body)
     return robot_cfg
 
 
-def configure_joint_controllers(robot_cfg, *, contact_grasp):
+def configure_joint_controllers(robot_cfg, *, contact_grasp, whole_body=False):
     robot_cfg.update(grasping_mode='assisted' if contact_grasp else 'sticky',
                      disable_grasp_handling=not contact_grasp)
     robot_cfg.setdefault('controller_config', {})
@@ -167,6 +168,14 @@ def configure_joint_controllers(robot_cfg, *, contact_grasp):
             motor_type='position', command_input_limits=None, command_output_limits=None,
             use_impedances=False, use_delta_commands=False)
     robot_cfg['controller_config']['base'].pop('use_delta_commands')
+    if whole_body:
+        # Explicit PhysX drive gains. The framework defaults (1e7/1e5) drive
+        # this stock R1 Pro into torque saturation and base roll on step inputs.
+        gains = {'base': (1100., 500.), 'trunk': (1750., 140.),
+                 'arm_left': (330., 28.), 'arm_right': (330., 28.),
+                 'gripper_left': (1750., 32.), 'gripper_right': (1750., 32.)}
+        for group, (kp, kd) in gains.items():
+            robot_cfg['controller_config'][group].update(isaac_kp=kp, isaac_kd=kd)
 
 
 class OmniGibsonBackend:
@@ -427,7 +436,8 @@ class OmniGibsonBackend:
         image_size = getattr(self, "image_size", 256)
         robot_cfg = configure_research_robot(robot_cfg,
             fixed_surround=getattr(self, 'fixed_surround_rgb', False), image_size=image_size,
-            contact_grasp=getattr(self, 'arm_executor', 'ideal') == 'astra')
+            contact_grasp=getattr(self, 'arm_executor', 'ideal') == 'astra',
+            whole_body=getattr(self, 'astra_control_scope', None) == 'whole-body')
         scene = task_cfg["scene_model"]
         template = instances / "scene_test" / "public" / scene / "json" / f"{scene}_task_{task}_0_0_template-partial_rooms.json"
         if getattr(self, "custom_spec", {}).get("reference_plan", {}).get("kind") == "full_workflow":

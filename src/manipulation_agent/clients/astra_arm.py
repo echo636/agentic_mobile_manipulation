@@ -39,16 +39,25 @@ Read the joint encoders, velocities, efforts, both end-effector poses and Jacobi
 positions and grasp feedback after every move. The robot base frame is +X forward, +Y left,
 +Z up. Odometry is relative to the starting robot pose. Command either or both arms, their
 individual fingers, and the trunk with absolute named joint positions. Unspecified joints hold
-their setpoints. For a local base adjustment, base_delta specifies one displacement from the
+their setpoints. For a local base adjustment, base_delta requests one displacement from the
 start of this move in forward/left meters and yaw radians. Use null to hold the base.
-The controller tracks these targets for the requested ticks. Inspect fresh RGB and measured
-state before deciding again. You own hand choice, intermediate grasps and contact throughout
+hand_targets positions a grasp_center or an individual distal pad (finger1 or finger2).
+Choose a hand and site, then give target as a current RGB {image_ref, point:[u,v]} with
+normalized coordinates, "current" for a relative movement, or "previous" for that site's last
+goal in this operation. offset_m is [forward,left,up] in meters in the starting base frame.
+A pixel selects the visible surface; the servo holds the selected spatial goal for this move.
+Select a fresh pixel if the object moves. Both hands can servo simultaneously. Each arm accepts
+either a Cartesian target or named arm joints per move; its fingers and torso can move with either.
+Motion feedback reports the measured distance to each hand goal, remaining base displacement,
+and which fingers touched an external surface, including the first, last and total contact ticks.
+The requested ticks are a time slice. Inspect the next RGB and measurements.
+You own hand choice, intermediate grasps and contact throughout
 the operation. Use one hand or coordinate both as the observed geometry and requested effect
 require. A hand can maintain a supporting grip across moves while the other makes contact.
 For release, identify the selected held item in RGB and let it go while retaining other items.
 A null release target means release all held items. Use done when the requested
 effect is visible or verified by hand feedback, and blocked when unable to complete it.
-Terminal decisions take empty targets, null base_delta and zero ticks."""
+Terminal decisions take empty targets and hand_targets, null base_delta and zero ticks."""
 
 MAX_COMMAND_TICKS = 30
 COMMAND_SCHEMA = {
@@ -67,8 +76,28 @@ BASE_DELTA_SCHEMA = {
     "required": ["forward_m", "left_m", "yaw_rad"],
     "properties": {name: {"type": "number"} for name in ("forward_m", "left_m", "yaw_rad")},
 }
-WHOLE_BODY_SCHEMA = {**COMMAND_SCHEMA, "required": [*COMMAND_SCHEMA["required"], "base_delta"],
-                     "properties": {**COMMAND_SCHEMA["properties"], "base_delta": BASE_DELTA_SCHEMA}}
+def _vector_schema(size):
+    return {"type": "array", "minItems": size, "maxItems": size, "items": {"type": "number"}}
+
+
+HAND_TARGET_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["hand", "site", "target", "offset_m"],
+    "properties": {
+        "hand": {"type": "string", "enum": ["left", "right"]},
+        "site": {"type": "string", "enum": ["grasp_center", "finger1", "finger2"]},
+        "target": {"anyOf": [
+            {"type": "string", "enum": ["current", "previous"]},
+            {"type": "object", "additionalProperties": False, "required": ["image_ref", "point"],
+             "properties": {"image_ref": {"type": "string"}, "point": _vector_schema(2)}},
+        ]},
+        "offset_m": _vector_schema(3),
+    },
+}
+WHOLE_BODY_SCHEMA = {
+    **COMMAND_SCHEMA, "required": [*COMMAND_SCHEMA["required"], "base_delta", "hand_targets"],
+    "properties": {**COMMAND_SCHEMA["properties"], "base_delta": BASE_DELTA_SCHEMA,
+                   "hand_targets": {"type": "array", "maxItems": 2, "items": HAND_TARGET_SCHEMA}},
+}
 
 
 class ArmClientError(RuntimeError):

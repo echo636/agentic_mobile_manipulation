@@ -12,7 +12,34 @@ from ..contracts import SkillError
 from ..records import now
 from ..runtime.robot_clock import BASE_SPEED_M_S, TURN_RATE_RAD_S, angle, clock_of
 from .carry import transport_grasps
+from .hand_servo import HandServo
 from .robot_parameters import RobotParameters, base_joint_goal
+
+
+def _finite_vector(value, length):
+    return isinstance(value, list) and len(value) == length and all(
+        type(x) in (int, float) and -sys.float_info.max <= x <= sys.float_info.max for x in value)
+
+
+def _validate_hand_targets(entries):
+    if not isinstance(entries, list) or len(entries) > 2:
+        raise ValueError("Expected at most one Cartesian target per hand")
+    hands = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"hand", "site", "target", "offset_m"}:
+            raise ValueError("Invalid Cartesian hand target")
+        side, site, target = entry["hand"], entry["site"], entry["target"]
+        if side not in ("left", "right") or side in hands or site not in ("grasp_center", "finger1", "finger2"):
+            raise ValueError("Invalid or repeated hand or hand site")
+        hands.add(side)
+        if not _finite_vector(entry["offset_m"], 3):
+            raise ValueError("Hand offsets must be three finite numbers")
+        if target in ("current", "previous"):
+            continue
+        if not isinstance(target, dict) or set(target) != {"image_ref", "point"} or not isinstance(target["image_ref"], str):
+            raise ValueError("Expected a current image and normalized point")
+        if not _finite_vector(target["point"], 2) or not all(0 <= x <= 1 for x in target["point"]):
+            raise ValueError("Image point must be within the current frame")
 
 
 def validate_command(command, limits, *, whole_body=False):
@@ -20,13 +47,18 @@ def validate_command(command, limits, *, whole_body=False):
     keys = {"decision", "targets", "ticks"}
     if whole_body:
         keys.add("base_delta")
+        # Recorded direct-joint commands predate the Cartesian interface.
+        if isinstance(command, dict) and "hand_targets" in command:
+            keys.add("hand_targets")
     if not isinstance(command, dict) or set(command) != keys:
         raise ValueError("Expected " + ", ".join(sorted(keys)))
     decision, targets, ticks = command["decision"], command["targets"], command["ticks"]
     if type(ticks) is not int or not isinstance(targets, list):
         raise ValueError("Expected an integer tick count and a joint target list")
+    hand_targets = command.get("hand_targets", [])
+    _validate_hand_targets(hand_targets)
     if decision in ("done", "blocked"):
-        if targets or ticks != 0 or command.get("base_delta") is not None:
+        if targets or hand_targets or ticks != 0 or command.get("base_delta") is not None:
             raise ValueError("A terminal decision takes no movement and zero ticks")
         return
     if decision != "move" or not 1 <= ticks <= MAX_COMMAND_TICKS:
@@ -78,10 +110,15 @@ class JointArm:
         q = robot.get_joint_positions()
         self.setpoints = {name: float(q[i]) for name, i in self.indices.items()}
         self.controller_target = robot.q_to_action(q)[self.action_indices].clone()
+        self.trunk_profile = None
 
     def hold(self, action):
         action = action.clone()
         action[self.action_indices] = self.controller_target.to(action)
+        if self.trunk_profile is not None:
+            step, start, target, duration = self.trunk_profile
+            elapsed = (self.backend.steps + 1 - step) * self.backend.og.sim.get_sim_step_dt()
+            action[self.backend.robot.controller_action_idx["trunk"]] = start + smoothstep(elapsed / duration) * (target - start)
         return action
 
     def measure(self):
@@ -99,7 +136,7 @@ class JointArm:
             "gripper_closes_toward": robot._grasping_direction + "_joint_limits",
             "gripper_holding": self.backend._get_held() is not None}
 
-    def move(self, command):
+    def move(self, command, *, servo=None, goals=None):
         robot = self.backend.robot
         setpoints = dict(self.setpoints)
         for item in command["targets"]:
@@ -115,20 +152,49 @@ class JointArm:
                 goal = base_joint_goal(prev_base, delta, self.base_limits)
             except ValueError as exc:
                 raise SkillError("arm_invalid_command", str(exc)) from exc
-            q[robot.base_control_idx] = q.new_tensor(goal)
+            base_start = list(prev_base)
+            dt = self.backend.og.sim.get_sim_step_dt()
+            duration = base_move_duration(prev_base, goal, command["ticks"] * dt)
         distance = turn = 0.
+        touches = {}
         action = robot.q_to_action(q)
         self.backend.deadline.check()
-        previous = self.controller_target, self.setpoints
+        previous = self.controller_target, self.setpoints, self.trunk_profile
         before = self.backend.steps
+        if self.parameters is not None and any(setpoints[n] != self.setpoints[n] for n in robot.trunk_joint_names):
+            start = robot.get_joint_positions()[robot.trunk_control_idx].clone()
+            target = q[robot.trunk_control_idx].clone()
+            span = float((target - start).abs().amax())
+            if span > 0:
+                travel_time = max(1.5 * span / .9, math.sqrt(6 * span / 2.4))
+                self.trunk_profile = before, start, target, travel_time
+            else:
+                self.trunk_profile = None
         self.controller_target, self.setpoints = action[self.action_indices].clone(), setpoints
         try:
             for tick in range(command["ticks"]):
-                # The holonomic position controller takes a displacement from the
-                # current pose. Reconvert the single absolute goal on every tick.
+                if track_base:
+                    weight = smoothstep((tick + 1) * dt / duration)
+                    waypoint = [base_start[i] + weight * (goal[i] - base_start[i]) for i in (0, 1)]
+                    waypoint.append(angle(base_start[2] + weight * angle(goal[2] - base_start[2])))
+                    q[robot.base_control_idx] = q.new_tensor(waypoint)
+                if goals:
+                    servo.apply(q, goals)
+                    for side, _ in goals:
+                        for name in robot.arm_joint_names[side]:
+                            self.setpoints[name] = float(q[self.indices[name]])
+                if self.parameters is not None:
+                    # The base drive consumes body-relative distances. Reconvert even a
+                    # stationary endpoint as the arm, trunk and base respond to contact.
+                    action = robot.q_to_action(q)
+                    self.controller_target = action[self.action_indices].clone()
                 step_before = self.backend.steps
                 try:
-                    self.backend._step(robot.q_to_action(q) if track_base and tick else action)
+                    self.backend._step(action)
+                    if self.parameters is not None:
+                        for name in self.parameters.touching_fingers():
+                            contact = touches.setdefault(name, {"first_tick": tick + 1, "ticks": 0})
+                            contact.update(last_tick=tick + 1, ticks=contact["ticks"] + 1)
                 finally:
                     if track_base and self.backend.steps > step_before:
                         base = robot.get_joint_positions()[robot.base_control_idx].tolist()
@@ -137,7 +203,7 @@ class JointArm:
                         prev_base = base
         except Exception:
             if self.backend.steps == before:
-                self.controller_target, self.setpoints = previous
+                self.controller_target, self.setpoints, self.trunk_profile = previous
             raise
         finally:
             if track_base and (distance or turn):
@@ -145,6 +211,27 @@ class JointArm:
                 if clock is not None:
                     clock.add_motion(distance, distance / BASE_SPEED_M_S + turn / TURN_RATE_RAD_S,
                                      turn_seconds=turn / TURN_RATE_RAD_S)
+        feedback = {"finger_contact": touches, "ticks": command["ticks"]} if self.parameters is not None else {}
+        if track_base:
+            feedback["base_remaining_m"] = math.dist(prev_base[:2], goal[:2])
+            feedback["base_remaining_yaw_rad"] = angle(goal[2] - prev_base[2])
+        if goals:
+            servo.previous.update(goals)
+            feedback["hand_targets"] = servo.feedback(goals)
+        return feedback
+
+
+def smoothstep(phase):
+    phase = min(max(phase, 0.), 1.)
+    return phase * phase * (3 - 2 * phase)
+
+
+def base_move_duration(start, goal, requested_seconds):
+    """Duration for a smoothstep reference bounded in speed and acceleration."""
+    distance = math.dist(start[:2], goal[:2])
+    yaw = abs(angle(goal[2] - start[2]))
+    return max(requested_seconds, 1.5 * distance / .35, math.sqrt(6 * distance / .8),
+               1.5 * yaw / .8, math.sqrt(6 * yaw / 1.6))
 
 
 def _held_objects(robot):
@@ -173,18 +260,23 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
         initial_objects = _held_objects(backend.robot) if whole_body and check_grip else None
         with start_arm_thread(backend.deadline, whole_body=whole_body) as agent:
             first = True
+            servo = None
+            feedback = None
             while True:
                 backend.deadline.check()
                 state = arm.measure()
                 images = [(f'{f["view"]} {f["image_ref"]}', *backend.image_bytes(f["image_ref"])) for f in frames]
                 observation = {"robot": state, "sim_step": backend.steps}
+                if feedback:
+                    observation["motion_feedback"] = feedback
                 if first:
                     observation["operation"] = operation
                     if whole_body:
                         observation["robot_model"] = arm.parameters.calibration
                         record("robot_model", calibration=observation["robot_model"])
                     first = False
-                record("observation", images=[f["image_ref"] for f in frames], robot=state)
+                record("observation", images=[f["image_ref"] for f in frames], robot=state,
+                       **({"motion_feedback": feedback} if feedback else {}))
                 requested_at = time.monotonic()
                 try:
                     command = agent.decide(observation, images)
@@ -222,7 +314,24 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                             "steps": backend.steps - start_step, "verification": "motor_agent_report"}
                 if command["ticks"] > max_steps - (backend.steps - start_step):
                     raise SkillError("action_timeout", "Insufficient remaining physics steps for this command")
-                arm.move(command)
+                if command.get("hand_targets"):
+                    if servo is None:
+                        servo = HandServo(arm)
+                    named = {entry["joint"] for entry in command["targets"]}
+                    entries = command["hand_targets"]
+                    if any(named.intersection(backend.robot.arm_joint_names[e["hand"]]) for e in entries):
+                        feedback = {"error": "Use one arm controller per hand in each move"}
+                        continue
+                    try:
+                        goals = servo.resolve(entries)
+                    except SkillError as exc:
+                        if exc.code not in {"stale_image_ref", "no_surface_at_point", "arm_target_unavailable"}:
+                            raise
+                        feedback = {"error": str(exc)}
+                        continue
+                    feedback = arm.move(command, servo=servo, goals=goals)
+                else:
+                    feedback = arm.move(command)
                 frames = backend.observe()["images"]
     except ArmClientError as exc:
         record("client_error", detail=str(exc))

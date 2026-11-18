@@ -1044,7 +1044,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         result=super().evaluate()
         result['protocol']='rgb_agent_ideal_executor_v9_shared_episode_clock'
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
-            result['protocol'] = ('rgb_agent_astra_whole_body_v3' if self.astra_control_scope == 'whole-body'
+            result['protocol'] = ('rgb_agent_astra_whole_body_v4' if self.astra_control_scope == 'whole-body'
                                   else 'rgb_agent_astra_joint_arm_v1')
         result['observation_mode']=self.mode
         result['demo_motion']=getattr(self,'demo_motion',False)
@@ -1125,15 +1125,19 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             'stock_wrist_cameras_enabled':False}
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
             from ..clients.astra_arm import MODEL
+            whole_body = self.astra_control_scope == 'whole-body'
             result.update(executor='astra_joint_arm_with_native_map_navigation',
                 arm_control={'model': MODEL, 'session': 'fresh_native_thread_per_manipulation',
                              'scope': self.astra_control_scope,
-                             'command': ('joint_positions_and_body_relative_planar_displacement'
-                                         if self.astra_control_scope == 'whole-body' else 'absolute_joint_positions'),
-                             'feedback': 'four_rgb_and_proprioception'},
-                grounding='depth_backprojection_for_navigation_only',
-                private_grounding_provider='navigation_selected_pixel_depth_only',
-                grounding_protocol={'manipulation': 'model_selected_rgb_pixel', 'navigation': 'pixel_depth'},
+                             'command': ('joint_positions_planar_displacement_and_cartesian_hand_sites'
+                                         if whole_body else 'absolute_joint_positions'),
+                             'feedback': ('four_rgb_proprioception_anonymous_touch_and_tracking_residual'
+                                          if whole_body else 'four_rgb_and_proprioception')},
+                grounding=('selected_visible_surface_for_pixel_servo_and_navigation' if whole_body else
+                           'depth_backprojection_for_navigation_only'),
+                private_grounding_provider=('selected_pixel_depth_only' if whole_body else 'navigation_selected_pixel_depth_only'),
+                grounding_protocol={'manipulation': ('optional_clicked_pixel_range_no_object_lookup' if whole_body else
+                                                     'model_selected_rgb_pixel'), 'navigation': 'pixel_depth'},
                 manipulation_navigation={'implicit_navigation': False, 'protocol': 'explicit_navigate_to'},
                 grasp_protocol={'mode': 'native_contact_triggered_assisted_grasp', 'object_pose_transfer': False},
                 placement={'mode': 'joint_motion_and_finger_release', 'verification': 'motor_agent_report'})

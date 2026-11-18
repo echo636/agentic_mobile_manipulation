@@ -89,9 +89,13 @@ are feedback. The actuator commands use position control.
 | Calibration on the first turn of each action | Model, controller groups, native joint axes and anchor frames, position limits, maximum speeds and efforts, drive gains, nominal URDF link inertials and kinematics, camera intrinsics and camera-to-base extrinsics. |
 | Feedback after each move | Four RGB views, joint positions, setpoints, speeds and measured efforts, episode-relative base odometry and twist, both end-effector poses, velocities, finger link positions, grasp feedback and the two end-effector Jacobians. Jacobian rows are linear XYZ followed by angular XYZ, expressed in the current base frame. |
 | Absolute position targets | Four torso joints, seven joints per arm (radians), and two independently commanded fingers per hand (meters). Unspecified joints hold the previous target across parent actions. |
-| Planar base control | `base_delta` is either null or an object with `forward_m`, `left_m` and `yaw_rad` from the heading at the beginning of that move. The controller tracks one endpoint across its ticks. Height, roll and pitch are observed through odometry. |
+| Planar base control | `base_delta` requests `forward_m`, `left_m` and `yaw_rad` from the heading at the beginning of the move. A speed- and acceleration-limited reference drives the base for the requested ticks. The receipt reports remaining translation and yaw. |
+| Optional Cartesian control | Each `hand_targets` entry selects a hand, a grasp center or distal finger pad, and a target. A current RGB click uses the camera range sample at that pixel inside the executor. `current` applies a relative move and `previous` continues from the last goal for that site in this motor thread. `offset_m` uses the initial base axes of this move. Both arms can run closed-loop IK in the same physics steps while the model commands grippers, trunk and base. |
 
-A move lasts 1–30 control ticks and the same model thread sees the next measurements.
+A move lasts 1–30 control ticks and the same model thread sees the next measurements,
+the Cartesian residual for each requested site and an anonymous record of finger contacts
+during the move. A visual target is fixed in space for that command. The model can
+select a new pixel for an object that moves. Object identities and task predicates stay private.
 The episode's existing budget and cancellation policy apply. After a temporary provider
 failure the worker can retry the same observation in the same thread after 30 and 60 seconds.
 The whole-body motor chooses the hands and any intermediate grasps for the requested effect.

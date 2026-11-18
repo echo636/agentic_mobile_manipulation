@@ -86,7 +86,8 @@ class CatalogRGBBackend(RGBBackend):
         args.update(obs_modalities=['proprio'], include_sensor_names=[],
                     grasping_mode='sticky', disable_grasp_handling=True)
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
-            configure_joint_controllers(args, contact_grasp=True)
+            configure_joint_controllers(args, contact_grasp=True,
+                                        whole_body=self.astra_control_scope == 'whole-body')
         args.pop('exclude_sensor_names', None)
         cache = Path(os.environ['OMNIGIBSON_APPDATA_PATH']) / 'mas-catalog-scenes'
         cache.mkdir(parents=True, exist_ok=True)

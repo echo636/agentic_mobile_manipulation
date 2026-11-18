@@ -1,0 +1,106 @@
+"""Position servo for model-selected points on either R1 Pro hand."""
+from __future__ import annotations
+
+from functools import cached_property
+
+from ..contracts import SkillError
+
+
+def point_jacobian(jacobian, offset):
+    """Linear Jacobian at a point offset from the end effector, in the same frame."""
+    import torch
+    return jacobian[:3] + torch.linalg.cross(jacobian[3:].T, offset.expand_as(jacobian[3:].T)).T
+
+
+def joint_increment(jacobian, error, joints, lower, upper):
+    """Damped position IK with a joint-centering null-space motion near singularities."""
+    import torch
+    eye = torch.eye(3, device=joints.device, dtype=joints.dtype)
+    inverse = torch.linalg.solve(jacobian @ jacobian.T + .035**2 * eye, jacobian).T
+    # Cap both spatial and joint-space lead over the encoders for bounded contact commands.
+    advance = error * (.06 / error.norm().clamp_min(.06))
+    posture = .06 * ((lower + upper) / 2 - joints)
+    posture *= (error.norm() / .05).clamp(max=1)
+    delta = inverse @ advance + posture - inverse @ (jacobian @ posture)
+    delta *= .15 / delta.abs().amax().clamp_min(.15)
+    return (joints + delta).clamp(lower, upper)
+
+
+class HandServo:
+    """The last requested target is local to one motor thread and hand/site pair."""
+    def __init__(self, arm):
+        self.arm = arm
+        self.backend = arm.backend
+        self.robot = arm.backend.robot
+        self.previous = {}
+
+    @cached_property
+    def pad_offsets(self):
+        from omnigibson.utils import transform_utils as T
+        offsets = {}
+        for side in self.robot.arm_names:
+            # The R1 grip's local +Z axis points from the palm towards the distal pads.
+            forward = T.quat2mat(self.robot.eef_links[side].get_position_orientation()[1])[:, 2]
+            for name in self.robot.finger_link_names[side]:
+                link = self.robot.links[name]
+                vertices = link.collision_boundary_points_local
+                if vertices is None or not len(vertices):
+                    raise SkillError("arm_geometry_unavailable", "Finger pad calibration is unavailable")
+                rotation = T.quat2mat(link.get_position_orientation()[1])
+                along = vertices @ (rotation.T @ forward).to(vertices)
+                offsets[name] = vertices[along >= along.max() - .002].mean(dim=0)
+        return offsets
+
+    def site_position(self, side, site):
+        from omnigibson.utils import transform_utils as T
+        if site == "grasp_center":
+            return self.robot.eef_links[side].get_position_orientation()[0]
+        index = 0 if site == "finger1" else 1
+        name = self.robot.finger_link_names[side][index]
+        origin, orientation = self.robot.links[name].get_position_orientation()
+        return origin + T.quat2mat(orientation) @ self.pad_offsets[name].to(origin)
+
+    def resolve(self, entries):
+        """Resolve all targets before issuing the first actuator command."""
+        from omnigibson.utils import transform_utils as T
+        base_rotation = T.quat2mat(self.robot.get_position_orientation()[1])
+        goals = {}
+        for entry in entries:
+            key = (entry["hand"], entry["site"])
+            target = entry["target"]
+            if target == "current":
+                point = self.site_position(*key)
+            elif target == "previous":
+                if key not in self.previous:
+                    raise SkillError("arm_target_unavailable", "This hand site has no previous Cartesian goal")
+                point = self.previous[key]
+            else:
+                # Use only the visible range sample at the chosen pixel. No object lookup.
+                _, point, _ = self.backend._ground(target, require_object=False)
+            goal = point.to(base_rotation) + base_rotation @ base_rotation.new_tensor(entry["offset_m"])
+            if not goal.isfinite().all():
+                raise SkillError("arm_target_unavailable", "The requested Cartesian goal exceeds the coordinate range")
+            goals[key] = goal
+        return goals
+
+    def apply(self, q, goals):
+        """Update disjoint arm chains from the same pre-step measurement."""
+        from omnigibson.utils import transform_utils as T
+        robot = self.robot
+        measured = robot.get_joint_positions()
+        jac = robot.get_relative_jacobian()
+        to_base = T.quat2mat(robot.get_position_orientation()[1]).T
+        for (side, site), goal in goals.items():
+            idx = robot.arm_control_idx[side]
+            eef = robot.eef_links[side].get_position_orientation()[0]
+            at = self.site_position(side, site)
+            offset = to_base @ (at - eef)
+            row = self.arm.parameters.eef_rows[side]
+            cols = idx + (jac.shape[-1] - len(measured))
+            linear = point_jacobian(jac[row][:, cols], offset)
+            q[idx] = joint_increment(linear, to_base @ (goal - at), measured[idx],
+                                     robot.joint_lower_limits[idx], robot.joint_upper_limits[idx])
+
+    def feedback(self, goals):
+        return [{"hand": side, "site": site, "residual_m": float((goal-self.site_position(side, site)).norm())}
+                for (side, site), goal in goals.items()]

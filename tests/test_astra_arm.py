@@ -301,8 +301,10 @@ def test_whole_body_moves_each_controller_and_does_not_repeat_a_base_delta():
             "arm_right":[1],"gripper_left":[0],"gripper_right":[7]}.items()},
         joint_lower_limits=torch.full((8,),-2.),joint_upper_limits=torch.full((8,),2.),get_joint_positions=lambda:q,
         q_to_action=q_to_action,get_position_orientation=lambda:(torch.zeros(3),torch.tensor([0.,0.,0.,1.])))
-    be = SimpleNamespace(robot=robot,primitives=SimpleNamespace(arm="left"),torch=torch,steps=0,deadline=EpisodeDeadline())
+    be = SimpleNamespace(robot=robot,primitives=SimpleNamespace(arm="left"),torch=torch,steps=0,deadline=EpisodeDeadline(),
+                         og=SimpleNamespace(sim=SimpleNamespace(get_sim_step_dt=lambda: 1/30)))
     arm = arm_control.JointArm(be,whole_body=True)
+    arm.parameters.touching_fingers = lambda: {"LF"} if be.steps in (2,3) else set()
     def step(command):
         action = arm.hold(command)
         calls.append(action.tolist())
@@ -311,11 +313,13 @@ def test_whole_body_moves_each_controller_and_does_not_repeat_a_base_delta():
         be.steps += 1
     be._step = step
     command = {"decision":"move","targets":[{"joint":"T","position":.2},{"joint":"R","position":-.2},
-               {"joint":"RF","position":.01}],"ticks":4,"base_delta":{"forward_m":.1,"left_m":.05,"yaw_rad":.02}}
+               {"joint":"RF","position":.01}],"ticks":30,"base_delta":{"forward_m":.1,"left_m":.05,"yaw_rad":.02}}
     arm_control.validate_command(command,arm.limits,whole_body=True)
-    arm.move(command)
+    feedback = arm.move(command)
     torch.testing.assert_close(q,torch.tensor([.1,.05,.02,.2,-.2,.04,-.2,.01]))
-    assert calls[1][2:5] == pytest.approx([0,0,0])
+    assert len(calls) == 30 and 0 < calls[0][2] < calls[1][2] < .01
+    assert feedback["base_remaining_m"] < 1e-6
+    assert feedback["finger_contact"] == {"LF": {"first_tick": 2, "last_tick": 3, "ticks": 2}}
     assert be.robot_clock.travel_m == pytest.approx((.1**2 + .05**2)**.5)
     # The next navigate/look can command the base while these upper-body joint targets hold.
     request = torch.zeros(8)
@@ -382,3 +386,61 @@ def test_base_transfer_carries_active_objects_once_and_preserves_native_hand_sta
     with pytest.raises(RuntimeError, match="after base update"):
         ControlledCarry._set_robot_and_held_pose(backend, None, None)
     assert transported == carried and robot._ag_obj_in_hand is hands
+
+
+def test_cartesian_target_validation_and_singular_kinematics():
+    from manipulation_agent.executors.hand_servo import point_jacobian, joint_increment
+    torch = pytest.importorskip("torch")
+    hand = {"hand": "left", "site": "finger1", "target": {"image_ref": "frame", "point": [.5, 0]},
+            "offset_m": [0, 0, -.01]}
+    cmd = {**whole_body_move(), "hand_targets": [hand, {**hand, "hand": "right", "target": "current"}]}
+    arm_control.validate_command(cmd, {}, whole_body=True)
+    for bad in ([hand, hand], [{**hand, "offset_m": [1, 2, float("nan")]}], [{**hand, "site": "invalid"}],
+                [{**hand, "target": {"image_ref": "frame", "point": [.5, 1.01]}}]):
+        with pytest.raises(ValueError):
+            arm_control.validate_command({**cmd, "hand_targets": bad}, {}, whole_body=True)
+    with pytest.raises(ValueError):
+        arm_control.validate_command({**cmd, "ticks": 0, "decision": "done"}, {}, whole_body=True)
+    # Rotation around +Z moves a pad offset along +X towards +Y.
+    jac = torch.zeros(6, 2)
+    jac[5, 0], jac[0, 1] = 1., 1.
+    pad = point_jacobian(jac, torch.tensor([.1, 0., 0.]))
+    torch.testing.assert_close(pad, torch.tensor([[0., 1.], [.1, 0.], [0., 0.]]))
+    delta = joint_increment(pad, torch.tensor([0., .1, 0.]), torch.zeros(2), -torch.ones(2), torch.ones(2))
+    assert 0 < delta[0] <= .151 and delta[1] == 0
+    blocked = joint_increment(pad, torch.tensor([0., 0., 1.]), torch.zeros(2), -torch.ones(2), torch.ones(2))
+    assert blocked.isfinite().all()
+
+
+def test_cartesian_recovery_and_feedback_stay_in_same_motor_thread(tmp_path, monkeypatch):
+    from manipulation_agent.contracts import SkillError
+    h = harness(tmp_path, TwoHandFixture)
+    h.backend.robot.arm_joint_names = {"left": ["left_wrist"], "right": ["right_wrist"]}
+    goal = {"hand": "right", "site": "finger2", "target": "previous", "offset_m": [0, 0, 0]}
+    cmd = {**whole_body_move(), "hand_targets": [goal]}
+    servo = Mock()
+    servo.resolve.side_effect = [SkillError("arm_target_unavailable", "No prior goal"), {("right", "finger2"): 1}]
+    monkeypatch.setattr(arm_control, "HandServo", lambda arm: servo)
+    def execute(cmd, *, servo, goals):
+        assert goals == {("right", "finger2"): 1}
+        h.backend.steps += cmd["ticks"]
+        return {"hand_targets": [{"hand": "right", "site": "finger2", "residual_m": .002}]}
+    h.backend.joint_arm.move = execute
+    sessions = scripted_agents(monkeypatch, [[cmd, {**cmd, "hand_targets": [{**goal, "target": "current"}]},
+                                              {**DONE, "base_delta": None, "hand_targets": []}]])
+    assert visual_action(h, "toggle_on", "servo")["ok"]
+    turns = sessions[0]
+    assert turns[1][0]["sim_step"] == turns[0][0]["sim_step"]
+    assert turns[1][0]["motion_feedback"] == {"error": "No prior goal"}
+    assert turns[2][0]["sim_step"] == turns[0][0]["sim_step"] + 2
+    assert turns[2][0]["motion_feedback"]["hand_targets"][0]["residual_m"] == .002
+
+
+def test_whole_body_drive_configuration_is_scoped():
+    from manipulation_agent.executors.omnigibson_backend import configure_joint_controllers
+    for whole in (True, False):
+        cfg = {}
+        configure_joint_controllers(cfg, contact_grasp=True, whole_body=whole)
+        for c in cfg["controller_config"].values():
+            assert ("isaac_kp" in c and "isaac_kd" in c) is whole
+        assert cfg["grasping_mode"] == "assisted"

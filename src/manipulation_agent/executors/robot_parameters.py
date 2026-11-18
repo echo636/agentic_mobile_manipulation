@@ -56,6 +56,18 @@ class RobotParameters:
         return {arm: int(self.robot.is_grasping(arm)) == 1 for arm in self.robot.arm_names}
 
     @cached_property
+    def finger_paths(self):
+        return {link.prim_path: link.body_name for links in self.robot.finger_links.values() for link in links}
+
+    def touching_fingers(self):
+        """Anonymous external contact on the robot's own finger links."""
+        from omnigibson.utils.usd_utils import RigidContactAPI
+        pairs = RigidContactAPI.get_contact_pairs(self.robot.scene.idx, set(self.finger_paths),
+                                                  with_set=None, current_only=True)
+        own_prefix = self.robot.prim_path.rstrip("/") + "/"
+        return {self.finger_paths[path] for path, other in pairs if not other.startswith(own_prefix)}
+
+    @cached_property
     def calibration(self):
         robot = self.robot
         names = list(robot.joints)

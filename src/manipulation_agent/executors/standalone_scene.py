@@ -40,7 +40,8 @@ def scene_config(backend):
     robot = configure_research_robot(
         yaml.safe_load((Path(backend.og.__file__).parent / 'eval/r1pro.yaml').read_text()),
         fixed_surround=backend.fixed_surround_rgb, image_size=backend.image_size,
-        contact_grasp=getattr(backend, 'arm_executor', 'ideal') == 'astra')
+        contact_grasp=getattr(backend, 'arm_executor', 'ideal') == 'astra',
+        whole_body=getattr(backend, 'astra_control_scope', None) == 'whole-body')
     start = spec['robot_start']
     robot.update(position=start['position'], orientation=start['orientation'])
     backend.input_hashes = dict(custom_task_spec=hashlib.sha256(backend.spec_path.read_bytes()).hexdigest(),
