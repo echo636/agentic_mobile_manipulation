@@ -39,12 +39,25 @@ def attachment_relation(candidate, member):
     return kind
 
 
+def transport_grasps(robot):
+    """One live grasp per object for a symbolic base transfer."""
+    by_hand = {}
+    seen = set()
+    for arm, obj in robot._ag_obj_in_hand.items():
+        if robot._ag_release_counter[arm] is not None or obj in seen:
+            obj = None
+        by_hand[arm] = obj
+        if obj is not None:
+            seen.add(obj)
+    return by_hand
+
+
 def navigation_payloads(backend):
     """Held loads and their relative contents for base transfers and route clearance."""
     if getattr(backend, 'astra_control_scope', None) != 'whole-body':
         held = backend._get_held()
         return [(held, backend._carry_contents)] if held is not None else []
-    held = list(dict.fromkeys(obj for obj in backend.robot._ag_obj_in_hand.values() if obj is not None))
+    held = [obj for obj in transport_grasps(backend.robot).values() if obj is not None]
     seen = set(held)
     result = []
     for obj in held:
@@ -492,8 +505,22 @@ class ControlledCarry:
 
     def _get_held(self):
         if getattr(self, 'astra_control_scope', None) == 'whole-body':
-            return next((obj for obj in self.robot._ag_obj_in_hand.values() if obj is not None), None)
+            return next((obj for obj in transport_grasps(self.robot).values() if obj is not None), None)
         return self.primitives._get_obj_in_hand()
+
+    def _set_robot_and_held_pose(self, position, orientation):
+        robot = self.robot
+        if getattr(self, 'astra_control_scope', None) != 'whole-body':
+            return robot.set_position_orientation(position, orientation)
+        # OG's synchronous setter transports each non-null hand entry, including a
+        # released object during its cooldown and the same object once per hand.
+        # Present just the active loads for this call. No physics steps here.
+        original = robot._ag_obj_in_hand
+        try:
+            robot._ag_obj_in_hand = transport_grasps(robot)
+            robot.set_position_orientation(position, orientation)
+        finally:
+            robot._ag_obj_in_hand = original
 
     def _carry_record(self, **data):
         with (self.output/'carry_diagnostics.jsonl').open('a') as f:

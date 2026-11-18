@@ -795,7 +795,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         # Robot.set_position_orientation already transports the native AG
         # object. Carry only its loose contents across this symbolic change.
         particles=snapshot_particles(self.env.scene,objects,include_supported=True) if objects else []
-        self.robot.set_position_orientation(position,orientation)
+        self._set_robot_and_held_pose(position, orientation)
         for held, contents in payloads:
             for obj, pose in contents:
                 obj.set_position_orientation(*T.pose_transform(*held.get_position_orientation(), *pose))

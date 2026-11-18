@@ -79,7 +79,8 @@ The parent passes the primitive, options and current RGB pixel. Astra defaults t
 `--astra-control-scope whole-body`. A frozen manifest can select `"astra_control_scope": "whole-body"`
 or `"left-arm"`. The left-arm comparison exposes the original seven arm and two finger axes.
 
-In whole-body mode the child receives the following robot data.
+The R1 Pro exposes 25 command axes in whole-body mode. Velocity, effort and calibration
+are feedback. The actuator commands use position control.
 
 | Data | Interface |
 | --- | --- |
@@ -100,7 +101,8 @@ executor. The whole-body motor can reposition locally using physical base drives
 `arm_control.jsonl` joins image references, calibration, model thread, latency, usage,
 measured state and commands to the parent's request ID. The benchmark robot clock charges
 its standard manipulation cost and counts measured local base travel and rotation.
-Physics-step deltas give the actual simulated motion time.
+Physics-step deltas give the actual simulated motion time. The optional
+`--planning-mode task_graph` planner currently models one occupied hand in its search state.
 
 ## Installation and execution
 

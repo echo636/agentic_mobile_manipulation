@@ -315,7 +315,26 @@ def test_whole_body_command_is_atomic_and_urdf_contains_only_robot_calibration(t
 def test_navigation_includes_both_held_loads_and_each_content_once():
     from manipulation_agent.executors.carry import navigation_payloads
     backend = SimpleNamespace(astra_control_scope="whole-body",
-        robot=SimpleNamespace(_ag_obj_in_hand={"left": "tray", "right": "cup"}),
+        robot=SimpleNamespace(_ag_obj_in_hand={"left": "tray", "right": "cup"},
+                              _ag_release_counter={"left": None, "right": None}),
         _contents_for=lambda obj: {
             "tray": [("block", 1), ("cup", 2)], "cup": [("bead", 3), ("block", 4)]}[obj])
     assert navigation_payloads(backend) == [("tray", [("block", 1)]), ("cup", [("bead", 3)])]
+
+
+@pytest.mark.parametrize("left,releasing,carried", [
+    ("tray", None, ["tray", "cup"]), ("cup", None, ["cup"]), ("tray", 0, ["cup"]),
+    ("cup", 0, ["cup"])])
+def test_base_transfer_carries_active_objects_once_and_preserves_native_hand_state(left, releasing, carried):
+    from manipulation_agent.executors.carry import ControlledCarry
+    hands = {"left": left, "right": "cup"}
+    robot = SimpleNamespace(_ag_obj_in_hand=hands, _ag_release_counter={"left": releasing, "right": None})
+    backend = SimpleNamespace(robot=robot, astra_control_scope="whole-body")
+    transported = []
+    def transfer(position, orientation):
+        transported.extend(obj for obj in robot._ag_obj_in_hand.values() if obj is not None)
+        raise RuntimeError("after base update")
+    robot.set_position_orientation = transfer
+    with pytest.raises(RuntimeError, match="after base update"):
+        ControlledCarry._set_robot_and_held_pose(backend, None, None)
+    assert transported == carried and robot._ag_obj_in_hand is hands
