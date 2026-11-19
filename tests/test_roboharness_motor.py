@@ -6,7 +6,6 @@ from scipy.spatial.transform import Rotation
 
 from manipulation_agent.clients.astra_arm import ROBOHARNESS_SCHEMA, unpack_roboharness_command
 from manipulation_agent.executors.roboharness_grasp import ArmChain
-from manipulation_agent.executors.roboharness_motor import RoboHarnessMotor
 
 
 def test_workspace_schema_and_move_discrimination():
@@ -35,11 +34,11 @@ def test_stock_fk_and_pose_ik_agree_with_numeric_twist():
 
 def test_tracking_uses_current_depth_and_pixel_centres_after_handoff():
     pytest.importorskip("cv2")
-    import torch
+    from manipulation_agent.executors.roboharness_motor import RoboHarnessMotor
     robot = SimpleNamespace(get_position_orientation=lambda: ([0,0,0],[0,0,0,1]))
     rng = np.random.default_rng(73)
     raw = {"width": 64, "height": 64, "rgb": rng.integers(10,240,(64,64,3),dtype=np.uint8),
-           "depth_linear": torch.ones(64,64), "intrinsic": np.array([[32,0,32],[0,32,32],[0,0,1]]),
+           "depth_linear": SimpleNamespace(numpy=lambda: np.ones((64,64), dtype=np.float32)), "intrinsic": np.array([[32,0,32],[0,32,32],[0,0,1]]),
            "position": [0,0,0], "orientation": [0,0,0,1]}
     b = SimpleNamespace(current_frames={"frame1": raw}, arm_images=[{"view":"front","image_ref":"frame1"}],
         robot=robot, capture_index=1, steps=1, og=SimpleNamespace(sim=SimpleNamespace(get_sim_step_dt=lambda: 1/30)))
@@ -58,3 +57,32 @@ def test_tracking_uses_current_depth_and_pixel_centres_after_handoff():
     motor.plan = {"plan_id":"old", "step":0, "capture":1}
     with pytest.raises(ValueError, match="expired"):
         motor.execute("old", 1000)
+
+
+def test_plan_commands_only_the_selected_arm_and_stops_on_waypoint_error():
+    pytest.importorskip("cv2")
+    from manipulation_agent.executors.roboharness_motor import RoboHarnessMotor
+
+    names = ("right_shoulder", "right_elbow")
+    q = np.array([0., 0.])
+    robot = SimpleNamespace(arm_control_idx={"right": [0, 1]}, get_joint_positions=lambda: q.copy(),
+                            get_relative_eef_pose=lambda side: ([0., 0., 0.], [0., 0., 0., 1.]))
+    backend = SimpleNamespace(steps=1, capture_index=2, robot=robot)
+    commands = []
+
+    def move(command):
+        commands.append(command)
+        backend.steps += command["ticks"]
+        for t in command["targets"]:
+            q[names.index(t["joint"])] = t["position"]
+
+    motor = RoboHarnessMotor(SimpleNamespace(backend=backend, move=move, parameters=SimpleNamespace(
+        hands_holding=lambda: {"left": True, "right": False})))
+    motor.plan = dict(plan_id="a", step=1, capture=2, hand="right", names=names, pre_q=[1.2, .8],
+                      final_q=[1.5,.85], pre_eef_base_m=[.5, 0., 0.], eef_base_m=[.6, 0., 0.])
+    result = motor.execute("a", 1000)
+    assert not result["reached"] and len(result["waypoint_measurements"]) == 1
+    assert result["waypoint_measurements"][0]["eef_error_m"] == .5
+    assert np.allclose(q, [1.2,.8]) and motor.plan is None
+    assert {entry["joint"] for c in commands for entry in c["targets"]} == set(names)
+    assert all(0 < c["ticks"] <= 30 for c in commands)
