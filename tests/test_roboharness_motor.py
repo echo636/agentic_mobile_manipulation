@@ -59,7 +59,7 @@ def test_tracking_uses_current_depth_and_pixel_centres_after_handoff():
         motor.execute("old", 1000)
 
 
-def test_plan_commands_only_the_selected_arm_and_stops_on_waypoint_error():
+def test_plan_commands_only_the_selected_arm_and_stops_on_waypoint_error(monkeypatch):
     pytest.importorskip("cv2")
     from manipulation_agent.executors.roboharness_motor import RoboHarnessMotor
 
@@ -79,6 +79,7 @@ def test_plan_commands_only_the_selected_arm_and_stops_on_waypoint_error():
 
     motor = RoboHarnessMotor(SimpleNamespace(backend=backend, move=move, parameters=SimpleNamespace(
         hands_holding=lambda: {"left": True, "right": False})))
+    monkeypatch.setattr(ArmChain, "measure", lambda arm, side: SimpleNamespace(q0=q, solve=lambda *args: None))
     motor.plan = dict(plan_id="a", step=1, capture=2, hand="right", names=names, pre_q=[1.2, .8],
                       final_q=[1.5,.85], pre_eef_base_m=[.5, 0., 0.], eef_base_m=[.6, 0., 0.],
                       eef_quaternion_base_xyzw=[0., 0., 0., 1.])
@@ -105,7 +106,7 @@ def test_waypoints_follow_the_clicked_surface_when_the_trunk_and_base_settle(mon
             assert t["joint"] == "left_arm_joint"
             sim.joint = t["position"]
         sim.steps += command["ticks"]
-        sim.base, sim.shoulder = .01, .035
+        sim.base, sim.shoulder = .04, .05
 
     def measure(arm, side):
         return SimpleNamespace(q0=np.array([sim.joint]),
@@ -120,4 +121,4 @@ def test_waypoints_follow_the_clicked_surface_when_the_trunk_and_base_settle(mon
     report = motor.execute("b", 1000)
     assert report["reached"] and len(report["waypoint_measurements"]) == 2
     assert sim.base + sim.shoulder + sim.joint == pytest.approx(.375)
-    assert all(m["before_correction"]["eef_error_m"] == pytest.approx(.045) for m in report["waypoint_measurements"])
+    assert all(m["corrections"][0]["eef_error_m"] == pytest.approx(.09) for m in report["waypoint_measurements"])

@@ -128,15 +128,15 @@ class RoboHarnessMotor:
             raise SkillError("action_timeout", "Insufficient remaining physics steps for this plan")
         # Anchor in the capture's frame. Compliance can move the base and trunk during a ramp.
         original_base = pose_matrix(*robot.get_position_orientation())
-        travel = np.linalg.norm(array(plan["eef_base_m"]) - plan["pre_eef_base_m"])
         started = self.backend.steps
         actual = []
         for reference, position in ((pre, plan["pre_eef_base_m"]), (final, plan["eef_base_m"])):
             goal = original_base @ pose_matrix(position, plan["eef_quaternion_base_xyzw"])
             receipt = {"reached": False}
             actual.append(receipt)
-            # One local IK correction for a tracking arm. A stalled joint returns control to Astra.
-            for attempt in range(2):
+            # Refine while the measured pose converges. A stalled joint returns control to Astra.
+            previous_error = None
+            while True:
                 start = array(robot.get_joint_positions()[idx])
                 if self.backend.steps - started + _ramp_ticks(start, reference) + 8 > remaining:
                     receipt["error"] = "Insufficient remaining physics steps for this waypoint"
@@ -149,14 +149,19 @@ class RoboHarnessMotor:
                 lag = float(np.max(np.abs(array(robot.get_joint_positions()[idx]) - reference)))
                 receipt.update(eef_error_m=offset, eef_angle_error_rad=angle, max_joint_error_rad=lag,
                                reached=offset <= .035 and angle <= .15 and lag <= .16)
-                if receipt["reached"] or lag > .16 or offset > travel or attempt:
+                if receipt["reached"] or lag > .16:
+                    break
+                scaled_error = max(offset / .035, angle / .15)
+                if previous_error is not None and scaled_error >= .9 * previous_error:
+                    receipt["error"] = "Waypoint correction stalled in the measured posture"
                     break
                 chain = ArmChain.measure(self.arm, side)
                 reference = chain.solve(target[:3, 3], target[:3, :3], chain.q0)
                 if reference is None:
                     receipt["error"] = "Waypoint no longer reachable in the measured posture"
                     break
-                receipt["before_correction"] = {"eef_error_m": offset, "eef_angle_error_rad": angle}
+                previous_error = scaled_error
+                receipt.setdefault("corrections", []).append({"eef_error_m": offset, "eef_angle_error_rad": angle})
             if not receipt["reached"]:
                 break
         return {"plan_id": plan_id, "waypoint_measurements": actual, "ticks": self.backend.steps-started,
