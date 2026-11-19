@@ -5,11 +5,16 @@ import math
 from uuid import uuid4
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from ..clients.astra_arm import MAX_COMMAND_TICKS
 from ..contracts import SkillError
 from ._roboharness.dynamic_point_tracker import CameraIntrinsics, DynamicPointTracker, TrackerFrame
 from .roboharness_grasp import ArmChain, array, plan_grasp, pose_matrix
+
+
+def _ramp_ticks(start, end):
+    return max(12, math.ceil(1.5 * np.max(np.abs(end - start)) / .05))
 
 
 class RoboHarnessMotor:
@@ -98,6 +103,15 @@ class RoboHarnessMotor:
         return {k: self.plan[k] for k in ("plan_id", "label", "hand", "candidates", "tested",
                                            "pre_eef_base_m", "eef_base_m", "estimated_visible_jaw_clearance_m")}
 
+    def _drive_waypoint(self, names, start, end):
+        ticks = _ramp_ticks(start, end)
+        breaks = np.linspace(0, ticks, math.ceil(ticks/MAX_COMMAND_TICKS) + 1, dtype=int)
+        for lo, hi in zip(breaks, breaks[1:]):
+            reference = start + hi/ticks * (end - start)
+            targets = [{"joint": n, "position": float(v)} for n, v in zip(names, reference)]
+            self.arm.move({"targets": targets, "ticks": int(hi-lo), "arm_ramp_ticks": int(hi-lo)})
+        self.arm.move({"targets": [], "ticks": 8})
+
     def execute(self, plan_id, remaining):
         plan, self.plan = self.plan, None
         if (plan is None or plan["plan_id"] != plan_id or plan["step"] != self.backend.steps
@@ -106,32 +120,47 @@ class RoboHarnessMotor:
         if self.arm.parameters.hands_holding()[plan["hand"]]:
             raise ValueError("The selected gripper is holding an item")
         robot = self.backend.robot
-        idx = robot.arm_control_idx[plan["hand"]]
+        side = plan["hand"]
+        idx = robot.arm_control_idx[side]
         start = array(robot.get_joint_positions()[idx])
-        waypoints = np.array([start, plan["pre_q"], plan["final_q"]])
-        # Limit the angular change per tick and settle before advancing to the second waypoint.
-        durations = [max(12, math.ceil(1.5*np.max(np.abs(d))/.05)) for d in np.diff(waypoints, axis=0)]
-        if sum(durations) + 16 > remaining:
+        pre, final = array(plan["pre_q"]), array(plan["final_q"])
+        if _ramp_ticks(start, pre) + _ramp_ticks(pre, final) + 16 > remaining:
             raise SkillError("action_timeout", "Insufficient remaining physics steps for this plan")
+        # Anchor in the capture's frame. Compliance can move the base and trunk during a ramp.
+        original_base = pose_matrix(*robot.get_position_orientation())
+        travel = np.linalg.norm(array(plan["eef_base_m"]) - plan["pre_eef_base_m"])
         started = self.backend.steps
         actual = []
-        for i, ticks in enumerate(durations):
-            chunks = math.ceil(ticks/MAX_COMMAND_TICKS)
-            breaks = np.linspace(0, ticks, chunks+1, dtype=int)
-            for lo, hi in zip(breaks, breaks[1:]):
-                reference = waypoints[i] + hi/ticks * (waypoints[i+1] - waypoints[i])
-                targets = [{"joint": n, "position": float(v)} for n, v in zip(plan["names"], reference)]
-                self.arm.move({"targets": targets, "ticks": int(hi-lo), "arm_ramp_ticks": int(hi-lo)})
-            self.arm.move({"targets": [], "ticks": 8})
-            target = plan["pre_eef_base_m"] if i == 0 else plan["eef_base_m"]
-            eef, _ = robot.get_relative_eef_pose(plan["hand"])
-            pos_error = float(np.linalg.norm(array(eef) - target))
-            joint_error = float(np.max(np.abs(array(robot.get_joint_positions()[idx])-waypoints[i+1])))
-            actual.append({"eef_error_m": pos_error, "max_joint_error_rad": joint_error})
-            if pos_error > .035 or joint_error > .16:
+        for reference, position in ((pre, plan["pre_eef_base_m"]), (final, plan["eef_base_m"])):
+            goal = original_base @ pose_matrix(position, plan["eef_quaternion_base_xyzw"])
+            receipt = {"reached": False}
+            actual.append(receipt)
+            # One local IK correction for a tracking arm. A stalled joint returns control to Astra.
+            for attempt in range(2):
+                start = array(robot.get_joint_positions()[idx])
+                if self.backend.steps - started + _ramp_ticks(start, reference) + 8 > remaining:
+                    receipt["error"] = "Insufficient remaining physics steps for this waypoint"
+                    break
+                self._drive_waypoint(plan["names"], start, reference)
+                target = np.linalg.solve(pose_matrix(*robot.get_position_orientation()), goal)
+                measured = pose_matrix(*robot.get_relative_eef_pose(side))
+                offset = float(np.linalg.norm(measured[:3, 3] - target[:3, 3]))
+                angle = float(Rotation.from_matrix(measured[:3, :3].T @ target[:3, :3]).magnitude())
+                lag = float(np.max(np.abs(array(robot.get_joint_positions()[idx]) - reference)))
+                receipt.update(eef_error_m=offset, eef_angle_error_rad=angle, max_joint_error_rad=lag,
+                               reached=offset <= .035 and angle <= .15 and lag <= .16)
+                if receipt["reached"] or lag > .16 or offset > travel or attempt:
+                    break
+                chain = ArmChain.measure(self.arm, side)
+                reference = chain.solve(target[:3, 3], target[:3, :3], chain.q0)
+                if reference is None:
+                    receipt["error"] = "Waypoint no longer reachable in the measured posture"
+                    break
+                receipt["before_correction"] = {"eef_error_m": offset, "eef_angle_error_rad": angle}
+            if not receipt["reached"]:
                 break
         return {"plan_id": plan_id, "waypoint_measurements": actual, "ticks": self.backend.steps-started,
-                "reached": len(actual) == 2 and actual[-1]["eef_error_m"] <= .035 and actual[-1]["max_joint_error_rad"] <= .16}
+                "reached": len(actual) == 2 and actual[-1]["reached"]}
 
     def request(self, command, remaining):
         decision = command["decision"]

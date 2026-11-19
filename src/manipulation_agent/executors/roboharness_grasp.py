@@ -146,5 +146,6 @@ def plan_grasp(chain, frame, anchor, inset):
         if q_grasp is not None:
             return {"candidates": len(poses), "tested": tested, "pre_q": q_pre.tolist(), "final_q": q_grasp.tolist(),
                     "pre_eef_base_m": pre.tolist(), "eef_base_m": position.tolist(),
+                    "eef_quaternion_base_xyzw": Rotation.from_matrix(rotation).as_quat().tolist(),
                     "estimated_visible_jaw_clearance_m": clearance}
     raise ValueError("No sampled approach has reachable pregrasp and grasp poses at this base pose")
