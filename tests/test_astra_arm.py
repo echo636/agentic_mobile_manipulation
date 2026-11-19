@@ -66,7 +66,7 @@ class MotorFixture(MockRGBBackend):
 def scripted_agents(monkeypatch, scripts):
     sessions = []
     @contextmanager
-    def start(deadline, *, whole_body=False, joints_only=False):
+    def start(deadline, *, whole_body=False, joints_only=False, roboharness=False):
         turns = []
         sequence = iter(scripts[len(sessions)])
         sessions.append(turns)
@@ -182,6 +182,77 @@ def test_single_arm_release_still_takes_a_null_target(tmp_path, monkeypatch):
     sessions = scripted_agents(monkeypatch, [])
     assert visual_action(h, "release", "wrong-target")["error"]["code"] == "invalid_target"
     assert not sessions
+
+
+@pytest.mark.parametrize("primitive,side", [
+    ("open", "right"), ("close", "left"), ("toggle_on", "left"), ("toggle_off", "right"),
+])
+def test_act_on_a_single_held_item_without_a_pixel(tmp_path, monkeypatch, primitive, side):
+    h = harness(tmp_path, TwoHandFixture)
+    h.backend.items.update(left=None, right=None)
+    h.backend.items[side] = "private_object"
+    sessions = scripted_agents(monkeypatch, [[{**DONE, "base_delta": None}]])
+    args = {"primitive": primitive, "target": None, "revision": h.revision}
+    result = h.call("act", args, "held")
+    assert result["ok"] and result["effect"]["status"] == "reported_complete"
+    assert h.call("act", args, "held") == result
+    assert len(sessions) == 1
+    first = sessions[0][0][0]
+    assert first["operation"] == {"primitive": primitive, "target": None, "target_reference": "held_item"}
+    assert "private_object" not in json.dumps(first)
+    h.backend._ground.assert_not_called()
+
+
+@pytest.mark.parametrize("backend_type,grips,primitive", [
+    (TwoHandFixture, (None, None), "open"), (TwoHandFixture, ("a", "b"), "toggle_on"),
+    (TwoHandFixture, ("a", None), "place_inside"), (MotorFixture, None, "toggle_on"),
+])
+def test_null_target_requires_an_unambiguous_held_item_and_operation(tmp_path, monkeypatch, backend_type, grips, primitive):
+    h = harness(tmp_path, backend_type)
+    if grips is not None:
+        h.backend.items.update(zip(("left", "right"), grips))
+    sessions = scripted_agents(monkeypatch, [])
+    revision = h.revision
+    result = h.call("act", {"primitive": primitive, "target": None, "revision": revision}, "missing")
+    assert result["error"]["code"] == "invalid_target"
+    assert not sessions and h.revision == revision and h.backend.steps == 0
+
+
+@pytest.mark.parametrize("decision", ["done", "blocked"])
+def test_roboharness_returns_measured_motion_and_preserves_self_report(tmp_path, monkeypatch, decision):
+    h = harness(tmp_path, TwoHandFixture)
+    h.backend.astra_roboharness = True
+    geometry = Mock()
+    h.backend.roboharness_motor = geometry
+    geometry.points.return_value = {}
+    def execute(command, remaining):
+        h.backend.steps += 5
+        return {"hand": "right", "reached": False, "waypoint_measurements": [
+            {"eef_error_m": .24, "max_joint_error_rad": 1.2, "private_name": "hidden"}]}
+    geometry.request.side_effect = execute
+    def move_with_feedback(command):
+        h.backend.move(command)
+        return {"ticks": 2, "finger_contact": {}, "hand_targets": [
+            {"hand": "right", "site": "finger2", "residual_m": .019}], "unused": "hidden"}
+    h.backend.joint_arm.move = move_with_feedback
+    terminal = {**DONE, "base_delta": None, "decision": decision}
+    scripted_agents(monkeypatch, [[{"decision": "exec_plan", "plan_id": "p"}, whole_body_move(), terminal],
+                                  [{**DONE, "base_delta": None}]])
+    result = visual_action(h, "open", "first")
+    if decision == "done":
+        assert result["ok"]
+        receipt = result["effect"]
+        assert (receipt["status"], receipt["verification"]) == ("reported_complete", "motor_agent_report")
+    else:
+        receipt = result["error"]
+        assert receipt["code"] == "arm_blocked" and receipt["world_may_have_changed"]
+    assert receipt["motor_feedback"] == {
+        "last_plan": {"sim_step": 5, "hand": "right", "reached": False, "waypoint": "pregrasp",
+                      "eef_error_m": .24, "max_joint_error_rad": 1.2},
+        "last_move": {"sim_step": 7, "ticks": 2, "finger_contact": {},
+                      "hand_targets": [{"hand": "right", "site": "finger2", "residual_m": .019}]}}
+    assert "hidden" not in json.dumps(receipt)
+    assert "motor_feedback" not in visual_action(h, "open", "fresh")["effect"]
 
 
 def test_rate_limited_feedback_resumes_same_thread_without_repeating_motion(tmp_path, monkeypatch):

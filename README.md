@@ -77,7 +77,9 @@ PYTHONPATH=src python -m manipulation_agent.vision_cli \
   --task turning_on_radio --instance 301 --unbounded-episode --output /path/to/new-episode
 ```
 
-The parent passes the primitive, options and current RGB pixel. Each whole-body motor session
+The parent passes the primitive, options and current RGB pixel. For whole-body open, close,
+toggle_on and toggle_off, a null target selects the item in the sole occupied gripper.
+Each whole-body motor session
 also receives the public task instruction so its assigned movement can respect the overall goal. Astra defaults to
 `--astra-control-scope whole-body`. A frozen manifest can select `"astra_control_scope": "whole-body"`
 or `"left-arm"`. The left-arm comparison exposes the original seven arm and two finger axes.
@@ -94,6 +96,8 @@ free hand, and send the returned ID to `exec_plan`. The integration uses the ups
 RGB-D point tracker and grasp orientations. It fits the two poses to the stock R1 Pro's
 seven arm joints and reports measured waypoint errors. Astra commands finger closure
 and reads the resulting grip state. The other hand can continue holding an object.
+Both Astra executors return a motor-reported completion. Whole-body receipts include the
+latest measured move and grasp-plan residuals when available, including on motor blockage.
 
 For a direct-joint experiment, pass `--astra-joints-only` to the simulator and native
 controller, or set `"astra_joints_only": true` with `"arm_executor": "astra"` in a batch.

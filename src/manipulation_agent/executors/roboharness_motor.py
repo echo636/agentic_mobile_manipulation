@@ -164,7 +164,7 @@ class RoboHarnessMotor:
                 receipt.setdefault("corrections", []).append({"eef_error_m": offset, "eef_angle_error_rad": angle})
             if not receipt["reached"]:
                 break
-        return {"plan_id": plan_id, "waypoint_measurements": actual, "ticks": self.backend.steps-started,
+        return {"plan_id": plan_id, "hand": side, "waypoint_measurements": actual, "ticks": self.backend.steps-started,
                 "reached": len(actual) == 2 and actual[-1]["reached"]}
 
     def request(self, command, remaining):

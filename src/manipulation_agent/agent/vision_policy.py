@@ -3,6 +3,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from .policies import ResponsesPolicy
 from .agent_loop import LoopConfig, VisualToolLoop
+from ..executors.primitives import HELD_TARGET_DESCRIPTION
 
 MINIMAL_PROMPT = '''Complete the user's task using only the robot's RGB images, feedback and manipulation tools.
 Start with initialize({}) and inspect the front, back, left and right views. Targets can be selected from any current view without turning first.
@@ -130,7 +131,7 @@ def system_prompt(profile='skills', *, rgb_reference_review=False, goal_skill='h
                   'workflow':WORKFLOW_PROMPT}[profile]
     if whole_body:
         prompt = _replace_once(prompt, 'release and wait take target=null',
-            'wait takes target=null. For release, select the held item or use null to release everything')
+            HELD_TARGET_DESCRIPTION + ' Wait takes target=null. For release, select the held item or use null to release everything')
     if scheduling_mode == 'text':
         prompt += TEXT_SCHEDULING_INSTRUCTION
     elif scheduling_mode == 'program':

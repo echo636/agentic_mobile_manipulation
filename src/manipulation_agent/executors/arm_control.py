@@ -283,6 +283,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
     start_step = backend.steps
     action_id = str(uuid.uuid4())
     thread_id = None
+    motor_feedback = {}
     def record(event, **data):
         with (backend.output / "arm_control.jsonl").open("a") as stream:
             stream.write(json.dumps({"at": now(), "action_id": action_id, "thread_id": thread_id,
@@ -350,6 +351,17 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                     except (KeyError, ValueError, TypeError) as exc:
                         feedback = {"error": str(exc)}
                     record("geometry_result", tool=tool, result=feedback)
+                    if tool == "exec_plan" and feedback.get("waypoint_measurements"):
+                        waypoints = feedback["waypoint_measurements"]
+                        last = waypoints[-1]
+                        residuals = ("eef_error_m", "eef_angle_error_rad", "max_joint_error_rad")
+                        motor_feedback["last_plan"] = {
+                            "sim_step": backend.steps, "reached": feedback["reached"],
+                            "waypoint": "pregrasp" if len(waypoints) == 1 else "grasp",
+                            **{key: last[key] for key in residuals if key in last},
+                        }
+                        if "hand" in feedback:
+                            motor_feedback["last_plan"]["hand"] = feedback["hand"]
                     if backend.steps != at_step:
                         frames = backend.observe()["images"]
                     continue
@@ -378,8 +390,11 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                         if not confirmed:
                             raise SkillError("arm_unconfirmed", "Gripper feedback disagrees with completion")
                     record("complete")
-                    return {"primitive": primitive, "implementation": ("astra_roboharness" if geometry is not None else "astra_joint_control"),
-                            "steps": backend.steps - start_step, "verification": "motor_agent_report"}
+                    result = {"primitive": primitive, "implementation": ("astra_roboharness" if geometry is not None else "astra_joint_control"),
+                              "steps": backend.steps - start_step, "verification": "motor_agent_report"}
+                    if motor_feedback:
+                        result["motor_feedback"] = motor_feedback
+                    return result
                 if command["ticks"] > max_steps - (backend.steps - start_step):
                     raise SkillError("action_timeout", "Insufficient remaining physics steps for this command")
                 if command.get("hand_targets"):
@@ -400,6 +415,11 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                     feedback = arm.move(command, servo=servo, goals=goals)
                 else:
                     feedback = arm.move(command)
+                if whole_body and feedback:
+                    fields = ("ticks", "finger_contact", "hand_targets", "base_remaining_m", "base_remaining_yaw_rad")
+                    motor_feedback["last_move"] = {
+                        "sim_step": backend.steps, **{key: feedback[key] for key in fields if key in feedback},
+                    }
                 frames = backend.observe()["images"]
     except ArmClientError as exc:
         record("client_error", detail=str(exc))
@@ -407,5 +427,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                          changed=backend.steps > start_step) from exc
     except SkillError as exc:
         exc.changed |= backend.steps > start_step
+        if exc.code in {"arm_blocked", "arm_unconfirmed"} and motor_feedback:
+            exc.motor_feedback = motor_feedback
         record("failed", code=exc.code, changed=exc.changed)
         raise

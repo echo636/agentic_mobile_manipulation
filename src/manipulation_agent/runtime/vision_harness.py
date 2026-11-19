@@ -8,6 +8,7 @@ from ..contracts import Budget, SkillError, validate
 from .deadline import DEADLINE_STEP_SENTINEL, FINISH_GRACE_SECONDS, EpisodeDeadline
 from .harness import Harness as LegacyPlanHelpers
 from ..observations.boundary import public_observation, public_execution_error
+from ..executors.primitives import HELD_TARGET_DESCRIPTION, HELD_TARGET_PRIMITIVES
 from ..records import write_json
 from ..agent.skill_runtime import SkillLibrary
 from ..tools import REGISTRY, tool_specs
@@ -200,6 +201,7 @@ class VisionHarness:
                     'motor agent that coordinates both hands, the trunk and local base motion. '
                     'For release, select the held item or use null to release everything. '
                     'Check the reported result against the returned RGB.'}
+                result['control']['manipulation'] += ' ' + HELD_TARGET_DESCRIPTION
                 result['robot'] = {'hands_holding': self.backend.joint_arm.parameters.hands_holding()}
         if 'task_notes' in self.catalog: result['notes']=self.task_notes.read()
         if self.require_tool_intent: result['tool_intent_protocol']=INTENT_PROTOCOL
@@ -464,6 +466,11 @@ class VisionHarness:
         if primitive == 'release':
             if target is not None and getattr(self.backend, 'astra_control_scope', None) != 'whole-body':
                 raise SkillError('invalid_target','Use a null target for release')
+        elif (target is None and primitive in HELD_TARGET_PRIMITIVES
+              and getattr(self.backend, 'astra_control_scope', None) == 'whole-body'):
+            if sum(self.backend.joint_arm.parameters.hands_holding().values()) != 1:
+                raise SkillError('invalid_target', 'Select a current RGB point or use null with exactly one occupied gripper.')
+            kwargs['target_reference'] = 'held_item'
         elif (primitive in {'look', 'wait'}) != (target is None):
             raise SkillError('invalid_target','Use a current RGB point for manipulation or navigation, and null for look/wait')
         if target and target['image_ref'] not in {i['image_ref'] for i in self.snapshot['images']}:
@@ -489,8 +496,10 @@ class VisionHarness:
             if not self.deadline.expired and not self.deadline.stop_requested: self.refresh()
         if error: return {'ok':False,'error':error,'observation':self.snapshot,'actions_used':self.actions}
         effect={'primitive':primitive,'status':'completed','verification':'executor_operation_only'}
-        if details.get('implementation') == 'astra_joint_control':
+        if details.get('verification') == 'motor_agent_report':
             effect.update(status='reported_complete', verification='motor_agent_report')
+            if details.get('motor_feedback'):
+                effect['motor_feedback'] = details['motor_feedback']
         if primitive=='open' and details.get('other_panels_not_operated') is True:
             effect['opening']={'other_panels_not_operated':True,
                 'message':'The opening command applied only to part of this object. '

@@ -32,6 +32,7 @@ class SkillError(Exception):
         self.code = code
         self.changed = changed
         self.stage = stage
+        self.motor_feedback: dict | None = None
 
 
 class Backend(Protocol):

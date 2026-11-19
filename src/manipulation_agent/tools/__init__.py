@@ -4,6 +4,7 @@ from .base import REGISTRY, ToolMetadata
 from . import observation, action, planning, memory, skills, session, surround, notes, schedule, task_graph
 from copy import deepcopy
 from .intent import INTENT_SCHEMA, PROTOCOL as INTENT_PROTOCOL
+from ..executors.primitives import HELD_TARGET_DESCRIPTION
 
 MINIMAL_TOOLS = frozenset({'initialize', 'look', 'act', 'finish'})
 BASIC_SKILL_TOOLS = MINIMAL_TOOLS | {'list_skills', 'read_skill'}
@@ -64,6 +65,7 @@ def tool_specs(profile='skills', *, require_intent=False, scheduling_mode='none'
                 description += (" The motor agent chooses and coordinates both hands, the trunk and local base "
                                 "for the requested effect. For release, select the held item to let go of, "
                                 "or use a null target to release all held items.")
+                description += " " + HELD_TARGET_DESCRIPTION
             else:
                 description += " Release takes a null target."
         if rgb_reference_review and t.name == 'initialize':

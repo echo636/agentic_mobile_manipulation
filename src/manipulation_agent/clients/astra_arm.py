@@ -33,7 +33,8 @@ Return one motor command matching the schema. Only this arm operation is delegat
 
 _WHOLE_BODY_CONTROL = """Control the R1 Pro for the one manipulation selected by the parent.
 The public task_goal gives the context and constraints for your assigned operation.
-Identify its target in the first four labeled RGB views by image_ref and normalized pixel.
+An image target identifies a normalized pixel in the first four labeled RGB views.
+When operation.target_reference is held_item, act on the item in the occupied gripper.
 The first observation includes robot calibration: named controller groups, native joint
 limits and units, URDF kinematics and inertials, and the optical calibration of these cameras.
 Read the joint encoders, velocities, efforts, both end-effector poses and Jacobians, finger
