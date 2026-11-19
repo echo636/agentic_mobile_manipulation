@@ -246,6 +246,7 @@ def main(argv=None, *, allow_client=False):
     p.add_argument('--rgb-reference-review', action='store_true', help='Enable the episode RGB comparison tool parameter.')
     p.add_argument('--arm-executor', choices=['ideal', 'astra'], default='ideal',
                    help='Match the manipulation executor of the served episode.')
+    p.add_argument('--astra-roboharness', action='store_true', help='Record the RoboHarness RGB-D motor interface.')
     p.add_argument('--astra-joints-only', action='store_true', help='Record the simulator’s direct-joint motor interface.')
     p.add_argument('--astra-control-scope', choices=['whole-body', 'left-arm'],
                    help='Match the Astra motor controls. Astra defaults to whole-body.')
@@ -301,6 +302,8 @@ def main(argv=None, *, allow_client=False):
         args.astra_control_scope = 'whole-body'
     if args.astra_joints_only and (args.arm_executor != 'astra' or args.astra_control_scope != 'whole-body'):
         p.error('--astra-joints-only requires the whole-body Astra motor')
+    if args.astra_roboharness and (args.arm_executor != 'astra' or args.astra_control_scope != 'whole-body' or args.astra_joints_only):
+        p.error('--astra-roboharness requires whole-body Astra with geometry enabled')
     if args.rolling_handoff_steps < 0:
         p.error('--rolling-handoff-steps must be nonnegative')
     if args.timeout==0:args.timeout=None
@@ -396,7 +399,7 @@ def main(argv=None, *, allow_client=False):
                 "episode_deadline_unix":deadline.unix,"requested_timeout_seconds":args.timeout,
                 "agent_profile": args.agent_profile, "goal_skill": args.goal_skill,
                 "arm_executor": args.arm_executor, "astra_control_scope": args.astra_control_scope,
-                "astra_joints_only": args.astra_joints_only,
+                "astra_joints_only": args.astra_joints_only, "astra_roboharness": args.astra_roboharness,
                 "rgb_reference_review": args.rgb_reference_review,
                 "require_tool_intent": args.require_tool_intent, "mcp_tool_exposure": args.mcp_tool_exposure,
                 "codex_context": args.codex_context,

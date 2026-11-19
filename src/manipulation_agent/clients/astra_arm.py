@@ -130,6 +130,56 @@ WHOLE_BODY_SCHEMA = {
 }
 
 
+ROBOHARNESS_INSTRUCTIONS = WHOLE_BODY_INSTRUCTIONS + """
+You can also use the RoboHarness RGB-D tracker and grasp-pose sampler on this stock robot.
+Return one command. The current operation's clicked surface is initially tracked as "target" when visible.
+track_point labels a point in any current RGB view. Reuse a label to reselect it. visual_points shows
+its measured robot-base coordinates and displacement since marking, including across operations.
+Only observed points have a current position. You can also use this information for direct motion.
+plan_grasp takes a visible label, your choice of free hand and inset_m, positive into the surface
+along the approach direction. Open the chosen fingers to the desired aperture before planning.
+The sampler checks the stock arm's pregrasp and final IK and estimates visible jaw clearance.
+exec_plan executes that plan with measured waypoint feedback, leaving both gripper setpoints unchanged.
+Inspect the new image and encoders to decide whether to close, pull or reposition. A plan expires on
+movement or new capture. These tools are optional; your joint and hand-site commands remain available.
+"""
+
+
+def _geometry_command(decision, fields):
+    return {"type": "object", "additionalProperties": False, "required": ["decision", *fields],
+            "properties": {"decision": {"type": "string", "enum": [decision]}, **fields}}
+
+
+ROBOHARNESS_COMMANDS = {
+    "track_point": _geometry_command("track_point", {"label": {"type": "string"}, "image_ref": {"type": "string"},
+                                                        "point": _vector_schema(2)}),
+    "plan_grasp": _geometry_command("plan_grasp", {"label": {"type": "string"},
+                  "hand": {"type": "string", "enum": ["left", "right"]},
+                  "inset_m": {"type": "number", "minimum": -.05, "maximum": .08}}),
+    "exec_plan": _geometry_command("exec_plan", {"plan_id": {"type": "string"}}),
+}
+def _workspace_tool_schema(name, command):
+    fields = {k: v for k, v in command["properties"].items() if k != "decision"}
+    arguments = {"type": "object", "required": list(fields), "properties": fields, "additionalProperties": False}
+    return {"type": "object", "required": [name], "properties": {name: arguments}, "additionalProperties": False}
+
+
+ROBOHARNESS_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["command"],
+                      "properties": {"command": {"anyOf": [WHOLE_BODY_SCHEMA, *[
+                          _workspace_tool_schema(k, v) for k, v in ROBOHARNESS_COMMANDS.items()]]}}}
+
+
+def unpack_roboharness_command(result):
+    command = result["command"]
+    if "decision" in command:
+        return command
+    (name, arguments), = command.items()
+    if name not in ROBOHARNESS_COMMANDS or not isinstance(arguments, dict):
+        raise ValueError("Unknown RoboHarness command")
+    return {**arguments, "decision": name}
+
+
+
 class ArmClientError(RuntimeError):
     """Model client failure without raw provider payloads."""
 
@@ -142,7 +192,7 @@ PROVIDER_RETRY_DELAYS = (30, 60)
 
 
 class ArmThread:
-    def __init__(self, directory, deadline, *, whole_body=False, joints_only=False):
+    def __init__(self, directory, deadline, *, whole_body=False, joints_only=False, roboharness=False):
         self.directory = directory
         self.deadline = deadline
         self.thread_id = None
@@ -154,6 +204,9 @@ class ArmThread:
         if whole_body:
             schema, instructions = ((JOINTS_ONLY_SCHEMA, JOINTS_ONLY_INSTRUCTIONS) if joints_only
                                     else (WHOLE_BODY_SCHEMA, WHOLE_BODY_INSTRUCTIONS))
+        self.roboharness = roboharness
+        if roboharness:
+            schema, instructions = ROBOHARNESS_SCHEMA, ROBOHARNESS_INSTRUCTIONS
         self.schema.write_text(json.dumps(schema))
         config_file = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml"
         settings = tomllib.loads(config_file.read_text()) if config_file.exists() else {}
@@ -249,16 +302,17 @@ class ArmThread:
                 if proc.returncode or not self.thread_id or not answer.is_file():
                     raise ArmClientError(f"Codex arm turn failed (exit {proc.returncode})")
             try:
-                return json.loads(answer.read_text())
-            except ValueError as exc:
+                result = json.loads(answer.read_text())
+                return unpack_roboharness_command(result) if self.roboharness else result
+            except (ValueError, TypeError, KeyError) as exc:
                 raise ArmClientError("Codex returned an invalid motor command") from exc
 
 
 @contextmanager
-def start_arm_thread(deadline, *, whole_body=False, joints_only=False):
+def start_arm_thread(deadline, *, whole_body=False, joints_only=False, roboharness=False):
     with tempfile.TemporaryDirectory(prefix="manip-arm-") as directory:
         try:
-            agent = ArmThread(Path(directory), deadline, whole_body=whole_body, joints_only=joints_only)
+            agent = ArmThread(Path(directory), deadline, whole_body=whole_body, joints_only=joints_only, roboharness=roboharness)
         except (OSError, ValueError) as exc:
             raise ArmClientError("Could not prepare the Codex arm client") from exc
         yield agent

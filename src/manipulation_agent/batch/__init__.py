@@ -10,4 +10,6 @@ def arm_executor_args(manifest):
         args.extend(['--astra-control-scope', manifest['astra_control_scope']])
     if manifest.get('astra_joints_only'):
         args.append('--astra-joints-only')
+    if manifest.get('astra_roboharness'):
+        args.append('--astra-roboharness')
     return args

@@ -13,6 +13,8 @@ dependencies = []
 mcp = ["mcp==1.28.1"]
 navigation = ["numpy>=1.26,<3", "scipy>=1.11,<2"]
 
+roboharness = ["numpy>=1.26,<3", "scipy>=1.11,<2", "opencv-python-headless>=4.8,<5"]
+
 [project.scripts]
 manip-agent = "manipulation_agent.vision_cli:main"
 manip-mcp = "manipulation_agent.mcp_server:main"
@@ -21,6 +23,7 @@ manip-mcp = "manipulation_agent.mcp_server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
+"manipulation_agent.executors._roboharness" = ["LICENSE"]
 manipulation_agent = ["tasks.json", "replay_assets/*.html", "replay_assets/*.css", "replay_assets/*.js", "report_assets/*.css", "report_assets/*.js"]
 
 [tool.setuptools.data-files]

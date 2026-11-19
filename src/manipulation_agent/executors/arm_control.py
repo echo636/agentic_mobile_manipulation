@@ -7,7 +7,7 @@ import sys
 import time
 import uuid
 
-from ..clients.astra_arm import ArmClientError, MAX_COMMAND_TICKS, MODEL, start_arm_thread
+from ..clients.astra_arm import ArmClientError, MAX_COMMAND_TICKS, MODEL, ROBOHARNESS_COMMANDS, start_arm_thread
 from ..contracts import SkillError
 from ..records import now
 from ..runtime.robot_clock import BASE_SPEED_M_S, TURN_RATE_RAD_S, angle, clock_of
@@ -293,15 +293,33 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
     try:
         check_grip = primitive in ("grasp", "release")
         initial_objects = _held_objects(backend.robot) if whole_body and check_grip else None
-        with start_arm_thread(backend.deadline, whole_body=whole_body, joints_only=joints_only) as agent:
+        geometry = None
+        initial_feedback = None
+        thread_options = {"whole_body": whole_body, "joints_only": joints_only}
+        if getattr(backend, "astra_roboharness", False):
+            from .roboharness_motor import RoboHarnessMotor
+            if backend.roboharness_motor is None:
+                backend.roboharness_motor = RoboHarnessMotor(arm)
+            geometry = backend.roboharness_motor
+            geometry.plan = None
+            geometry.forget("target")
+            if target is not None:
+                try:
+                    geometry.mark("target", target["image_ref"], target["point"])
+                except ValueError as exc:
+                    initial_feedback = {"tracker_error": str(exc)}
+            thread_options["roboharness"] = True
+        with start_arm_thread(backend.deadline, **thread_options) as agent:
             first = True
             servo = None
-            feedback = None
+            feedback = initial_feedback
             while True:
                 backend.deadline.check()
                 state = arm.measure()
                 images = [(f'{f["view"]} {f["image_ref"]}', *backend.image_bytes(f["image_ref"])) for f in frames]
                 observation = {"robot": state, "sim_step": backend.steps}
+                if geometry is not None:
+                    observation["visual_points"] = geometry.points()
                 if feedback:
                     observation["motion_feedback"] = feedback
                 if first:
@@ -311,6 +329,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                         record("robot_model", calibration=observation["robot_model"])
                     first = False
                 record("observation", images=[f["image_ref"] for f in frames], robot=state,
+                       **({"visual_points": observation["visual_points"]} if geometry is not None else {}),
                        **({"motion_feedback": feedback} if feedback else {}))
                 requested_at = time.monotonic()
                 try:
@@ -320,6 +339,20 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                     record("model_turn", pid=agent.pid, seconds=time.monotonic() - requested_at,
                            usage=getattr(agent, "usage", None), provider_retries=getattr(agent, "provider_retries", 0))
                 backend.deadline.check()
+                if geometry is not None and isinstance(command, dict) and command.get("decision") in ROBOHARNESS_COMMANDS:
+                    tool = command["decision"]
+                    record("geometry_request", command=command)
+                    at_step = backend.steps
+                    try:
+                        if set(command) != set(ROBOHARNESS_COMMANDS[tool]["required"]):
+                            raise ValueError("Incorrect geometry tool arguments")
+                        feedback = geometry.request(command, max_steps - (backend.steps-start_step))
+                    except (KeyError, ValueError, TypeError) as exc:
+                        feedback = {"error": str(exc)}
+                    record("geometry_result", tool=tool, result=feedback)
+                    if backend.steps != at_step:
+                        frames = backend.observe()["images"]
+                    continue
                 try:
                     validate_command(command, arm.limits, whole_body=whole_body, joints_only=joints_only)
                 except ValueError as exc:
@@ -345,7 +378,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                         if not confirmed:
                             raise SkillError("arm_unconfirmed", "Gripper feedback disagrees with completion")
                     record("complete")
-                    return {"primitive": primitive, "implementation": "astra_joint_control",
+                    return {"primitive": primitive, "implementation": ("astra_roboharness" if geometry is not None else "astra_joint_control"),
                             "steps": backend.steps - start_step, "verification": "motor_agent_report"}
                 if command["ticks"] > max_steps - (backend.steps - start_step):
                     raise SkillError("action_timeout", "Insufficient remaining physics steps for this command")

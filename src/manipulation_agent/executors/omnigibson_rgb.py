@@ -60,7 +60,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             raise RuntimeError('GPU RGB sensor was not initialized before physics: '+name)
         return sensor
 
-    def __init__(self,*args,record_video=False,arm_executor='ideal',astra_control_scope=None,astra_joints_only=False,**kwargs):
+    def __init__(self,*args,record_video=False,arm_executor='ideal',astra_control_scope=None,astra_joints_only=False,astra_roboharness=False,**kwargs):
         if arm_executor not in ('ideal', 'astra'):
             raise ValueError('Unknown arm executor')
         self.arm_executor = arm_executor
@@ -69,6 +69,10 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         self.astra_control_scope = (astra_control_scope or 'whole-body') if arm_executor == 'astra' else None
         if astra_joints_only and self.astra_control_scope != 'whole-body':
             raise ValueError('Joints-only control requires the whole-body Astra motor')
+        if astra_roboharness and (self.astra_control_scope != 'whole-body' or astra_joints_only):
+            raise ValueError('RoboHarness requires whole-body Astra with geometry enabled')
+        self.astra_roboharness = astra_roboharness
+        self.roboharness_motor = None
         self.astra_joints_only = astra_joints_only
         self.joint_arm = None
         self.deadline=EpisodeDeadline.from_env()
@@ -590,6 +594,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             frame={'sensor':sensor,'position':position.clone(),'orientation':orientation.clone(),
                    'intrinsic':self._sensor_intrinsics[view],'width':pixels.shape[1],'height':pixels.shape[0]}
             data,info=self._sensor_packets[view]
+            if getattr(self, 'astra_roboharness', False):
+                frame['rgb'] = pixels.copy()
             frame['depth_linear']=data['depth_linear'].detach().cpu().clone()
             arrays={'depth_linear':frame['depth_linear'].numpy()}
             if getattr(self,'renderer_pixel_owner',False):
@@ -622,6 +628,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         self._video_frame('observation_boundary', rendered=rendered)
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
             self.arm_images = images
+        if getattr(self, 'roboharness_motor', None) is not None:
+            self.roboharness_motor.update(images)
         return {'images':images,'observation_mode':self.mode,'capture':capture}
 
     def image_bytes(self,ref):
@@ -1096,6 +1104,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                                   else 'rgb_agent_astra_joint_arm_v1')
             if getattr(self, 'astra_joints_only', False):
                 result['protocol'] = 'rgb_agent_astra_whole_body_joints_v1'
+            if getattr(self, 'astra_roboharness', False):
+                result['protocol'] = 'astra_roboharness_rgbd_v1'
         result['observation_mode']=self.mode
         result['demo_motion']=getattr(self,'demo_motion',False)
         result.update(robot_clock_record(self))
@@ -1196,6 +1206,12 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 result['arm_control']['feedback'] = 'four_rgb_proprioception_and_anonymous_touch'
                 result['grounding'] = result['private_grounding_provider'] = 'navigation_selected_pixel_depth_only'
                 result['grounding_protocol']['manipulation'] = 'rgb_and_robot_proprioception'
+            if getattr(self, 'astra_roboharness', False):
+                result['arm_control'].update(command='joint_hand_site_and_roboharness_geometry_tools',
+                    feedback='four_rgb_proprioception_anonymous_touch_and_sensor_rgbd_tracks',
+                    roboharness_commit='69b811646beaf6409194fc505ee70fb45e12da44')
+                result['grounding_protocol']['manipulation'] = 'registered_rgbd_points_and_stock_arm_grasp_plans'
+
         return result
 
     def close(self):

@@ -33,3 +33,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## RoboHarness V2
+
+The optional Astra RGB-D motor includes the upstream dynamic point tracker and the
+icosahedral grasp-pose sampler from [RoboHarness at 69b8116](https://github.com/BinceQu/RoboHarness/tree/69b811646beaf6409194fc505ee70fb45e12da44/harness/v2/R1_pro/tools/util/geometry).
+The stock R1 adapter supplies measured finger offsets, seven-axis kinematics and controller targets.
+The upstream copyright and MIT license accompany the kernels in
+`src/manipulation_agent/executors/_roboharness/LICENSE`.

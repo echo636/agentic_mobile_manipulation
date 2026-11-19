@@ -1,0 +1,60 @@
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
+from manipulation_agent.clients.astra_arm import ROBOHARNESS_SCHEMA, unpack_roboharness_command
+from manipulation_agent.executors.roboharness_grasp import ArmChain
+from manipulation_agent.executors.roboharness_motor import RoboHarnessMotor
+
+
+def test_workspace_schema_and_move_discrimination():
+    variants = ROBOHARNESS_SCHEMA["properties"]["command"]["anyOf"]
+    assert len({next(iter(v["properties"])) for v in variants}) == len(variants)
+    assert unpack_roboharness_command({"command": {"plan_grasp": {"hand": "right", "label": "rim", "inset_m": 0}}}) == {
+        "decision": "plan_grasp", "hand": "right", "label": "rim", "inset_m": 0}
+    assert unpack_roboharness_command({"command": {"decision": "done"}}) == {"decision": "done"}
+
+
+def test_stock_fk_and_pose_ik_agree_with_numeric_twist():
+    links = np.tile(np.eye(4), (7, 1, 1))
+    links[:, :3, 3] = [[0,0,.3], [0,.1,0], [.18,0,0], [0,0,.11], [.16,0,0], [0,.07,0], [.09,0,0]]
+    axes = np.eye(3)[[1, 0, 2, 1, 2, 1, 2]]
+    chain = ArmChain(range(7), np.zeros(7), np.array([[-2.]*7,[2.]*7]), axes, links, np.eye(4), np.zeros((2, 3)))
+    q = np.array([.1, .2, -.1, .4, -.3, .1, -.2])
+    goal, jac = chain.forward(q)
+    for i in range(7):
+        moved, _ = chain.forward(q + np.eye(7)[i]*1e-6)
+        angular = Rotation.from_matrix(moved[:3, :3] @ goal[:3, :3].T).as_rotvec()/1e-6
+        assert np.allclose(np.r_[(moved[:3,3]-goal[:3,3])/1e-6, angular], jac[:,i], atol=1e-5)
+    solution = chain.solve(goal[:3,3], goal[:3,:3], chain.q0)
+    assert solution is not None
+    assert np.allclose(chain.forward(solution)[0], goal, atol=.015)
+
+
+def test_tracking_uses_current_depth_and_pixel_centres_after_handoff():
+    pytest.importorskip("cv2")
+    import torch
+    robot = SimpleNamespace(get_position_orientation=lambda: ([0,0,0],[0,0,0,1]))
+    rng = np.random.default_rng(73)
+    raw = {"width": 64, "height": 64, "rgb": rng.integers(10,240,(64,64,3),dtype=np.uint8),
+           "depth_linear": torch.ones(64,64), "intrinsic": np.array([[32,0,32],[0,32,32],[0,0,1]]),
+           "position": [0,0,0], "orientation": [0,0,0,1]}
+    b = SimpleNamespace(current_frames={"frame1": raw}, arm_images=[{"view":"front","image_ref":"frame1"}],
+        robot=robot, capture_index=1, steps=1, og=SimpleNamespace(sim=SimpleNamespace(get_sim_step_dt=lambda: 1/30)))
+    motor = RoboHarnessMotor(SimpleNamespace(backend=b,parameters=SimpleNamespace(odom_origin=robot.get_position_orientation())))
+    motor.mark("point", "frame1", [.5,.5])
+    first = motor.points()["point"]
+    assert np.allclose(first["position_base_m"], [0,0,-1])
+    b.arm_images = [{"view":"front","image_ref":"frame2"}]
+    b.current_frames = {"frame2": raw}
+    b.capture_index += 1
+    motor.update(b.arm_images)
+    assert motor.points()["point"]["capture"] == 2
+    with pytest.raises(ValueError, match="current capture"):
+        motor.mark("point", "frame1", [.5,.5])
+    assert motor.points()["point"]["status"] == "observed"
+    motor.plan = {"plan_id":"old", "step":0, "capture":1}
+    with pytest.raises(ValueError, match="expired"):
+        motor.execute("old", 1000)
