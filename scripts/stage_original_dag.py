@@ -7,6 +7,7 @@ preserve evidence of which units have been processed.
 Pass --plan-process-window to request separate inspection and completion estimates.
 Pass --plan-transfer-cost to compare the handling and travel of candidate move orders.
 Set MAS_PUBLIC_ELAPSED_CLOCK=1 on the motor to publish a stopwatch in both arms.
+Legacy skill bundles that promised grasp metadata now describe optional gripper readings.
 """
 from __future__ import annotations
 
@@ -40,6 +41,12 @@ def stage(source, destination, role):
         additions.append(Path('src/manipulation_agent/agent/subagent_review.py'))
         patches = ['original_dag_sensor_clock.patch', 'original_dag_review.patch',
                    'original_dag_observable_progress.patch']
+    # The archived custom-task bundle and its actors advertised a mandatory
+    # grasp source. The catalog-task bundle already uses different wording.
+    action_tool = Path('src/manipulation_agent/tools/action.py')
+    legacy_hand_docs = 'Replies report hand.state (empty/holding) and hand.grasp_source' in (source / action_tool).read_text()
+    if legacy_hand_docs:
+        patches.append('original_dag_hand_description.patch')
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as scratch:
         prepared = Path(scratch) / 'source'
@@ -52,6 +59,9 @@ def stage(source, destination, role):
                             '--no-backup-if-mismatch', '--input', str(patch)], cwd=prepared, check=True)
         updated = {**original, 'parent_frozen_sha256': original['source_sha256'],
                    'source_sha256': release_source_digest(prepared), 'role': role}
+        if legacy_hand_docs:
+            skill = prepared / 'skills/pick-and-place/SKILL.md'
+            updated['pick_and_place_skill_sha256'] = hashlib.sha256(skill.read_bytes()).hexdigest()
         if role == 'actor':
             controller = prepared / 'scripts/run_codex_controller.py'
             updated['controller_script_sha256'] = hashlib.sha256(controller.read_bytes()).hexdigest()

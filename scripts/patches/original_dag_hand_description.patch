@@ -1,0 +1,10 @@
+--- a/src/manipulation_agent/tools/action.py
++++ b/src/manipulation_agent/tools/action.py
+@@ -11 +11 @@
+-Replies report hand.state (empty/holding) and hand.grasp_source (the earlier successful grasp click, or null if unknown). This links the held item to its source; it does not identify it. The held item may be outside the camera views.
++Read hand.state when supplied. An empty or holding reading reports occupancy. An unavailable reading leaves occupancy unknown. If hand.grasp_source is present, it refers to an earlier grasp selection. Identify the item from camera observations. A held item can be outside the current views.
+--- a/skills/pick-and-place/SKILL.md
++++ b/skills/pick-and-place/SKILL.md
+@@ -9 +9 @@
+-3. Use `hand.state` to tell whether the hand is occupied. `hand.grasp_source` links it to your earlier grasp click; identify that item from the source view and history, not an unrelated object in the current frame. The held item may be outside the four views; if its identity was uncertain, keep it uncertain. If you grasped the wrong item, place it safely before reselecting. Inspect carried contents when visible.
++3. Use a reported `empty` or `holding` reading to establish occupancy. If the reading is unavailable, keep occupancy uncertain. When a grasp source is supplied, use that selection and its pickup view to identify the item. The held item may be outside the four views; if its identity was uncertain, keep it uncertain. If you grasped the wrong item, place it safely before reselecting. Inspect carried contents when visible.
