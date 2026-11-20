@@ -231,6 +231,10 @@ class Feedback:
         self.current = {f['image_ref']: f for f in current}
         self.observation = obs
         body['observation'] = obs
+        from .runtime.elapsed_clock import elapsed_seconds
+        elapsed = elapsed_seconds(raw.get('elapsed_robot_seconds'))
+        if elapsed is not None and body['ok']:
+            body['elapsed_robot_seconds'] = elapsed
         body['evidence_id'] = receipt_id(name, args, obs)
         if reference:
             body['reference_image'] = reference

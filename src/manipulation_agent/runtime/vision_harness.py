@@ -1,6 +1,7 @@
 """RGB-only model boundary, workflow tools, bounded actions and private evaluation."""
 import copy
 import json
+import os
 import threading
 import time
 from dataclasses import asdict
@@ -393,6 +394,13 @@ class VisionHarness:
                 'remaining_seconds': round(remaining, 1),
                 'scope': 'execution_wall_time_excluding_initialization',
             }
+        if (name in {'initialize', 'act', 'look'} and result.get('observation')
+                and os.environ.get('MAS_PUBLIC_ELAPSED_CLOCK') == '1'):
+            from .elapsed_clock import elapsed_seconds
+            clock = getattr(self.backend, 'robot_clock', None)
+            reading = elapsed_seconds(getattr(clock, 'total_s', None))
+            if reading is not None:
+                result['elapsed_robot_seconds'] = reading
         if name in {'act', 'look'}:
             result['runtime'] = {'tool_seconds': round(time.monotonic() - call_started, 3)}
             observed_sim_end = self.snapshot.get('capture', {}).get('sim_time_seconds')

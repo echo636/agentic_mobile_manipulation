@@ -1,0 +1,9 @@
+--- a/src/manipulation_agent/evidence_server.py
++++ b/src/manipulation_agent/evidence_server.py
+@@ -233,2 +233,6 @@
+         body['observation'] = obs
++        from .runtime.elapsed_clock import elapsed_seconds
++        elapsed = elapsed_seconds(raw.get('elapsed_robot_seconds'))
++        if elapsed is not None and body['ok']:
++            body['elapsed_robot_seconds'] = elapsed
+         body['evidence_id'] = receipt_id(name, args, obs)

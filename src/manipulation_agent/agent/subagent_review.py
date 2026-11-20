@@ -1,0 +1,104 @@
+"""Optional, advisory RGB-based review for the original single-actor DAG route."""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import time
+import uuid
+
+from ..records import now, write_json
+
+
+PLAN_GUIDANCE = """
+When a process can continue unattended, distinguish the observed start from a later check and stop in the DAG. Give the actor a practical first check time as an estimate and a cue for adjusting it. Only the robot's elapsed clock measures action time; a gap between model messages does not. If the clock is unavailable, say what timing evidence is available. If other requested work can safely fit before that check, select a bounded part of it and retain the revisit as outstanding work. Respect any order the user specified. A command being processed or a switch being on does not establish the material's final state.
+"""
+
+ACTOR_GUIDANCE = """
+For unattended work, keep the start reading and next check with the pending node. Choose the next ready work that fits before that check. Use elapsed_robot_seconds when the robot supplies it. If the planner sends observation advice after a repeated access cycle, use the current view to decide whether to try its suggested observation. You retain control of the DAG and all robot actions.
+"""
+
+REVIEW_GUIDANCE = """Advise the actor on a repeated access cycle. Use the supplied camera images, its own commands and public receipts. Propose one feasible way to gain a genuinely different observation, name the visible cue, and explain how seeing or missing it changes the next decision. Respect the user's task and order. A prior plan or a grasp or release command is an actor belief; if the hand sensor is unavailable, hand occupancy is unmeasured. Do not assert that the hand is empty or holding an item from those commands. You cannot move the robot or edit its plan."""
+
+FIELDS = ('observation_action', 'visible_cue', 'if_seen', 'if_unseen')
+REVIEW_SCHEMA = {'type': 'object', 'additionalProperties': False,
+                 'properties': {k: {'type': 'string'} for k in FIELDS}, 'required': list(FIELDS)}
+
+
+class AccessReview:
+    """Share a claim across native-client reconnects without holding a lock during inference."""
+
+    def __init__(self, planner):
+        self.planner = planner
+        self.state = planner.output / 'access_review_state.json'
+
+    def claim(self, name, arguments, body):
+        if name not in ('act', 'look') or body.get('ok') is not True:
+            return False
+        revision = (body.get('observation') or {}).get('revision')
+        previous = arguments.get('revision')
+        if (type(previous) is not int or type(revision) is not int or revision != previous + 1
+                or not body.get('evidence_id')):
+            return False
+        signal = (body.get('visual_evidence') or {}).get('repeated_access') or {}
+        # The evidence wrapper supplies the four pre-action RGB revisions only
+        # after both command phases have matched again in the selected view.
+        cycling = (name == 'act' and arguments.get('primitive') in ('open', 'close')
+                   and signal.get('revisions') == list(range(revision - 4, revision)))
+        with self.state.with_suffix('.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = json.loads(self.state.read_text()) if self.state.exists() else {}
+            last = state.get('revision', -1)
+            if revision <= last:
+                return False
+            new_cycle = cycling and (not state.get('cycling') or revision - 4 > last)
+            write_json(self.state, {'revision': revision, 'cycling': cycling})
+        return new_cycle
+
+    def advise(self, body):
+        planner = self.planner
+        revision = body['observation']['revision']
+        hand = (body.get('hand') or {}).get('state')
+        context = {
+            'task': planner.instruction,
+            'capabilities': planner.capabilities,
+            'actor_reported_plan': planner.plan,
+            'hand_sensor_reading': hand if hand in ('empty', 'holding') else 'unavailable',
+            'recent_public_commands': [
+                {'tool': row['tool'], 'arguments': row['arguments']} for row in planner.feedback],
+            'cycle_source_revisions': body['visual_evidence']['repeated_access']['revisions'],
+        }
+        if 'elapsed_robot_seconds' in body:
+            context['elapsed_robot_seconds'] = body['elapsed_robot_seconds']
+        content = [{'type': 'input_text', 'text': json.dumps(context, ensure_ascii=False)}]
+        for (_, label), image in zip(planner.labeled_frames, planner.images):
+            content.extend([{'type': 'input_text', 'text': label},
+                            {'type': 'input_image', 'image_url': f'data:{image.mimeType};base64,{image.data}',
+                             'detail': 'original'}])
+        content.extend(planner.selection_context)
+        payload = {'model': planner.model, 'reasoning': {'effort': planner.effort}, 'store': False,
+                   'instructions': REVIEW_GUIDANCE, 'input': [{'role': 'user', 'content': content}],
+                   'text': {'format': {'type': 'json_schema', 'name': 'observation_advice',
+                                       'strict': True, 'schema': REVIEW_SCHEMA}}}
+        call_id = str(uuid.uuid4())
+        ref = {'call_id': call_id, 'revision': revision, 'evidence_id': body['evidence_id']}
+        planner.events.append({**ref, 'at': now(), 'kind': 'access_review_request', 'context': context,
+                               'request_sha256': hashlib.sha256(json.dumps(payload).encode()).hexdigest()})
+        started = time.monotonic()
+        try:
+            response = planner.request(payload)
+            answer = json.loads(''.join(p.get('text', '') for m in response.get('output', [])
+                if m.get('type') == 'message' for p in m.get('content', [])
+                if p.get('type') == 'output_text'))
+            if (not isinstance(answer, dict) or set(answer) != set(FIELDS)
+                    or not all(isinstance(answer[k], str) and answer[k].strip() for k in FIELDS)):
+                raise ValueError('Invalid observation advice')
+        except (ValueError, TypeError, KeyError, RuntimeError, OSError) as exc:
+            planner.events.append({**ref, 'at': now(), 'kind': 'access_review_error',
+                                   'latency_seconds': time.monotonic() - started,
+                                   'error_type': type(exc).__name__})
+            return None
+        planner.events.append({**ref, 'at': now(), 'kind': 'access_review_response',
+                               'latency_seconds': time.monotonic() - started, 'advice': answer,
+                               'usage': response.get('usage'), 'client_call': response.get('client_call')})
+        return {'revision': revision, **answer}

@@ -1,0 +1,64 @@
+"""Stage the original gated DAG release with optional observation review and a public stopwatch.
+
+The output has the usual scripts/run_codex_controller.py entry point. Pass
+--subagent-review with --action-feedback evidence and --planner-model to opt in.
+Set MAS_PUBLIC_ELAPSED_CLOCK=1 on the motor to publish a stopwatch in both arms.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+# This script is also used before the source checkout has been installed.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from manipulation_agent.records import release_source_digest
+
+
+def stage(source, destination, role):
+    repo = Path(__file__).resolve().parents[1]
+    source = source.resolve(strict=True)
+    destination = destination.resolve()
+    if destination.exists() or destination.is_relative_to(source):
+        raise ValueError('Choose a new output directory outside the frozen source')
+    original = json.loads((source / 'source_freeze.json').read_text())
+    if release_source_digest(source) != original['source_sha256']:
+        raise ValueError('Parent release digest mismatch')
+    additions = [Path('src/manipulation_agent/runtime/elapsed_clock.py')]
+    patches = ['original_dag_motor_clock.patch']
+    if role == 'actor':
+        additions.append(Path('src/manipulation_agent/agent/subagent_review.py'))
+        patches = ['original_dag_sensor_clock.patch', 'original_dag_review.patch']
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent) as scratch:
+        prepared = Path(scratch) / 'source'
+        shutil.copytree(source, prepared, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.git'))
+        for relative in additions:
+            shutil.copyfile(repo / relative, prepared / relative)
+        for name in patches:
+            patch = repo / 'scripts/patches' / name
+            subprocess.run(['patch', '-p1', '--batch', '--forward', '--fuzz=0',
+                            '--no-backup-if-mismatch', '--input', str(patch)], cwd=prepared, check=True)
+        updated = {**original, 'parent_frozen_sha256': original['source_sha256'],
+                   'source_sha256': release_source_digest(prepared), 'role': role}
+        if role == 'actor':
+            controller = prepared / 'scripts/run_codex_controller.py'
+            updated['controller_script_sha256'] = hashlib.sha256(controller.read_bytes()).hexdigest()
+        (prepared / 'source_freeze.json').write_text(json.dumps(updated, indent=2) + '\n')
+        prepared.rename(destination)
+    return updated
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('role', choices=['actor', 'motor'])
+    parser.add_argument('source', type=Path, help='Previously frozen gated-DAG actor or its paired motor')
+    parser.add_argument('destination', type=Path)
+    args = parser.parse_args()
+    print(stage(args.source, args.destination, args.role)['source_sha256'])

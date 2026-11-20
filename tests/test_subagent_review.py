@@ -1,0 +1,149 @@
+"""Exercise the gated planner MCP and real RGB evidence wrapper together."""
+import base64
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from PIL import Image, ImageDraw
+from manipulation_agent.agent.subagent_review import AccessReview, FIELDS
+from manipulation_agent.runtime.elapsed_clock import elapsed_seconds
+from manipulation_agent.tools import tool_specs
+
+try:
+    from mcp import types
+    from manipulation_agent.agent.planning_subagent import PlanningSubagent
+    from manipulation_agent.evidence_server import Feedback, txt
+    from manipulation_agent.planner_server import create_server
+    from inspect import signature
+    HAS_GATED_REVIEW = 'review' in signature(create_server).parameters
+except ModuleNotFoundError:
+    HAS_GATED_REVIEW = False
+
+
+
+def camera(revision, brightness, secret):
+    image = Image.new('RGB', (128, 128), '#555555')
+    ImageDraw.Draw(image).rectangle((8, 18, 86, 102), fill=(brightness,) * 3)
+    encoded = io.BytesIO()
+    image.save(encoded, format='PNG')
+    pixels = encoded.getvalue()
+    frames, images = [], []
+    for view in ('front','back','left','right'):
+        frames.append(dict(view=view, image_ref=f'{revision}-{view}', width=128, height=128,
+                           mime_type='image/png', sha256=hashlib.sha256(pixels).hexdigest()))
+        images.append(types.ImageContent(type='image', mimeType='image/png',
+                                         data=base64.b64encode(pixels).decode()))
+    body = dict(ok=True, initialized=True, elapsed_robot_seconds=2.5 * revision,
+                hand={'state':'holding','source':secret}, evaluator=secret, object_id=secret,
+                process_remaining=secret, effect={'hit':secret},
+                observation={'revision':revision,'images':frames,'observation_mode':'rgb_only'})
+    return types.CallToolResult(content=[txt(body),*images])
+
+
+@unittest.skipUnless(HAS_GATED_REVIEW, 'Run against the staged original gated actor and its MCP dependency')
+class ReviewContract(unittest.IsolatedAsyncioTestCase):
+    async def replay(self, use_review, *, changed=False, provider_error=False, secret='private-A'):
+        with tempfile.TemporaryDirectory() as folder:
+            policy_calls, actual, receipts, advice = [], [], [], []
+            graph = {'nodes':[{'id':'one','work':'Verify storage','after':[]}], 'next':['one'], 'memory':[]}
+            def request(payload):
+                policy_calls.append(payload)
+                answer = graph
+                if payload['text']['format']['name'] == 'observation_advice':
+                    if provider_error:
+                        raise RuntimeError('provider unavailable')
+                    answer = dict.fromkeys(FIELDS, 'A visible distinction')
+                return {'output':[{'type':'message','content':[{'type':'output_text','text':json.dumps(answer)}]}]}
+            planner=PlanningSubagent(instruction='Locate the requested item.',model='test',effort='low',
+                                     request=request,output=folder,capabilities='open, close, look')
+            feedback = Feedback('evidence')
+            async def motor(name, args):
+                i = len(actual)
+                actual.append(name)
+                intensity = (20 + i * 31) % 255 if changed else (20 if i % 2 == 0 else 208)
+                return feedback.receive(name,args,camera(i,intensity,secret))
+            upstream=SimpleNamespace(list_tools=AsyncMock(return_value=types.ListToolsResult(
+                tools=[types.Tool(**entry) for entry in tool_specs('basic-skills')])),call_tool=motor)
+            review=AccessReview(planner) if use_review else None
+            server=await create_server(upstream,planner,review=review)
+            await server.call_tool('initialize',{})
+            await server.call_tool('plan_task',{'progress':'Start.'})
+            await server.call_tool('update_plan',{'completed':[],'active':'one','progress':'Check access.'})
+            before=json.loads(json.dumps(planner.plan))
+            for i in range(6):
+                args={'revision':i,'primitive':'open' if i%2==0 else 'close',
+                      'target':{'image_ref':f'{i}-right','point':[.45,.51]}}
+                result=await server.call_tool('act',args)
+                self.assertFalse(result.isError)
+                body=json.loads(result.content[0].text)
+                self.assertEqual(body['elapsed_robot_seconds'],(i+1)*2.5)
+                self.assertEqual(body['hand']['state'],'unavailable')
+                receipts.append(body)
+                if 'planner_observation_advice' in result.content[-1].text:
+                    advice.append(i+1)
+            self.assertEqual(planner.plan,before)
+            self.assertTrue(planner.selected_work_ready())
+            self.assertEqual(actual,['initialize']+['act']*6)
+            self.assertNotIn(secret,json.dumps(policy_calls))
+            self.assertEqual(secret in json.dumps(receipts),False)
+            if use_review:
+                retry=AccessReview(planner)
+                self.assertFalse(retry.claim('act',args,receipts[-1]))
+                self.assertFalse(retry.claim('act',{'primitive':'close','revision':3},receipts[3]))
+            planner.events.close()
+            return policy_calls, receipts, advice
+
+    async def test_rising_edge_adds_one_tool_free_review_and_no_robot_action(self):
+        calls, _, advice=await self.replay(True)
+        self.assertEqual(advice,[4])
+        self.assertEqual(len(calls),2)
+        ctx=json.loads(calls[1]['input'][0]['content'][0]['text'])
+        self.assertEqual(ctx['hand_sensor_reading'],'unavailable')
+        self.assertEqual(ctx['elapsed_robot_seconds'],10)
+        self.assertEqual(ctx['cycle_source_revisions'],[0,1,2,3])
+        self.assertEqual(sum(p['type']=='input_image' for p in calls[1]['input'][0]['content']),5)
+
+    async def test_normal_dag_off_preserves_same_motor_and_rgb_evidence(self):
+        off,baseline,advice=await self.replay(False)
+        _,treatment,_=await self.replay(True)
+        self.assertEqual(baseline,treatment)
+        self.assertEqual((len(off),advice),(1,[]))
+
+    async def test_changing_pixels_do_not_trigger(self):
+        calls,_,advice=await self.replay(True,changed=True)
+        self.assertEqual((len(calls),advice),(1,[]))
+
+    async def test_failed_review_retains_plan_and_does_not_reissue_commands(self):
+        calls,_,advice=await self.replay(True,provider_error=True)
+        self.assertEqual((len(calls),advice),(2,[]))
+
+    async def test_hidden_identity_cannot_change_model_inputs(self):
+        first,_,_=await self.replay(True,secret='hidden-A')
+        second,_,_=await self.replay(True,secret='hidden-B')
+        self.assertEqual(first,second)
+
+
+class ReviewStateContract(unittest.TestCase):
+    def test_cycle_rearms_after_new_observation_and_survives_reconnect(self):
+        with tempfile.TemporaryDirectory() as folder:
+            planner=SimpleNamespace(output=Path(folder))
+            def claim(i,signal,name='act'):
+                body={'ok':True,'evidence_id':str(i),'observation':{'revision':i},
+                      'visual_evidence':{'repeated_access':{'revisions':list(range(i-4,i))}} if signal else {}}
+                return AccessReview(planner).claim(name,{'revision':i-1,'primitive':'open'},body)
+            self.assertTrue(claim(4,True))
+            self.assertFalse(claim(4,True))
+            self.assertFalse(claim(5,True))
+            self.assertFalse(claim(6,False,'look'))
+            self.assertTrue(claim(10,True))
+
+    def test_clock_accepts_only_measured_finite_nonnegative_time(self):
+        for bad in (False,-1,'15',None,{'remaining':30},float('inf'),float('nan')):
+            self.assertIsNone(elapsed_seconds(bad))
+        self.assertEqual(elapsed_seconds(0),0)
+        self.assertEqual(elapsed_seconds(2.34),2.3)
