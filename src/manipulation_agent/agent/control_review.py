@@ -21,6 +21,14 @@ GUIDANCE = (
     "its expected visible evidence and when to return or change course. Preserve outstanding "
     "requirements. The actor chooses the work and controls every motion."
 )
+SEQUENCE_GUIDANCE = (
+    "The selected work has produced a run of control requests. Several selections used a similar "
+    "camera view. The positions and the physical controls can differ. Use the observed scene, the "
+    "recent requests and the remaining DAG to decide what should happen next. Weigh continued "
+    "control or a different observation against independent ready work. Explain what is still "
+    "unconfirmed, one feasible next action and the condition for returning or changing course. "
+    "The actor chooses the work and controls every motion."
+)
 
 
 def selection(arguments, body):
@@ -45,7 +53,7 @@ def selection(arguments, body):
     return None
 
 
-def advance(previous, revision, work, sample):
+def advance(previous, revision, work, sample, *, alternatives=()):
     """Emit one opportunity within a continuous sequence of controls for the same work."""
     if previous.get('last', -1) >= revision:
         return previous, None
@@ -56,19 +64,34 @@ def advance(previous, revision, work, sample):
     continuing = previous.get('last') == revision - 1 and previous.get('work') == work
     if continuing and previous.get('reviewed'):
         return {**state, 'reviewed': True}, None
-    history = previous.get('samples', [])[-4:] if continuing else []
-    matches = [old for old in history if old['primitive'] == sample['primitive'] and old['view'] == sample['view']
+    history = previous.get('samples', []) if continuing else []
+    matches = [old for old in history[-4:] if old['primitive'] == sample['primitive'] and old['view'] == sample['view']
                and math.dist(old['point'], sample['point']) <= .05 and distance(old['scene'], sample['scene']) <= 8]
-    if len(matches) < 2:
-        return {**state, 'samples': [*history, sample]}, None
-    claims = [{k:v for k,v in item.items() if k != 'scene'} for item in [*matches,sample]]
-    return {**state, 'reviewed': True}, claims
+    reviewed = {**state, 'reviewed': True}
+    if len(matches) >= 2:
+        claims = [{k:v for k,v in item.items() if k != 'scene'} for item in [*matches,sample]]
+        return reviewed, claims
+    if alternatives:
+        samples = [*history[-7:], sample]
+        if len(samples) == 8:
+            same_view = [old['input_revision'] for old in samples if old['view'] == sample['view']
+                         and distance(old['scene'], sample['scene']) <= 8]
+            if len(same_view) >= 4:
+                return reviewed, {
+                    'control_request_sequence': [{k:v for k,v in item.items() if k != 'scene'} for item in samples],
+                    'similar_view_input_revisions': same_view,
+                    'alternative_ready_work': list(alternatives),
+                }
+    else:
+        samples = [*history[-4:], sample]
+    return {**state, 'samples': samples}, None
 
 
 class ControlReview:
-    def __init__(self, planner):
+    def __init__(self, planner, *, review_sequences=False):
         self.planner = planner
         self.state = planner.output / 'control_review_state.json'
+        self.review_sequences = review_sequences
 
     def claim(self, name, arguments, body):
         obs = body.get('observation') or {}
@@ -87,15 +110,22 @@ class ControlReview:
                         with Image.open(io.BytesIO(base64.b64decode(part.data))) as rgb:
                             sample = {**coords, 'scene': signature(rgb)}
                         break
-        work = (self.planner.plan or {}).get('execution', {}).get('active')
+        plan = self.planner.plan or {}
+        work = plan.get('execution', {}).get('active')
+        alternatives = ()
+        if self.review_sequences:
+            alternatives = [n['id'] for n in plan.get('nodes', []) if n['id'] != work and not n['after']]
         with self.state.with_suffix('.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             old = json.loads(self.state.read_text()) if self.state.is_file() else {}
-            new, matches = advance(old, revision, work, sample)
+            new, matches = advance(old, revision, work, sample, alternatives=alternatives)
             if new != old:
                 write_json(self.state, new)
         return matches
 
     def advise(self, body, matches):
+        if isinstance(matches, dict):
+            return AccessReview(self.planner).advise(body, evidence=matches,
+                                                     guidance=SEQUENCE_GUIDANCE, event='control_review')
         return AccessReview(self.planner).advise(body, evidence={'similar_control_requests': matches},
                                                  guidance=GUIDANCE, event='control_review')

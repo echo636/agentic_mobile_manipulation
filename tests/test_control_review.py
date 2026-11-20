@@ -22,6 +22,36 @@ def sample(revision, scene=70, point=(.4, .5), command='close', view='front'):
 
 
 class RepeatedControls(unittest.TestCase):
+    def test_sustained_controls_can_use_different_points(self):
+        for alternatives in ([], ['other']):
+            state = {}
+            for revision in range(1, 10):
+                point = (.1 * revision, .45)
+                item = sample(revision, point=point, command='close' if revision % 2 else 'toggle_on')
+                state, claim = advance(state, revision, 'a', item, alternatives=alternatives)
+                if alternatives and revision == 8:
+                    self.assertEqual(claim['alternative_ready_work'], ['other'])
+                    self.assertEqual(claim['similar_view_input_revisions'], list(range(8)))
+                    self.assertEqual([v['point'] for v in claim['control_request_sequence']],
+                                     [(.1 * r, .45) for r in range(1, 9)])
+                    self.assertNotIn('scene', claim['control_request_sequence'][0])
+                else:
+                    self.assertIsNone(claim)
+
+    def test_sequence_resets_and_requires_visual_recurrence(self):
+        for interruption in ('other_camera', 'changed_view', 'other_work', 'non_control', 'revision_gap'):
+            state = {}
+            for rev in range(1, 9):
+                work = 'other' if interruption == 'other_work' and rev == 5 else 'a'
+                scene = rev * 15 if interruption == 'changed_view' else 80
+                view = str(rev % 4) if interruption == 'other_camera' else 'front'
+                item = sample(rev, scene, point=(rev * .09, .3), view=view)
+                if interruption == 'non_control' and rev == 5:
+                    item = None
+                state, claim = advance(state, rev + int(interruption == 'revision_gap' and rev >= 5),
+                                       work, item, alternatives=['b'])
+                self.assertIsNone(claim, interruption)
+
     def test_same_command_can_recur_among_other_controls(self):
         state = {}
         for rev, action in enumerate(['close','open','close','toggle_on','close'], 1):
@@ -45,6 +75,40 @@ class RepeatedControls(unittest.TestCase):
 
 @unittest.skipUnless(PlanningSubagent, 'Requires the staged original DAG and MCP')
 class ControlReviewContract(unittest.IsolatedAsyncioTestCase):
+    async def test_control_sequence_advice_through_existing_motor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = AsyncMock()
+            session.list_tools.return_value.tools = [types.Tool(name=n, inputSchema={'type':'object'})
+                                                      for n in ('initialize','act')]
+            feedback = Feedback('evidence')
+            session.call_tool.side_effect = lambda name, args: feedback.receive(
+                name, args, camera(args.get('revision', -1) + 1, 75, 'SIM_PRIVATE'))
+            opinion = {k:'Read the label before deciding.' for k in FIELDS}
+            request = Mock(return_value={'output':[{'type':'message','content':[
+                {'type':'output_text','text':json.dumps(opinion)}]}]})
+            planner = PlanningSubagent(instruction='Prepare the room', capabilities='RGB and robot tools',
+                model='test', effort='low', request=request, output=Path(tmp))
+            planner.plan = {'version':1, 'nodes':[{'id':'a','work':'Change setting','after':[]},
+                {'id':'b','work':'Prepare supplies','after':[]}], 'next':['a'],
+                'execution':{'active':'a','completed':{}}}
+            server = await create_server(session,planner,control_review=ControlReview(planner,review_sequences=True))
+            await server.call_tool('initialize',{})
+            for rev in range(9):
+                args = {'primitive':'close' if rev % 2 else 'toggle_on','revision':rev,
+                        'target':{'image_ref':f'{rev}-front','point':[.1 + rev * .09,.5]}}
+                result = await server.call_tool('act',args)
+                self.assertEqual(any('planner_observation_advice' in b.text for b in result.content
+                                     if b.type=='text'), rev == 7)
+            self.assertEqual(request.call_count, 1)
+            payload = request.call_args.args[0]
+            context = json.loads(payload['input'][0]['content'][0]['text'])
+            self.assertEqual(context['alternative_ready_work'], ['b'])
+            self.assertEqual(len(context['control_request_sequence']), 8)
+            self.assertNotIn('SIM_PRIVATE',json.dumps(payload))
+            self.assertEqual(session.call_tool.await_count, 10)
+            self.assertEqual(planner.plan['execution']['active'], 'a')
+            planner.events.close()
+
     async def test_consults_once_through_motor_and_preserves_authority(self):
         for enabled in (False, True):
             with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as tmp:

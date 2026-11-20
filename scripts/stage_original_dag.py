@@ -16,6 +16,7 @@ Pass --work-revisits to retain the advisor's estimated process windows across DA
 Pass --revisit-command-clock to show request and reply times during a selected inspection.
 Pass --review-edited-work to consult on the execution of a changed work description.
 Pass --review-repeated-controls to consult on similar control requests during one work item.
+Add --review-control-sequences to also consult during sustained control work with ready alternatives.
 Pass --show-launch-options with --work-revisits to relate ready work to background starts in the first plan.
 Add --prioritize-launch to move a ready launch prerequisite already in the advisor's segment to its front.
 With --dispatch-advice start or pause the advisor can compare the ready work at that boundary.
@@ -94,7 +95,8 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'original_dag_work_place_recall.patch', 'original_dag_start_work_clock.patch',
                    'original_dag_dispatch_selection.patch', 'original_dag_navigation_history.patch',
                    'original_dag_revisit_command_clock.patch', 'original_dag_edited_work.patch',
-                   'original_dag_control_review.patch', 'original_dag_launch_options.patch']
+                   'original_dag_control_review.patch', 'original_dag_launch_options.patch',
+                   'original_dag_control_sequences.patch']
     if cell_route_clock:
         if role != 'motor':
             raise ValueError('--cell-route-clock applies to the simulator motor')
