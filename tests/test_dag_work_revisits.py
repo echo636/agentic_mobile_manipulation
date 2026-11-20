@@ -126,6 +126,62 @@ class PublicContract(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(PlanningSubagent is not None, 'Requires staged original DAG and MCP')
 class DispatchAdviceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_start_selection_persists_through_resume_and_actor_can_override(self):
+        from pathlib import Path
+        from unittest.mock import Mock
+        from manipulation_agent.evidence_server import Feedback
+        from manipulation_agent.tools import tool_specs
+        from test_subagent_review import camera
+
+        for inline, choice in ((False, 'elsewhere'), (True, 'elsewhere'), (False, 'missing'),
+                               (True, 'check'), (False, None)):
+            with self.subTest(inline=inline, choice=choice), TemporaryDirectory() as folder:
+                graph = example()
+                graph.update(version=1, execution={'active': 'start', 'completed': {}})
+                (Path(folder) / 'plan.json').write_text(json.dumps(graph))
+                answer = {'decision': 'select_ready' if choice else 'reassess', 'node': choice,
+                          'first_action': 'Inspect materials.', 'switch_condition': 'When visible.',
+                          'reason': 'Use the free hand.'}
+                request = Mock(return_value={'output': [{'type': 'message', 'content': [
+                    {'type': 'output_text', 'text': json.dumps(answer)}]}]})
+                planner = PlanningSubagent(instruction='Arrange materials.', model='advisor', effort='low',
+                                           request=request, output=folder, capabilities='')
+                self.addCleanup(planner.events.close)
+                planner.work_revisits = True
+                feedback = Feedback('evidence')
+                planner.observe('initialize', {}, feedback.receive('initialize', {}, camera(0, 50, 'PRIVATE')))
+                upstream = AsyncMock()
+                upstream.list_tools.return_value.tools = [types.Tool(**s) for s in tool_specs('basic-skills')]
+                upstream.call_tool.return_value = feedback.receive('look', {}, camera(1, 51, 'PRIVATE'))
+                server = await create_server(upstream, planner, inline_work_update=inline, dispatch_advice='start-select')
+                report = {'completed': [{'id': 'start', 'evidence': 'Start request processed.'}],
+                          'active': 'check', 'progress': 'Ready to check.'}
+                if inline:
+                    result = await server.call_tool('look', {'revision': 0, 'yaw_degrees': 15,
+                                                             'work_update': {**report, 'version': 1}})
+                    if choice == 'elsewhere':
+                        self.assertFalse(json.loads(result.content[0].text)['motor_dispatched'])
+                    else:
+                        reminder = json.loads(result.content[-1].text)['plan_execution']
+                        self.assertEqual(reminder['advisor_dispatch_opinion']['node'], choice)
+                else:
+                    parts = await server.call_tool('update_plan', report)
+                    reply = json.loads(parts[0].text)
+                    self.assertEqual(reply['active'], choice if choice == 'elsewhere' else 'check')
+                    self.assertEqual(reply.get('advisor_dispatch_opinion', {}).get('decision'),
+                                     None if choice == 'missing' else answer['decision'])
+                self.assertEqual(upstream.call_tool.await_count, int(inline and choice == 'check'))
+                saved = json.loads((Path(folder) / 'plan.json').read_text())
+                self.assertEqual(saved, planner.plan)
+                self.assertEqual(saved['version'], 3 if choice in ('elsewhere', 'check') else 2)
+                self.assertEqual(set(saved['execution']['completed']), {'start'})
+                if choice in ('elsewhere', 'check'):
+                    self.assertEqual(planner.action_context()['selection_at_start']['actor_proposed'], 'check')
+                parts = await server.call_tool('update_plan', {'completed': [], 'active': 'check', 'progress': 'Reselect.'})
+                self.assertEqual(json.loads(parts[0].text)['active'], 'check')
+                self.assertNotIn('selection_at_start', planner.action_context())
+                request.assert_called_once()
+
     async def test_advice_leaves_accepted_graph_and_control_with_actor(self):
         from pathlib import Path
         from unittest.mock import Mock

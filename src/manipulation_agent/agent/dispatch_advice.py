@@ -6,7 +6,8 @@ import json
 import time
 import uuid
 
-from ..records import now
+from ..records import now, write_json
+from . import work_revisits
 
 GUIDANCE = (
     "Choose the next ready work segment for this single robot using the supplied task, "
@@ -20,8 +21,9 @@ PAUSE_GUIDANCE = (
     "to all ready work. If ending the episode is supported, explain the observation."
 )
 ACTOR_GUIDANCE = (
-    "At this scheduling boundary a work update can return an advisor_dispatch_opinion. "
-    "Your selection remains in effect. You may change it in update_plan before moving."
+    "A scheduling handoff can return an advisor_dispatch_opinion. Read active in the "
+    "accepted reply for the selected work. You may choose another ready node with "
+    "update_plan before moving. You control every robot action."
 )
 
 
@@ -32,12 +34,38 @@ def describe_tool(spec):
     return {**spec, 'description': spec['description'].replace(original, ACTOR_GUIDANCE)}
 
 
+def apply_opinion(planner, mode, update, opinion):
+    """Publish a still-current opinion and optionally assign the first ready work."""
+    plan = planner.plan or {}
+    revision = (planner.observation or {}).get('revision')
+    if (not opinion or opinion['plan_version'] != update['version']
+            or plan.get('version') != update['version'] or opinion['revision'] != revision):
+        return update
+    reply = {**update, 'advisor_dispatch_opinion': opinion}
+    if mode != 'start-select' or opinion['decision'] != 'select_ready':
+        return reply
+    selected = opinion['node']
+    if not any(node['id'] == selected and not node['after'] for node in plan['nodes']):
+        return reply
+    selection = {'source': 'advisor', 'actor_proposed': update['active'], 'selected': selected,
+                 'report_version': update['version']}
+    plan = {**plan, 'version': plan['version'] + 1, 'next': [selected],
+            'execution': {**plan['execution'], 'active': selected, 'selection_at_start': selection}}
+    write_json(planner.output / 'plan.json', plan)
+    planner.plan = plan
+    planner.events.append({'kind': 'dispatch_selection', 'at': now(), 'revision': revision,
+                           'plan_version': plan['version'], **selection})
+    return {**reply, 'version': plan['version'], 'active': selected, 'next': plan['next'],
+            'selection_at_start': selection,
+            **work_revisits.context(plan, planner.elapsed_robot_seconds, revision)}
+
+
 def advise(planner, mode, update, arguments, previously_active):
     """Use an accepted actor update. Return an opinion without changing work or moving."""
     if not update.get('ok') or not update.get('ready') or not planner.observation or not planner.images:
         return None
     ready = update['ready']
-    if mode == 'start':
+    if mode in ('start', 'start-select'):
         completed = {entry['id'] for entry in arguments['completed']}
         estimates = update.get('advisor_revisit_estimates', [])
         if (not update.get('active') or len(ready) < 2

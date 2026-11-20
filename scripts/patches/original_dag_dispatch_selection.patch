@@ -1,0 +1,105 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -171,8 +171,8 @@
+                    help='Retain the public action timestamps preceding a reported DAG start')
+     p.add_argument('--work-place-recall', choices=('index', 'photo'),
+                    help='Keep the last selected placement view with immediately reported DAG work')
+-    p.add_argument('--dispatch-advice', choices=('start', 'pause'),
+-                   help='Consult on a ready-work choice at a reported start or a pause with pending work')
++    p.add_argument('--dispatch-advice', choices=('start', 'pause', 'start-select'),
++                   help='Consult on a start or pause; start-select assigns the advisor choice before robot motion')
+     p.add_argument('--review-reopened-work', action='store_true',
+                    help='Ask the advisor to compare delivered photos during an active DAG inspection')
+     p.add_argument('--navigation-review', action='store_true',
+@@ -188,8 +188,8 @@
+         p.error('--work-place-recall requires the planning subagent, RGB history and evidence feedback')
+     if args.dispatch_advice and (not args.planner_model or args.action_feedback != 'evidence'):
+         p.error('--dispatch-advice requires a planning subagent and RGB evidence feedback')
+-    if args.dispatch_advice == 'start' and not args.work_revisits:
+-        p.error('--dispatch-advice start requires --work-revisits')
++    if args.dispatch_advice in ('start', 'start-select') and not args.work_revisits:
++        p.error('--dispatch-advice start and start-select require --work-revisits')
+     if args.review_reopened_work and not (args.reopen_reference and args.work_revisits):
+         p.error('--review-reopened-work requires --reopen-reference and --work-revisits')
+     if args.navigation_review and (not args.planner_model or args.action_feedback != 'evidence'):
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -35,6 +35,13 @@
+ 
+         def model_dump_one_level(self):
+             return dict(self.model_extra or {})
++
++    async def dispatch(result, update, previous):
++        if dispatch_advice and result.get('ok'):
++            from .agent.dispatch_advice import advise, apply_opinion
++            opinion = await asyncio.to_thread(advise, planner, dispatch_advice, result, update, previous)
++            return apply_opinion(planner, dispatch_advice, result, opinion)
++        return result
+ 
+     def wrap(name):
+         async def invoke(**arguments):
+@@ -52,12 +59,7 @@
+                 if name == 'update_plan':
+                     previous_active = (planner.plan or {}).get('execution', {}).get('active') if dispatch_advice else None
+                     result = planner.update(**arguments)
+-                    if dispatch_advice and result.get('ok'):
+-                        from .agent.dispatch_advice import advise
+-                        opinion = await asyncio.to_thread(advise, planner, dispatch_advice, result, arguments, previous_active)
+-                        if (opinion and (planner.plan or {}).get('version') == opinion['plan_version']
+-                                and (planner.observation or {}).get('revision') == opinion['revision']):
+-                            result['advisor_dispatch_opinion'] = opinion
++                    result = await dispatch(result, arguments, previous_active)
+                     return [types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
+                 applied = None
+                 if name in motor_validators:
+@@ -67,6 +69,12 @@
+                         if not applied['ok']:
+                             return types.CallToolResult(isError=True, content=[
+                                 types.TextContent(type='text', text=json.dumps(applied))])
++                        if dispatch_advice == 'start-select':
++                            applied = await dispatch(applied, handoff, None)
++                            if applied['active'] != handoff['active']:
++                                return types.CallToolResult(content=[types.TextContent(type='text', text=json.dumps({
++                                    'ok': True, 'motor_dispatched': False, 'work_update': applied,
++                                    'message': 'The advisor selected a different ready node. Choose your next robot command.'}))])
+                 if name in {'act', 'look'} and not planner.selected_work_ready():
+                     return types.CallToolResult(isError=True, content=[types.TextContent(
+                         type='text', text=json.dumps({'ok': False, 'error': {
+@@ -93,6 +101,8 @@
+                 if name in {'act', 'look'} and (context := planner.action_context()) is not None:
+                     if applied is not None:
+                         context['work_update_applied'] = True
++                        if 'advisor_dispatch_opinion' in applied:
++                            context['advisor_dispatch_opinion'] = applied['advisor_dispatch_opinion']
+                     # Append a small work reminder; retain all original RGB,
+                     # action feedback, structured content and error flags.
+                     result = result.model_copy(update={'content': [*result.content,
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -180,6 +180,8 @@
+                 clock_evidence = clock_field(self, name, arguments, body, active)
+             self.events.append({'at': now(), 'kind': 'work_action', 'actor_selected_work': active, **clock_evidence,
+                 'plan_version': (self.plan or {}).get('version'),
++                **({'selection_at_start': self.plan['execution']['selection_at_start']}
++                   if (self.plan or {}).get('execution', {}).get('selection_at_start') else {}),
+                 'tool': name, 'arguments': arguments, 'ok': body.get('ok'), 'error': body.get('error'),
+                 'revision': (self.observation or {}).get('revision')})
+ 
+@@ -272,6 +274,8 @@
+             return None
+         active = self.plan.get('execution', {}).get('active')
+         context = {'actor_selected_work': active, 'plan_version': self.plan.get('version')}
++        if selection := self.plan.get('execution', {}).get('selection_at_start'):
++            context['selection_at_start'] = selection
+         if self.work_revisits:
+             context.update(work_revisits.context(self.plan, self.elapsed_robot_seconds,
+                                                  (self.observation or {}).get('revision')))
+@@ -349,6 +353,8 @@
+                     active = None
+                 plan['execution'] = {**execution, 'active': active,
+                     'completed': {key: value for key, value in execution['completed'].items() if key not in nodes}}
++                if active != execution.get('active'):
++                    plan['execution'].pop('selection_at_start', None)
+                 if self.retain_work_dependencies:
+                     plan['execution']['satisfied_dependencies'] = carried_dependencies(
+                         nodes, execution.get('satisfied_dependencies', {}), plan['execution']['completed'])
