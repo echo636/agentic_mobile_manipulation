@@ -1,0 +1,74 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -159,7 +159,11 @@
+                    help='Ask the planner to compare handling and travel across feasible move orders')
+     p.add_argument('--work-checkpoints', action='store_true',
+                    help='Keep partial work and its evidence in the subagent DAG')
++    p.add_argument('--work-evidence-review', action='store_true',
++                   help='Allow an actor-requested second reading of a work-completion claim')
+     args = p.parse_args(argv)
++    if args.work_evidence_review and (not args.planner_model or args.action_feedback != 'evidence'):
++        p.error('--work-evidence-review requires --planner-model and --action-feedback evidence')
+     if args.work_checkpoints and not args.planner_model:
+         p.error('--work-checkpoints requires --planner-model')
+     if not args.planner_model and any((args.plan_observable_progress, args.plan_process_window,
+@@ -225,7 +229,8 @@
+                 mcp_env_vars += ('MAS_TASK_RESPONSE_RELAY', 'http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY')
+         planner_config = dict(model=args.planner_model, effort=args.planner_reasoning_effort,
+             actor_authored=args.actor_dag, subagent_review=args.subagent_review,
+-            work_checkpoints=args.work_checkpoints, plan_observable_progress=args.plan_observable_progress,
++            work_checkpoints=args.work_checkpoints, work_evidence_review=args.work_evidence_review,
++            plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+             upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json),
+@@ -250,6 +255,10 @@
+                 catalog = [*catalog, PLANNER_TOOL, READ_PLAN_TOOL, work_checkpoints.update_tool(UPDATE_PLAN_TOOL)]
+             else:
+                 catalog = [*catalog, PLANNER_TOOL, UPDATE_PLAN_TOOL]
++            if args.work_evidence_review:
++                from manipulation_agent.agent import work_evidence
++                instructions += work_evidence.ACTOR_GUIDANCE
++                catalog.append(work_evidence.REVIEW_TOOL)
+     config = ClientConfig(client, args.model, args.instruction, args.mcp_command,
+                           json.loads(args.mcp_args_json), args.output, args.timeout,
+                           args.agent_profile, args.isolate_client_storage,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -14,4 +14,4 @@
+-async def create_server(session, planner, *, review=None):
++async def create_server(session, planner, *, review=None, work_evidence_review=False):
+     from mcp import types
+     from mcp.server.fastmcp import FastMCP
+     from mcp.server.fastmcp.tools import Tool
+@@ -33,6 +33,10 @@
+                 if name == 'read_plan':
+                     return [types.TextContent(type='text', text=json.dumps(
+                         {'ok': True, 'plan': planner.plan}, ensure_ascii=False))]
++                if name == 'review_work' and work_evidence_review:
++                    from .agent.work_evidence import review_work
++                    result = await asyncio.to_thread(review_work, planner, **arguments)
++                    return [types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
+                 if name == 'plan_task':
+                     result = await asyncio.to_thread(planner.consult, arguments['progress'])
+                     return [types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
+@@ -72,6 +76,9 @@
+     if planner.work_checkpoints:
+         from .agent.work_checkpoints import update_tool
+         graph_tools = (PLANNER_TOOL, READ_PLAN_TOOL, update_tool(UPDATE_PLAN_TOOL))
++    if work_evidence_review:
++        from .agent.work_evidence import REVIEW_TOOL
++        graph_tools = (*graph_tools, REVIEW_TOOL)
+     catalog.extend(types.Tool(**spec) for spec in graph_tools)
+     return FastMCP('manipulation-with-planner', log_level='WARNING', tools=[Tool(
+         name=spec.name, description=spec.description or '', parameters=spec.inputSchema,
+@@ -110,7 +117,8 @@
+                     from .agent.work_checkpoints import PLANNER_INSTRUCTION
+                     planner.work_checkpoints = True
+                     planner.plan_guidance += PLANNER_INSTRUCTION
+-                server = await create_server(session, planner, review=review)
++                server = await create_server(session, planner, review=review,
++                                             work_evidence_review=config.get('work_evidence_review', False))
+                 await server.run_stdio_async()
+             finally:
+                 planner.events.close()
