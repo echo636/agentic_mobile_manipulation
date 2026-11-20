@@ -18,6 +18,10 @@ OBSERVABLE_PROGRESS_GUIDANCE = """
 When work involves several similar units or an irreversible change, plan how the actor will identify the next pending input in the image after each operation. If combining or transforming units would erase the evidence needed later, choose a feasible arrangement, order, or batch size that preserves it. Include the observable boundary for counting a unit as complete in the relevant work node. Balance this against extra handling and travel. Leave quantities and outcomes that cannot yet be observed uncertain.
 """
 
+PROCESS_WINDOW_GUIDANCE = """
+The wait duration in the action interface describes one robot command. Estimate the physical process duration separately from the user's instructions, observable device settings, or ordinary knowledge of the process and load. In the relevant work node, give both a first useful inspection and a plausible completion window, their units and the basis of the estimate. A control indicator can support a claim about power; distinguish the evidence needed for the material change. Keep the result uncertain at an early inconclusive check, and choose what independent work, further elapsed time, or closer observation would resolve it.
+"""
+
 ACTOR_GUIDANCE = """
 For unattended work, keep the start reading and next check with the pending node. Choose the next ready work that fits before that check. Use elapsed_robot_seconds when the robot supplies it. If the planner sends observation advice after a repeated access cycle, use the current view to decide whether to try its suggested observation. You retain control of the DAG and all robot actions.
 """
