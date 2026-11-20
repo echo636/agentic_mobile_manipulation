@@ -10,6 +10,7 @@ Pass --work-checkpoints to retain actor-reported partial work across node switch
 Pass --work-evidence-review to let the actor request a second reading of a completion claim.
 Pass --active-work-reminder to repeat the selected node's description alongside each action reply.
 Pass --retain-work-dependencies to restore declared prerequisites after the actor reopens work.
+Pass --inline-work-update to select the next ready node with its first act or look call.
 Set MAS_PUBLIC_ELAPSED_CLOCK=1 on the motor to publish a stopwatch in both arms.
 Legacy skill bundles that promised grasp metadata now describe optional gripper readings.
 """
@@ -48,11 +49,13 @@ def stage(source, destination, role):
         additions.append(Path('src/manipulation_agent/agent/work_checkpoints.py'))
         additions.append(Path('src/manipulation_agent/agent/work_evidence.py'))
         additions.append(Path('src/manipulation_agent/agent/dag_dependencies.py'))
+        additions.append(Path('src/manipulation_agent/agent/work_handoff.py'))
         additions.append(Path('src/manipulation_agent/tools/feedback_help.py'))
         patches = ['original_dag_sensor_clock.patch', 'original_dag_review.patch',
                    'original_dag_observable_progress.patch', 'original_dag_work_checkpoints.patch',
                    'original_dag_work_evidence.patch', 'original_dag_feedback_help.patch',
-                   'original_dag_active_work.patch', 'original_dag_reopen_dependencies.patch']
+                   'original_dag_active_work.patch', 'original_dag_reopen_dependencies.patch',
+                   'original_dag_inline_work_update.patch']
     # The archived custom-task bundle and its actors advertised a mandatory
     # grasp source. The catalog-task bundle already uses different wording.
     action_tool = Path('src/manipulation_agent/tools/action.py')
