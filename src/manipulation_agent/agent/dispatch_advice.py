@@ -57,7 +57,8 @@ def apply_opinion(planner, mode, update, opinion):
                            'plan_version': plan['version'], **selection})
     return {**reply, 'version': plan['version'], 'active': selected, 'next': plan['next'],
             'selection_at_start': selection,
-            **work_revisits.context(plan, planner.elapsed_robot_seconds, revision)}
+            **work_revisits.context(plan, planner.elapsed_robot_seconds, revision,
+                                    getattr(planner, 'revisit_command_clock', None))}
 
 
 def advise(planner, mode, update, arguments, previously_active):

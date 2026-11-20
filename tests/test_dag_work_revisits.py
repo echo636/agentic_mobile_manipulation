@@ -64,8 +64,75 @@ class AdviceTests(unittest.TestCase):
         self.assertEqual(list(plan['reported_revisit_starts']),['s2'])
 
 
+class CommandClockContinuity(unittest.TestCase):
+    def test_history_is_bounded_to_observed_commands_and_the_current_start(self):
+        timer = work_revisits.RevisitCommandClock()
+        def sample(rev, start, end, input_rev=None, ok=True):
+            timer.observe('act', {'primitive':'wait','revision':rev if input_rev is None else input_rev},
+                          {'ok':ok,'elapsed_robot_seconds':end,
+                           'observation':{'observation_mode':'rgb_only','revision':rev+1}}, rev, start)
+        anchor = {'revision':0, 'robot_s':0}
+        for rev in range(10):
+            sample(rev, rev, rev+1)
+        self.assertEqual([r['input_revision'] for r in timer.offsets(anchor, 10, 10)], list(range(2,10)))
+        self.assertEqual(len(timer.offsets({'revision':8,'robot_s':8}, 10, 10)), 2)
+        self.assertEqual(timer.offsets(anchor, 11, 10), [])
+        for before, after, input_rev, ok in [(10, None, 10, True), (10,9,10,True),
+                                              (10,11,9,True), (10,11,10,False)]:
+            sample(10, before, after, input_rev, ok)
+            self.assertEqual(timer.offsets(anchor, 10, 10), [])
+        sample(11,11,12)
+        sample(13,14,15)
+        self.assertEqual([r['input_revision'] for r in timer.offsets(anchor, 14, 15)], [13])
+        timer.observe('initialize', {}, {}, None, None)
+        self.assertEqual(timer.offsets(anchor, 14, 15), [])
+
+
 @unittest.skipUnless(PlanningSubagent, 'Use stage_original_dag.py to exercise the planner server')
 class PublicContract(unittest.IsolatedAsyncioTestCase):
+    async def test_inspection_uses_request_and_reply_clocks_from_the_motor(self):
+        from test_subagent_review import camera
+        from manipulation_agent.evidence_server import Feedback
+        graph = example()
+        graph.update(version=1, execution={'active':'start','completed':{}})
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), TemporaryDirectory() as folder:
+                motor = AsyncMock()
+                motor.list_tools.return_value.tools = [
+                    types.Tool(name='act', inputSchema={'type':'object'}),
+                    types.Tool(name='initialize', inputSchema={'type':'object'})]
+                feedback = Feedback('evidence')
+                def reply(name, args):
+                    rev = args.get('revision', -1) + 1
+                    return feedback.receive(name, args, camera(rev, 50+rev, 'PRIVATE'))
+                motor.call_tool.side_effect = reply
+                planner = PlanningSubagent(instruction='Prepare materials', model=None, effort=None,
+                                           request=None, output=folder, capabilities='')
+                self.addCleanup(planner.events.close)
+                planner.work_revisits = True
+                planner.plan = deepcopy(graph)
+                if enabled:
+                    planner.revisit_command_clock = work_revisits.RevisitCommandClock()
+                server = await create_server(motor, planner)
+                await server.call_tool('initialize', {})
+                await server.call_tool('act', {'revision':0,'primitive':'toggle_on',
+                                              'target':{'image_ref':'0-front','point':[.4,.5]}})
+                report = planner.update([{'id':'start','evidence':'Issued the command'}], 'elsewhere', 'Stage material')
+                self.assertTrue(report['ok'])
+                await server.call_tool('act', {'revision':1,'primitive':'wait','target':None})
+                self.assertNotIn('recent_command_times_since_start_report', str(planner.action_context()))
+                self.assertTrue(planner.update([], 'check', 'Inspect')['ok'])
+                result = await server.call_tool('act', {'revision':2, 'primitive':'toggle_off',
+                                                       'target':{'image_ref':'2-front','point':[.4,.5]}})
+                row, = json.loads(result.content[-1].text)['plan_execution']['advisor_revisit_estimates']
+                self.assertEqual(row['robot_s_since_start_report'], 5.0)
+                self.assertEqual('recent_command_times_since_start_report' in row, enabled)
+                if enabled:
+                    self.assertEqual(row['recent_command_times_since_start_report'], [
+                        {'command':'wait','input_revision':1,'request_s':0.,'reply_s':2.5},
+                        {'command':'toggle_off','input_revision':2,'request_s':2.5,'reply_s':5.}])
+                    self.assertNotIn('PRIVATE', str(row))
+
     async def test_advisor_request_update_motor_reply_reload_and_replan(self):
         for enabled in (False,True):
             with self.subTest(enabled=enabled), TemporaryDirectory() as folder:

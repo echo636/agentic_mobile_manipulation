@@ -1,4 +1,5 @@
 """Advisor estimates for revisiting pending work, anchored to the actor's public report."""
+from collections import deque
 import math
 
 PLANNER_INSTRUCTION = """
@@ -68,7 +69,48 @@ def advance(plan, done, edited, clock, revision):
     plan['reported_revisit_starts'] = anchors
 
 
-def context(plan, clock, revision):
+class RevisitCommandClock:
+    """Keep a bounded suffix of commands timed by consecutive public RGB observations."""
+
+    def __init__(self):
+        self.commands = deque(maxlen=8)
+
+    def observe(self, name, arguments, body, previous_revision, previous_clock):
+        if name == 'initialize' or body.get('closed'):
+            self.commands.clear()
+            return
+        if name not in ('act', 'look'):
+            return
+        observation = body.get('observation') or {}
+        revision = observation.get('revision')
+        clock = body.get('elapsed_robot_seconds')
+        if (type(previous_revision) is not int or type(arguments.get('revision')) is not int
+                or previous_revision != arguments['revision'] or type(revision) is not int
+                or revision != previous_revision + 1 or observation.get('observation_mode') != 'rgb_only'
+                or not _reading(previous_clock) or not _reading(clock) or clock < previous_clock
+                or body.get('ok') is not True):
+            self.commands.clear()
+            return
+        if self.commands:
+            last = self.commands[-1]
+            if last['revision'] != previous_revision or last['reply'] != previous_clock:
+                self.commands.clear()
+        command = arguments['primitive'] if name == 'act' else name
+        self.commands.append({'command': command, 'revision': revision, 'request': previous_clock, 'reply': clock})
+
+    def offsets(self, anchor, revision, clock):
+        if not self.commands or self.commands[-1]['revision'] != revision or self.commands[-1]['reply'] != clock:
+            return []
+        return [
+            {'command': row['command'], 'input_revision': row['revision'] - 1,
+             'request_s': round(row['request'] - anchor['robot_s'], 1),
+             'reply_s': round(row['reply'] - anchor['robot_s'], 1)}
+            for row in self.commands
+            if row['revision'] > anchor['revision'] and row['request'] >= anchor['robot_s']
+        ]
+
+
+def context(plan, clock, revision, command_clock=None):
     ready = {n['id'] for n in plan['nodes'] if not n['after']}
     execution = plan.get('execution', {})
     rows = []
@@ -85,6 +127,14 @@ def context(plan, clock, revision):
         if (anchor and type(revision) is int and type(anchor['revision']) is int and revision >= anchor['revision']
                 and _reading(clock) and _reading(anchor['robot_s']) and clock >= anchor['robot_s']):
             row['robot_s_since_start_report'] = round(clock - anchor['robot_s'], 1)
+            if command_clock is not None and advice['check'] == execution.get('active'):
+                offsets = command_clock.offsets(anchor, revision, clock)
+                if offsets:
+                    row['recent_command_times_since_start_report'] = offsets
+                    row['command_time_basis'] = (
+                        'Robot seconds since your start report at each command request and reply. '
+                        'The physical change can occur within the command. Actual process duration is unknown.'
+                    )
             if anchor.get('public_start_work_requests'):
                 from .start_work_clock import CLOCK_BASIS
                 row['public_start_work_requests'] = anchor['public_start_work_requests']
