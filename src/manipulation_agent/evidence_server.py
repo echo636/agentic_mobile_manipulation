@@ -177,6 +177,13 @@ class Feedback:
     def render(self, body, history=(), inspection=None):
         if body.get('observation') is not None and self.elapsed_robot_seconds is not None:
             body['elapsed_robot_seconds'] = self.elapsed_robot_seconds
+        if self.last_comparison and body.get('ok') and body.get('observation') == self.observation and not history:
+            frame = self.last_comparison['frame']
+            history = [frame]
+            body['reference_image'] = {'revision': self.last_comparison['revision'],
+                                       'image': {k: frame[k] for k in FRAME_KEYS}}
+            body['reference_context'] = ('Earlier camera image before your close request. A similar region changed '
+                'in reverse. Compare the subject in both views before reporting a change.')
         parts = public_images(list(self.current.values()), history)
         if self.enabled:
             info, data = self.memory.panel(self.current, inspection)
@@ -241,9 +248,10 @@ class Feedback:
         if prev is not None and rev < prev:
             return self.render({'ok': False, 'error': {'code': 'stale_observation'}, 'observation': self.observation})
         hand = public_hand(raw)
-        key = receipt_id(name, args, obs)
         if obs != self.observation:
             self.last_comparison = None
+            if rev == prev:
+                self.last_close = None
         if rev != prev:
             if (name in ('act', 'look') and self.enabled and prev is not None and
                     args.get('revision') == prev and rev == prev + 1 and body['ok']):
@@ -253,7 +261,7 @@ class Feedback:
                     self.last_close, prior = access_reference(self.last_close, args.get('primitive'),
                         args.get('target'), self.current, current, prev)
                     if prior:
-                        self.last_comparison = {'receipt': key, 'revision': prior['revision'], 'frame': prior['frame']}
+                        self.last_comparison = {'revision': prior['revision'], 'frame': prior['frame']}
             else:
                 self.memory = EvidenceMemory()
                 self.last_close = None
@@ -268,15 +276,11 @@ class Feedback:
         self.current = {f['image_ref']: f for f in current}
         self.observation = obs
         body['observation'] = obs
-        body['evidence_id'] = key
-        if self.last_comparison and self.last_comparison['receipt'] == key:
-            frame = self.last_comparison['frame']
-            history = [frame]
-            reference = {'revision': self.last_comparison['revision'], 'image': {k: frame[k] for k in FRAME_KEYS}}
-            body['reference_context'] = ('Earlier camera image before your close request. A similar region changed '
-                'in reverse. Compare the subject in both views before reporting a change.')
+        body['evidence_id'] = receipt_id(name, args, obs)
         if reference:
             body['reference_image'] = reference
+            # A comparison requested by the actor takes precedence on this snapshot.
+            self.last_comparison = None
         self.persist()
         return self.render(body, history)
 

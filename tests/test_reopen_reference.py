@@ -95,3 +95,26 @@ class ReopenReferenceTests(unittest.IsolatedAsyncioTestCase):
         manual = feedback.receive('initialize', {'reference_image_ref':'old-front'}, packet(2, ref=True))
         self.assertEqual(body(manual)['reference_image']['image']['image_ref'], 'old-front')
         self.assertNotIn('reference_context', body(manual))
+
+    def test_inspection_keeps_the_same_pair_until_motion_or_explicit_recall(self):
+        for next_step in ('move', 'recall'):
+            with self.subTest(next_step=next_step):
+                feedback = Feedback('evidence', reopen_reference=True)
+                feedback.receive('initialize', {}, packet(0, front=scene(MIDDLE)))
+                feedback.receive('act', cmd('close', 0), packet(1, front=scene()))
+                opened = feedback.receive('act', cmd('open', 1), packet(2, front=scene(MIDDLE)))
+                args = dict(revision=2, image_ref='front-2', point=[.5,.5])
+                inspected = feedback.inspect(args)
+                self.assertEqual(body(inspected)['reference_image'], body(opened)['reference_image'])
+                rgb, panel = planner_parts(inspected)
+                self.assertEqual(len([p for p in rgb.content if p.type == 'image']), 5)
+                self.assertTrue(panel)
+                if next_step == 'move':
+                    next_result = feedback.receive('look', {'revision':2, 'yaw_degrees':5}, packet(3))
+                    self.assertNotIn('reference_image', body(next_result))
+                else:
+                    chosen = feedback.receive('initialize', {'reference_image_ref':'old-front'},
+                                              packet(2, front=scene(MIDDLE), ref=True))
+                    self.assertEqual(body(chosen)['reference_image']['image']['image_ref'], 'old-front')
+                    self.assertNotIn('reference_context', body(chosen))
+                    self.assertNotIn('reference_image', body(feedback.inspect(args)))
