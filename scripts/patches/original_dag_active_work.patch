@@ -1,0 +1,55 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -161,7 +161,11 @@
+                    help='Keep partial work and its evidence in the subagent DAG')
+     p.add_argument('--work-evidence-review', action='store_true',
+                    help='Allow an actor-requested second reading of a work-completion claim')
++    p.add_argument('--active-work-reminder', action='store_true',
++                   help='Include the selected DAG node description in action replies')
+     args = p.parse_args(argv)
++    if args.active_work_reminder and not args.planner_model:
++        p.error('--active-work-reminder requires --planner-model')
+     if args.work_evidence_review and (not args.planner_model or args.action_feedback != 'evidence'):
+         p.error('--work-evidence-review requires --planner-model and --action-feedback evidence')
+     if args.work_checkpoints and not args.planner_model:
+@@ -230,6 +234,7 @@
+         planner_config = dict(model=args.planner_model, effort=args.planner_reasoning_effort,
+             actor_authored=args.actor_dag, subagent_review=args.subagent_review,
+             work_checkpoints=args.work_checkpoints, work_evidence_review=args.work_evidence_review,
++            active_work_reminder=args.active_work_reminder,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -106,6 +106,7 @@
+                 effort=config.get('effort'), request=request, output=config['output'],
+                 capabilities=capabilities, actor_authored=actor_authored)
+             try:
++                planner.active_work_reminder = config.get('active_work_reminder', False)
+                 review = None
+                 if config.get('subagent_review'):
+                     from .agent.subagent_review import AccessReview, PLAN_GUIDANCE
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -129,6 +129,7 @@
+         self.elapsed_robot_seconds = None
+         self.plan_guidance = ''
+         self.work_checkpoints = False
++        self.active_work_reminder = False
+ 
+     def observe(self, name, arguments, result):
+         """Receive only the same MCP reply as the actor, including actual pixels."""
+@@ -234,8 +235,11 @@
+         if self.plan is None:
+             return None
+         active = self.plan.get('execution', {}).get('active')
+-        # Avoid repeating the graph or work description in every action reply.
+         context = {'actor_selected_work': active, 'plan_version': self.plan.get('version')}
++        if self.active_work_reminder and active is not None:
++            node = next((n for n in self.plan['nodes'] if n['id'] == active), None)
++            if node is not None:
++                context['selected_work_description'] = node['work']
+         if self.work_checkpoints:
+             note = self.plan.get('execution', {}).get('partial', {}).get(active)
+             if note:

@@ -1,0 +1,11 @@
+--- a/src/manipulation_agent/evidence_server.py
++++ b/src/manipulation_agent/evidence_server.py
+@@ -17,2 +17,3 @@
+ 
++from .tools.feedback_help import feedback_tool_description
+ from .agent.action_evidence import EvidenceMemory, INSPECT_TOOL, digest, sample, valid_point
+@@ -311,3 +312,3 @@
+     return FastMCP('robot-rgb-feedback', log_level='WARNING', tools=[
+-        Tool(name=t.name, description=t.description or '', parameters=t.inputSchema,
++        Tool(name=t.name, description=feedback_tool_description(t), parameters=t.inputSchema,
+              fn=wrap(t.name), is_async=True, fn_metadata=FuncMetadata(arg_model=Arguments),

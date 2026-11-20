@@ -1,0 +1,23 @@
+"""Tool discovery for the strict RGB feedback proxy."""
+
+
+def feedback_tool_description(tool):
+    """Describe the observations delivered by this proxy for the upstream motor."""
+    description = tool.description or ''
+    if tool.name != 'act':
+        return description
+    lines = description.split('\n')
+    for index, line in enumerate(lines):
+        if line.startswith(('Replies report hand.state ', 'Read hand.state when supplied.')):
+            lines[index] = ('Gripper occupancy is available only when supplied by a gripper sensor. '
+                            'Use the pickup image and current views when occupancy is unavailable.')
+        else:
+            line = line.replace('open/close require an empty hand.',
+                                'open/close require an empty hand. Selecting a movable door or its handle '
+                                'can open one panel. Inspect the interior exposed by that action.')
+            lines[index] = line.replace('Read transferred/remaining counts and source_has_more_material; '
+                                        'one call may leave some contents behind.',
+                                        'One call may leave contents behind. Inspect the source and destination '
+                                        'in the RGB to determine what moved.')
+    lines.append('The request_processed receipt acknowledges the command. Verify its physical effect in the returned images.')
+    return '\n'.join(lines)

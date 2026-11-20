@@ -15,6 +15,7 @@ import tempfile
 from mcp import types
 from PIL import Image
 
+from .tools.feedback_help import feedback_tool_description
 from .agent.action_evidence import EvidenceMemory, INSPECT_TOOL, digest, sample, valid_point
 from .runtime.elapsed_clock import elapsed_seconds
 
@@ -309,7 +310,7 @@ async def create_server(session, config):
                     return feedback.invalidate()
         return invoke
     return FastMCP('robot-rgb-feedback', log_level='WARNING', tools=[
-        Tool(name=t.name, description=t.description or '', parameters=t.inputSchema,
+        Tool(name=t.name, description=feedback_tool_description(t), parameters=t.inputSchema,
              fn=wrap(t.name), is_async=True, fn_metadata=FuncMetadata(arg_model=Arguments),
              annotations=t.annotations, meta=t.meta) for t in catalog])
 
