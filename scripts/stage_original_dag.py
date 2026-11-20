@@ -2,6 +2,8 @@
 
 The output has the usual scripts/run_codex_controller.py entry point. Pass
 --subagent-review with --action-feedback evidence and --planner-model to opt in.
+Pass --plan-observable-progress to the staged controller to have the planner
+preserve evidence of which units have been processed.
 Set MAS_PUBLIC_ELAPSED_CLOCK=1 on the motor to publish a stopwatch in both arms.
 """
 from __future__ import annotations
@@ -34,7 +36,8 @@ def stage(source, destination, role):
     patches = ['original_dag_motor_clock.patch']
     if role == 'actor':
         additions.append(Path('src/manipulation_agent/agent/subagent_review.py'))
-        patches = ['original_dag_sensor_clock.patch', 'original_dag_review.patch']
+        patches = ['original_dag_sensor_clock.patch', 'original_dag_review.patch',
+                   'original_dag_observable_progress.patch']
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as scratch:
         prepared = Path(scratch) / 'source'

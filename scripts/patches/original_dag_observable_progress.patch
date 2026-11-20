@@ -1,0 +1,28 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -152,5 +152,9 @@
+     p.add_argument('--subagent-review', action='store_true',
+                    help='Use time-aware DAG guidance and consult on RGB-confirmed recurrent access')
++    p.add_argument('--plan-observable-progress', action='store_true',
++                   help='Ask the planner to preserve visual evidence of progress across repeated operations')
+     args = p.parse_args(argv)
++    if args.plan_observable_progress and not args.planner_model:
++        p.error('--plan-observable-progress requires --planner-model')
+     if args.subagent_review and (not args.planner_model or args.action_feedback != 'evidence'):
+         p.error('--subagent-review requires --planner-model and --action-feedback evidence')
+@@ -213,4 +217,5 @@
+         planner_config = dict(model=args.planner_model, effort=args.planner_reasoning_effort,
+             actor_authored=args.actor_dag, subagent_review=args.subagent_review,
++            plan_observable_progress=args.plan_observable_progress,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+             upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json),
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -102,4 +102,7 @@
+                     planner.plan_guidance = PLAN_GUIDANCE
+                     review = AccessReview(planner)
++                if config.get('plan_observable_progress'):
++                    from .agent.subagent_review import OBSERVABLE_PROGRESS_GUIDANCE
++                    planner.plan_guidance += OBSERVABLE_PROGRESS_GUIDANCE
+                 server = await create_server(session, planner, review=review)
+                 await server.run_stdio_async()

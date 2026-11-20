@@ -14,6 +14,10 @@ PLAN_GUIDANCE = """
 When a process can continue unattended, distinguish the observed start from a later check and stop in the DAG. Give the actor a practical first check time as an estimate and a cue for adjusting it. Only the robot's elapsed clock measures action time; a gap between model messages does not. If the clock is unavailable, say what timing evidence is available. If other requested work can safely fit before that check, select a bounded part of it and retain the revisit as outstanding work. Respect any order the user specified. A command being processed or a switch being on does not establish the material's final state.
 """
 
+OBSERVABLE_PROGRESS_GUIDANCE = """
+When work involves several similar units or an irreversible change, plan how the actor will identify the next pending input in the image after each operation. If combining or transforming units would erase the evidence needed later, choose a feasible arrangement, order, or batch size that preserves it. Include the observable boundary for counting a unit as complete in the relevant work node. Balance this against extra handling and travel. Leave quantities and outcomes that cannot yet be observed uncertain.
+"""
+
 ACTOR_GUIDANCE = """
 For unattended work, keep the start reading and next check with the pending node. Choose the next ready work that fits before that check. Use elapsed_robot_seconds when the robot supplies it. If the planner sends observation advice after a repeated access cycle, use the current view to decide whether to try its suggested observation. You retain control of the DAG and all robot actions.
 """
