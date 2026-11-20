@@ -6,6 +6,7 @@ Pass --plan-observable-progress to the staged controller to have the planner
 preserve evidence of which units have been processed.
 Pass --plan-process-window to request separate inspection and completion estimates.
 Pass --plan-transfer-cost to compare the handling and travel of candidate move orders.
+Pass --work-checkpoints to retain actor-reported partial work across node switches.
 Set MAS_PUBLIC_ELAPSED_CLOCK=1 on the motor to publish a stopwatch in both arms.
 Legacy skill bundles that promised grasp metadata now describe optional gripper readings.
 """
@@ -39,8 +40,9 @@ def stage(source, destination, role):
     patches = ['original_dag_motor_clock.patch']
     if role == 'actor':
         additions.append(Path('src/manipulation_agent/agent/subagent_review.py'))
+        additions.append(Path('src/manipulation_agent/agent/work_checkpoints.py'))
         patches = ['original_dag_sensor_clock.patch', 'original_dag_review.patch',
-                   'original_dag_observable_progress.patch']
+                   'original_dag_observable_progress.patch', 'original_dag_work_checkpoints.patch']
     # The archived custom-task bundle and its actors advertised a mandatory
     # grasp source. The catalog-task bundle already uses different wording.
     action_tool = Path('src/manipulation_agent/tools/action.py')
