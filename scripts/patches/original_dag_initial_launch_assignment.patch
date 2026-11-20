@@ -1,0 +1,62 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -167,6 +167,8 @@
+                    help='Restore prerequisites of remaining work when earlier work is reopened')
+     p.add_argument('--inline-work-update', action='store_true',
+                    help='Allow an actor-selected DAG handoff inside a single motor call')
++    p.add_argument('--select-launch', action='store_true',
++                   help='Select a ready background-start prerequisite from the advisor opening segment')
+     p.add_argument('--prioritize-launch', action='store_true',
+                    help='Move the first ready launch prerequisite in the advisor opening segment to the front')
+     p.add_argument('--show-launch-options', action='store_true',
+@@ -200,7 +202,9 @@
+     p.add_argument('--reopen-reference', action='store_true',
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
+-    if args.prioritize_launch and not args.show_launch_options:
++    if args.select_launch and not args.work_revisits:
++        p.error('--select-launch requires --work-revisits')
++    if args.prioritize_launch and not (args.show_launch_options or args.select_launch):
+         p.error('--prioritize-launch requires --show-launch-options')
+     if args.show_launch_options and not args.work_revisits:
+         p.error('--show-launch-options requires --work-revisits')
+@@ -314,7 +318,8 @@
+             dispatch_advice=args.dispatch_advice, work_place_recall=args.work_place_recall,
+             start_work_clock=args.start_work_clock, revisit_command_clock=args.revisit_command_clock,
+             pending_start_clock=args.pending_start_clock,
+-            show_launch_options=args.show_launch_options, prioritize_launch=args.prioritize_launch,
++            show_launch_options=args.show_launch_options or args.select_launch, prioritize_launch=args.prioritize_launch,
++            select_launch=args.select_launch,
+             control_placement_photos=args.control_placement_photos, review_control_sequences=args.review_control_sequences,
+             review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
+             plan_observable_progress=args.plan_observable_progress,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -205,6 +205,7 @@
+                 planner.work_revisits = config.get('work_revisits', False)
+                 planner.show_launch_options = config.get('show_launch_options', False)
+                 planner.prioritize_launch = config.get('prioritize_launch', False)
++                planner.select_launch = config.get('select_launch', False)
+                 planner.active_work_reminder = config.get('active_work_reminder', False)
+                 planner.retain_work_dependencies = config.get('retain_work_dependencies', False)
+                 review = None
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -136,6 +136,7 @@
+         self.work_revisits = False
+         self.show_launch_options = False
+         self.prioritize_launch = False
++        self.select_launch = False
+         self.work_place_recall = None
+         self.start_work_clock = False
+         self.revisit_command_clock = None
+@@ -385,7 +386,8 @@
+             if self.work_revisits:
+                 work_revisits.install(plan, self.plan)
+                 if first_plan and self.show_launch_options:
+-                    plan, opening_options = work_revisits.initial_segment(plan, prioritize_launch=self.prioritize_launch)
++                    plan, opening_options = work_revisits.initial_segment(
++                        plan, prioritize_launch=self.prioritize_launch, select_launch=self.select_launch)
+             write_json(self.output / 'plan.json', plan)
+             self.plan = plan
+             if self.pending_start_clock is not None:

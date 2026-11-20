@@ -133,6 +133,34 @@ class CommandClockContinuity(unittest.TestCase):
 
 @unittest.skipUnless(PlanningSubagent, 'Use stage_original_dag.py to exercise the planner server')
 class PublicContract(unittest.IsolatedAsyncioTestCase):
+    async def test_initially_assigned_work_can_be_changed_before_the_first_motion(self):
+        from test_planning_subagent import response, rgb_result
+        from unittest.mock import Mock
+        graph = example()
+        graph['next'] = ['elsewhere', 'start']
+        with TemporaryDirectory() as folder:
+            request = Mock(return_value=response(graph))
+            planner = PlanningSubagent(instruction='Prepare materials', model='test', effort='low',
+                                       request=request, output=folder, capabilities='public RGB')
+            self.addCleanup(planner.events.close)
+            planner.work_revisits = planner.show_launch_options = planner.select_launch = True
+            upstream = AsyncMock()
+            upstream.list_tools.return_value.tools = [types.Tool(name='initialize', inputSchema={'type':'object'})]
+            upstream.call_tool.return_value = rgb_result(0)
+            server = await create_server(upstream, planner)
+            await server.call_tool('initialize', {})
+            first = json.loads((await server.call_tool('plan_task', {'progress': 'Initial view'}))[0].text)
+            self.assertEqual(first['launch_options']['selected_work'], 'start')
+            self.assertTrue(planner.selected_work_ready())
+            self.assertEqual(planner.action_context()['actor_selected_work'], 'start')
+            self.assertEqual(json.loads((Path(folder)/'plan.json').read_text())['execution']['completed'], {})
+            change = await server.call_tool('update_plan', {'completed':[], 'active':'elsewhere','progress':'Nearby work.'})
+            self.assertEqual(json.loads(change[0].text)['active'], 'elsewhere')
+            again = json.loads((await server.call_tool('plan_task', {'progress':'Reassess here.'}))[0].text)
+            self.assertEqual(again['execution']['active'], 'elsewhere')
+            self.assertNotIn('launch_options', again)
+            upstream.call_tool.assert_awaited_once()
+
     async def test_control_attempts_show_before_start_report_through_mcp(self):
         from test_subagent_review import camera
         from manipulation_agent.evidence_server import Feedback
@@ -381,6 +409,17 @@ class DispatchAdviceTests(unittest.IsolatedAsyncioTestCase):
 
 
 class LaunchOptionsTests(unittest.TestCase):
+    def test_initial_assignment_requires_a_proposed_ready_root_and_an_unselected_plan(self):
+        graph = example()
+        graph['next'] = ['elsewhere']
+        result, choices = work_revisits.initial_segment(graph, prioritize_launch=True, select_launch=True)
+        self.assertNotIn('execution', result)
+        self.assertNotIn('selected_work', choices['launch_options'])
+        graph.update(next=['elsewhere', 'start'], execution={'active':'elsewhere', 'completed':{}})
+        result, choices = work_revisits.initial_segment(graph, prioritize_launch=True, select_launch=True)
+        self.assertEqual(result['execution'], graph['execution'])
+        self.assertNotIn('selected_work', choices['launch_options'])
+
     def test_shared_prerequisites_and_ordered_processes(self):
         plan = example()
         plan['nodes'].extend([{'id': 'fetch', 'after': []}, {'id': 'setup', 'after': ['fetch']},

@@ -99,7 +99,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'original_dag_revisit_command_clock.patch', 'original_dag_edited_work.patch',
                    'original_dag_control_review.patch', 'original_dag_launch_options.patch',
                    'original_dag_control_sequences.patch', 'original_dag_control_placement_photos.patch',
-                   'original_dag_pending_start_clock.patch']
+                   'original_dag_pending_start_clock.patch', 'original_dag_initial_launch_assignment.patch']
     if cell_route_clock:
         if role != 'motor':
             raise ValueError('--cell-route-clock applies to the simulator motor')

@@ -93,14 +93,14 @@ def launch_options(plan):
     }}
 
 
-def initial_segment(plan, *, prioritize_launch):
+def initial_segment(plan, *, prioritize_launch, select_launch=False):
     options = launch_options(plan)
     if not options:
         return plan, {}
     choices = options['launch_options']
     proposed = plan['next']
     choices['advisor_proposed_segment'] = list(proposed)
-    if prioritize_launch:
+    if prioritize_launch or select_launch:
         roots = {key for row in choices['processes'] for key in row['ready_to_enable_start']}
         first = next((key for key in proposed if key in roots), None)
         if first is not None and first != proposed[0]:
@@ -108,6 +108,12 @@ def initial_segment(plan, *, prioritize_launch):
             plan = {**plan, 'next': [first, *(key for key in proposed if key != first)],
                     'initial_segment_order': {'source': 'ready prerequisite for background work',
                                               'advisor_next': list(proposed)}}
+        if select_launch and first is not None and not plan.get('execution'):
+            plan = {**plan, 'execution': {'active': first, 'completed': {},
+                                          'basis': 'ready work from the advisor opening segment'}}
+            choices['selected_work'] = first
+            choices['selection_guidance'] = ('This ready work is currently selected. You control the next action '
+                                            'and may select different ready work with update_plan.')
     return plan, options
 
 
