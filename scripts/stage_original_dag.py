@@ -14,6 +14,8 @@ Pass --work-revisits to retain the advisor's estimated process windows across DA
 Pass --inline-work-update to select the next ready node with its first act or look call.
 Pass --reopen-reference with RGB history and evidence feedback to compare a prior
 camera image when an opening visibly reverses a close in the same view.
+Use --robot-camera when staging a motor for robot-visible feedback. This selects the
+settled RGB camera implementation and hides synthetic switch markers in that package.
 Set MAS_PUBLIC_ELAPSED_CLOCK=1 on the motor to publish a stopwatch in both arms.
 Legacy skill bundles that promised grasp metadata now describe optional gripper readings.
 """
@@ -34,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from manipulation_agent.records import release_source_digest
 
 
-def stage(source, destination, role):
+def stage(source, destination, role, *, robot_camera=False):
     repo = Path(__file__).resolve().parents[1]
     source = source.resolve(strict=True)
     destination = destination.resolve()
@@ -62,6 +64,13 @@ def stage(source, destination, role):
                    'original_dag_active_work.patch', 'original_dag_reopen_dependencies.patch',
                    'original_dag_inline_work_update.patch', 'original_dag_reopen_reference.patch',
                    'original_dag_work_revisits.patch']
+    if robot_camera:
+        if role != 'motor':
+            raise ValueError('--robot-camera applies to the simulator motor')
+        camera = (source / 'src/manipulation_agent/executors/omnigibson_rgb.py').read_text()
+        if 'OBSERVATION_RENDER_PASSES = 64' not in camera:
+            patches.append('original_dag_robot_camera.patch')
+        patches.append('original_dag_robot_camera_default.patch')
     # The archived custom-task bundle and its actors advertised a mandatory
     # grasp source. The catalog-task bundle already uses different wording.
     action_tool = Path('src/manipulation_agent/tools/action.py')
@@ -80,6 +89,14 @@ def stage(source, destination, role):
                             '--no-backup-if-mismatch', '--input', str(patch)], cwd=prepared, check=True)
         updated = {**original, 'parent_frozen_sha256': original['source_sha256'],
                    'source_sha256': release_source_digest(prepared), 'role': role}
+        if robot_camera:
+            camera = (prepared / 'src/manipulation_agent/executors/omnigibson_rgb.py').read_text()
+            if ('self._hide_toggle_markers()' not in camera or
+                    'self._wait_for_rgb_annotations(OBSERVATION_RENDER_PASSES' not in camera):
+                raise ValueError('The selected motor has an incompatible camera implementation')
+            updated['native_toggle_markers'] = 'hidden'
+            updated['camera_script_sha256'] = hashlib.sha256(camera.encode()).hexdigest()
+            updated['observation_render_passes'] = 64
         if legacy_hand_docs:
             skill = prepared / 'skills/pick-and-place/SKILL.md'
             updated['pick_and_place_skill_sha256'] = hashlib.sha256(skill.read_bytes()).hexdigest()
@@ -96,5 +113,7 @@ if __name__ == '__main__':
     parser.add_argument('role', choices=['actor', 'motor'])
     parser.add_argument('source', type=Path, help='Previously frozen gated-DAG actor or its paired motor')
     parser.add_argument('destination', type=Path)
+    parser.add_argument('--robot-camera', action='store_true',
+                        help='Stage robot-visible cameras with the verified frozen-time render barrier')
     args = parser.parse_args()
-    print(stage(args.source, args.destination, args.role)['source_sha256'])
+    print(stage(args.source, args.destination, args.role, robot_camera=args.robot_camera)['source_sha256'])
