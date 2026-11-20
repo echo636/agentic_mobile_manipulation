@@ -14,6 +14,7 @@ Pass --navigation-review to request advisor feedback on repeated visually simila
 Pass --navigation-review-history to compare up to eight successive navigation views under the same work.
 Pass --work-revisits to retain the advisor's estimated process windows across DAG handoffs.
 Pass --revisit-command-clock to show request and reply times during a selected inspection.
+Pass --review-edited-work to consult on the execution of a changed work description.
 With --dispatch-advice start or pause the advisor can compare the ready work at that boundary.
 Use --dispatch-advice start-select to publish its ready-node choice at a reported start.
 The actor can reselect work before issuing any robot command.
@@ -74,6 +75,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
         additions.append(Path('src/manipulation_agent/agent/reopen_reference.py'))
         additions.append(Path('src/manipulation_agent/agent/work_revisits.py'))
         additions.append(Path('src/manipulation_agent/agent/dispatch_advice.py'))
+        additions.append(Path('src/manipulation_agent/agent/edited_work.py'))
         additions.append(Path('src/manipulation_agent/agent/work_place_recall.py'))
         additions.append(Path('src/manipulation_agent/agent/start_work_clock.py'))
         additions.append(Path('src/manipulation_agent/agent/navigation_review.py'))
@@ -87,7 +89,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'original_dag_reopened_work_review.patch', 'original_dag_dispatch_advice.patch',
                    'original_dag_work_place_recall.patch', 'original_dag_start_work_clock.patch',
                    'original_dag_dispatch_selection.patch', 'original_dag_navigation_history.patch',
-                   'original_dag_revisit_command_clock.patch']
+                   'original_dag_revisit_command_clock.patch', 'original_dag_edited_work.patch']
     if cell_route_clock:
         if role != 'motor':
             raise ValueError('--cell-route-clock applies to the simulator motor')
