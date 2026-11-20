@@ -38,6 +38,8 @@ def stage(source, destination, role):
         raise ValueError('Parent release digest mismatch')
     additions = [Path('src/manipulation_agent/runtime/elapsed_clock.py')]
     patches = ['original_dag_motor_clock.patch']
+    if role == 'motor' and (source / 'src/manipulation_agent/runtime/robot_clock.py').is_file():
+        patches.append('original_dag_clock_start.patch')
     if role == 'actor':
         additions.append(Path('src/manipulation_agent/agent/subagent_review.py'))
         additions.append(Path('src/manipulation_agent/agent/work_checkpoints.py'))

@@ -1,6 +1,7 @@
 """Robot clock accounting rules and their executor hooks (CPU only, no simulator)."""
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -130,6 +131,21 @@ class ChargingRuleTests(unittest.TestCase):
 
 
 class ExecutorHookTests(unittest.TestCase):
+    def test_public_clock_exists_before_first_camera_and_uses_the_motor_meter(self):
+        from manipulation_agent.executors.omnigibson_backend import OmniGibsonBackend
+        from manipulation_agent.executors.omnigibson_rgb import RGBBackend
+        with patch.object(OmniGibsonBackend, '__init__', side_effect=StopIteration):
+            for flag in ('0', '1'):
+                backend = RGBBackend.__new__(RGBBackend)
+                with patch.dict(os.environ, {'MAS_PUBLIC_ELAPSED_CLOCK':flag}), self.assertRaises(StopIteration):
+                    RGBBackend.__init__(backend)
+                if flag == '1':
+                    self.assertEqual(backend.robot_clock.total_s, 0.)
+                    charge_base_motion(backend, [(0., 0.), (1., 0.)], [0., 0., 0., 1.], 0.)
+                    self.assertEqual(backend.robot_clock.total_s, 2.)
+                else:
+                    self.assertFalse(hasattr(backend, 'robot_clock'))
+
     def backend(self):
         import torch
         from manipulation_agent.executors.omnigibson_rgb import RGBBackend

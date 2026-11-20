@@ -12,7 +12,7 @@ from ..runtime.deadline import EpisodeDeadline
 from .omnigibson_backend import OmniGibsonBackend
 from ..observations.rig import DIRECTIONS, camera_mount, robot_head_mount_height, look_at_orientation
 from ..records import JsonlAppend, now
-from ..runtime.robot_clock import charge_base_motion, clocked_action, clocked_leaf, robot_clock_record
+from ..runtime.robot_clock import charge_base_motion, clock_of, clocked_action, clocked_leaf, robot_clock_record
 from .placement import CheckedPlacement
 from .profiling import component, action_profile
 from .carry import ControlledCarry
@@ -67,6 +67,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
     def __init__(self,*args,record_video=False,**kwargs):
         self.deadline=EpisodeDeadline.from_env()
         self.deadline.check()
+        if os.environ.get('MAS_PUBLIC_ELAPSED_CLOCK') == '1':
+            clock_of(self)
         # A symbolic grasp creates the simulator's native grasp joint once.
         # Subsequent contacts and released objects belong to the physics solver.
         self.ideal_carry = False
