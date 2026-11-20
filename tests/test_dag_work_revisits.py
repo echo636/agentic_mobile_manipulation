@@ -299,3 +299,66 @@ class DispatchAdviceTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn('advisor_dispatch_opinion',await update([],None))
                     self.assertTrue((await update([], 'check'))['ok'])
                 upstream.call_tool.assert_not_awaited()
+
+
+class LaunchOptionsTests(unittest.TestCase):
+    def test_shared_prerequisites_and_ordered_processes(self):
+        plan = example()
+        plan['nodes'].extend([{'id': 'fetch', 'after': []}, {'id': 'setup', 'after': ['fetch']},
+                              {'id': 'load', 'after': ['setup', 'fetch']},
+                              {'id': 'second', 'after': ['check']}, {'id': 'final', 'after': ['second']}])
+        plan['nodes'][0]['after'] = ['load']
+        plan['revisits'].append(dict(plan['revisits'][0], start='second', check='final', during='fetch'))
+        before = deepcopy(plan)
+        options = work_revisits.launch_options(plan)['launch_options']
+        first, second = options['processes']
+        self.assertEqual((first['ready_to_enable_start'], first['prior_process_starts']), (['fetch'], []))
+        self.assertEqual((second['ready_to_enable_start'], second['prior_process_starts']), (['fetch'], ['start']))
+        self.assertIsNone(second['advisor_suggested_during'])
+        self.assertEqual((first['advisor_suggested_during'], options['other_ready']), ('elsewhere', ['elsewhere']))
+        self.assertEqual(plan, before)
+
+    def test_no_annotation_without_a_choice_or_a_pending_start(self):
+        plan = example()
+        self.assertEqual(work_revisits.launch_options({**plan, 'revisits': []}), {})
+        plan['nodes'][0]['after'] = ['elsewhere']
+        self.assertEqual(work_revisits.launch_options(plan), {})
+        plan['nodes'].append({'id': 'extra', 'after': []})
+        plan['nodes'][0]['after'].append('extra')
+        self.assertEqual(work_revisits.launch_options(plan), {})
+        plan['revisits'][0]['start'] = 'previously_completed'
+        self.assertEqual(work_revisits.launch_options(plan), {})
+
+
+@unittest.skipUnless(PlanningSubagent, 'Requires the staged original DAG and MCP')
+class LaunchOptionsServerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_first_successful_plan_returns_choices_only_to_actor(self):
+        from test_planning_subagent import response, rgb_result
+        from unittest.mock import Mock
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled), TemporaryDirectory() as folder:
+                reply = response(example())
+                request = Mock(side_effect=[RuntimeError('retry'), reply, reply])
+                planner = PlanningSubagent(instruction='Prepare the room.', model='test', effort='low',
+                                           request=request, output=folder, capabilities='public RGB')
+                self.addCleanup(planner.events.close)
+                planner.work_revisits = True
+                planner.show_launch_options = enabled
+                upstream = AsyncMock()
+                upstream.list_tools.return_value.tools = [types.Tool(name='initialize', inputSchema={'type':'object'})]
+                upstream.call_tool.return_value = rgb_result(0)
+                server = await create_server(upstream, planner)
+                await server.call_tool('initialize', {})
+                async def consult():
+                    result = await server.call_tool('plan_task', {'progress':'Initial view'})
+                    return json.loads(result[0].text)
+                self.assertFalse((await consult())['ok'])
+                first = await consult()
+                self.assertTrue(first['ok'])
+                self.assertEqual('launch_options' in first, enabled)
+                self.assertNotIn('launch_options', planner.plan)
+                self.assertNotIn('launch_options', await consult())
+                changed = await server.call_tool('update_plan', {'active':'elsewhere','completed':[],'progress':'Nearby.'})
+                self.assertTrue(json.loads(changed[0].text)['ok'])
+                upstream.call_tool.assert_awaited_once()
+                self.assertEqual(request.call_count, 3)

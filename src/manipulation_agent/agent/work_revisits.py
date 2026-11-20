@@ -55,6 +55,44 @@ def install(plan, previous):
                                        if r['start'] in old_anchors and r['start'] in completed}
 
 
+def launch_options(plan):
+    """Relate currently ready work to the advisor's proposed background starts."""
+    parents = {node['id']: node['after'] for node in plan['nodes']}
+    ready = [key for key, after in parents.items() if not after]
+    if len(ready) < 2:
+        return {}
+    options = []
+    enabling = set()
+    revisits = plan.get('revisits', [])
+    process_starts = {row['start'] for row in revisits}
+    for revisit in revisits:
+        start = revisit['start']
+        if start not in parents:
+            continue
+        ancestors = set()
+        pending = [start]
+        while pending:
+            node = pending.pop()
+            if node not in ancestors:
+                ancestors.add(node)
+                pending.extend(parents[node])
+        roots = [node for node in ready if node in ancestors]
+        if not roots:
+            continue
+        enabling.update(roots)
+        during = revisit['during']
+        options.append({'start': start, 'check': revisit['check'], 'ready_to_enable_start': roots,
+                        'prior_process_starts': sorted((ancestors & process_starts) - {start}),
+                        'advisor_suggested_during': during if during in parents and during not in ancestors else None})
+    if not options or all(len(option['ready_to_enable_start']) == len(ready) for option in options):
+        return {}
+    return {'launch_options': {
+        'processes': options, 'other_ready': [node for node in ready if node not in enabling],
+        'basis': "Dependencies from the advisor's graph. Compare starting unattended work early with "
+                 "taking nearby work on the way, including setup and return travel. Choose the next ready node."
+    }}
+
+
 def advance(plan, done, edited, clock, revision):
     """Called only on an accepted update. Edits retire obsolete scheduling advice."""
     nodes = {n['id'] for n in plan['nodes']}
