@@ -93,6 +93,24 @@ def launch_options(plan):
     }}
 
 
+def initial_segment(plan, *, prioritize_launch):
+    options = launch_options(plan)
+    if not options:
+        return plan, {}
+    choices = options['launch_options']
+    proposed = plan['next']
+    choices['advisor_proposed_segment'] = list(proposed)
+    if prioritize_launch:
+        roots = {key for row in choices['processes'] for key in row['ready_to_enable_start']}
+        first = next((key for key in proposed if key in roots), None)
+        if first is not None and first != proposed[0]:
+            # This node is already ready. Moving only it cannot violate a precedence edge.
+            plan = {**plan, 'next': [first, *(key for key in proposed if key != first)],
+                    'initial_segment_order': {'source': 'ready prerequisite for background work',
+                                              'advisor_next': list(proposed)}}
+    return plan, options
+
+
 def advance(plan, done, edited, clock, revision):
     """Called only on an accepted update. Edits retire obsolete scheduling advice."""
     nodes = {n['id'] for n in plan['nodes']}

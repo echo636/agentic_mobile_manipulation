@@ -17,6 +17,7 @@ Pass --revisit-command-clock to show request and reply times during a selected i
 Pass --review-edited-work to consult on the execution of a changed work description.
 Pass --review-repeated-controls to consult on similar control requests during one work item.
 Pass --show-launch-options with --work-revisits to relate ready work to background starts in the first plan.
+Add --prioritize-launch to move a ready launch prerequisite already in the advisor's segment to its front.
 With --dispatch-advice start or pause the advisor can compare the ready work at that boundary.
 Use --dispatch-advice start-select to publish its ready-node choice at a reported start.
 The actor can reselect work before issuing any robot command.

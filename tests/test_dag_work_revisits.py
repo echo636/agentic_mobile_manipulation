@@ -1,5 +1,6 @@
 import json
 from copy import deepcopy
+from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock
@@ -329,9 +330,52 @@ class LaunchOptionsTests(unittest.TestCase):
         plan['revisits'][0]['start'] = 'previously_completed'
         self.assertEqual(work_revisits.launch_options(plan), {})
 
+    def test_promotes_only_an_existing_ready_member_and_preserves_the_graph(self):
+        plan = example()
+        plan['next'] = ['elsewhere', 'start', 'check']
+        advised, context = work_revisits.initial_segment(plan, prioritize_launch=False)
+        promoted, same_context = work_revisits.initial_segment(plan, prioritize_launch=True)
+        self.assertEqual(context, same_context)
+        self.assertEqual(advised['next'], ['elsewhere', 'start', 'check'])
+        self.assertEqual(promoted['next'], ['start', 'elsewhere', 'check'])
+        self.assertEqual(promoted['initial_segment_order']['advisor_next'], advised['next'])
+        self.assertEqual(advised['nodes'], promoted['nodes'])
+        for segment in (['elsewhere'], ['start', 'check']):
+            plan['next'] = segment
+            self.assertEqual(work_revisits.initial_segment(plan, prioritize_launch=False),
+                             work_revisits.initial_segment(plan, prioritize_launch=True))
+
 
 @unittest.skipUnless(PlanningSubagent, 'Requires the staged original DAG and MCP')
 class LaunchOptionsServerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_promoted_order_is_persisted_and_actor_can_still_choose_other_work(self):
+        from test_planning_subagent import response, rgb_result
+        from unittest.mock import Mock
+        graph = example()
+        graph['next'] = ['elsewhere', 'start']
+        with TemporaryDirectory() as folder:
+            request = Mock(return_value=response(graph))
+            planner = PlanningSubagent(instruction='Prepare the room.', model='test', effort='low',
+                                       request=request, output=folder, capabilities='public RGB')
+            self.addCleanup(planner.events.close)
+            planner.work_revisits = planner.show_launch_options = planner.prioritize_launch = True
+            upstream = AsyncMock()
+            upstream.list_tools.return_value.tools = [types.Tool(name='initialize', inputSchema={'type':'object'})]
+            upstream.call_tool.return_value = rgb_result(0)
+            server = await create_server(upstream, planner)
+            await server.call_tool('initialize', {})
+            result = await server.call_tool('plan_task', {'progress':'Initial view'})
+            first = json.loads(result[0].text)
+            self.assertEqual(first['next'], ['start', 'elsewhere'])
+            self.assertEqual(first['launch_options']['advisor_proposed_segment'], graph['next'])
+            saved = json.loads((Path(folder) / 'plan.json').read_text())
+            self.assertEqual(saved['next'], first['next'])
+            self.assertNotIn('launch_options', saved)
+            chosen = await server.call_tool('update_plan', {'active':'elsewhere', 'completed':[], 'progress':'Nearby.'})
+            self.assertEqual(json.loads(chosen[0].text)['active'], 'elsewhere')
+            request.assert_called_once()
+            upstream.call_tool.assert_awaited_once()
+
     async def test_first_successful_plan_returns_choices_only_to_actor(self):
         from test_planning_subagent import response, rgb_result
         from unittest.mock import Mock
