@@ -15,6 +15,8 @@ Pass --work-revisits to retain the advisor's estimated process windows across DA
 Pass --inline-work-update to select the next ready node with its first act or look call.
 Pass --reopen-reference with RGB history and evidence feedback to compare a prior
 camera image when an opening visibly reverses a close in the same view.
+Pass --review-reopened-work with --reopen-reference and --work-revisits to ask the
+advisor to compare that earlier image with the current view at a selected DAG inspection.
 Use --robot-camera when staging a motor for robot-visible feedback. This selects the
 settled RGB camera implementation and hides synthetic switch markers in that package.
 Use --cell-route-clock for motors that account for a same-cell move between its actual endpoints.
@@ -71,7 +73,8 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'original_dag_work_evidence.patch', 'original_dag_feedback_help.patch',
                    'original_dag_active_work.patch', 'original_dag_reopen_dependencies.patch',
                    'original_dag_inline_work_update.patch', 'original_dag_reopen_reference.patch',
-                   'original_dag_work_revisits.patch', 'original_dag_navigation_review.patch']
+                   'original_dag_work_revisits.patch', 'original_dag_navigation_review.patch',
+                   'original_dag_reopened_work_review.patch']
     if cell_route_clock:
         if role != 'motor':
             raise ValueError('--cell-route-clock applies to the simulator motor')

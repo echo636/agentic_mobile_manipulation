@@ -38,11 +38,55 @@ class WorkEvidenceReview(unittest.IsolatedAsyncioTestCase):
             {'type': 'output_text', 'text': json.dumps(self.answer)}]}]}
         self.feedback = Feedback('evidence')
 
-    async def connect(self, enabled=True):
+    async def connect(self, enabled=True, **options):
         planner = PlanningSubagent(instruction='Deliver both items.', model='advisor', effort='xhigh',
                                    request=self.request, output=self.folder, capabilities='public cameras')
         self.addCleanup(planner.events.close)
-        return planner, await create_server(self.motor, planner, work_evidence_review=enabled)
+        return planner, await create_server(self.motor, planner, work_evidence_review=enabled, **options)
+
+    async def test_matched_reopen_at_selected_inspection_gets_one_advisory(self):
+        from test_action_evidence import cmd, packet
+        from test_reopen_reference import MIDDLE, scene
+        from manipulation_agent.agent.work_evidence import review_reopened_work
+        self.graph['revisits'] = [{'check': 'deliver', 'start': 'setup',
+                                   'inspection_evidence': 'Compare both materials in the opening.'}]
+        self.graph['execution']['completed'] = {'setup': {'work': 'Start the process'}}
+        (self.folder / 'plan.json').write_text(json.dumps(self.graph))
+        earlier = packet(0, front=scene(MIDDLE))
+        feedback = Feedback('evidence', reopen_reference=True)
+        feedback.receive('initialize', {}, earlier)
+        feedback.receive('act', cmd('close', 0), packet(1, front=scene()))
+        result = feedback.receive('act', cmd('open', 1), packet(2, front=scene(MIDDLE), poison=True))
+        self.motor.call_tool.return_value = result
+        args = cmd('open', 1)
+        baseline_planner, server = await self.connect(False)
+        self.assertEqual((await server.call_tool('act', args)).content[:len(result.content)], result.content)
+        self.request.assert_not_called()
+        planner, server = await self.connect(False, review_reopened_work=True)
+        reviewed = await server.call_tool('act', args)
+        self.assertEqual(reviewed.content[:len(result.content)], result.content)
+        opinion = json.loads(reviewed.content[-1].text)['planner_revisit_opinion']
+        self.assertEqual((opinion['revision'], opinion['before_close_revision']), (2, 0))
+        self.assertEqual(opinion['advisor_opinion'], self.answer)
+        payload = self.request.call_args.args[0]
+        self.assertNotIn('PRIVATE', json.dumps(payload))
+        originals = [p.data for p in result.content if p.type == 'image']
+        sent = [p['image_url'].partition(';base64,')[2] for p in payload['input'][0]['content']
+                if p['type'] == 'input_image']
+        self.assertEqual(sent, originals)
+        self.assertEqual(planner.plan, self.graph)
+        self.assertEqual(self.motor.call_tool.await_count, 2)
+        body = json.loads(result.content[0].text)
+        self.assertTrue(review_reopened_work(planner, 'act', args, body)['reused'])
+        for edit in ({'reference_context': None}, {'ok': False}, {'reference_image': None}):
+            self.assertIsNone(review_reopened_work(planner, 'act', args, {**body, **edit}))
+        self.assertIsNone(review_reopened_work(planner, 'act', {**args, 'revision': 0}, body))
+        self.assertIsNone(review_reopened_work(planner, 'look', args, body))
+        planner.plan['execution']['active'] = 'elsewhere'
+        self.assertIsNone(review_reopened_work(planner, 'act', args, body))
+        planner.plan['execution'].update(active='deliver', completed={})
+        self.assertIsNone(review_reopened_work(planner, 'act', args, body))
+        self.request.assert_called_once()
 
     async def test_review_is_optional_and_reuses_an_identical_public_packet(self):
         planner, baseline = await self.connect(False)

@@ -1,0 +1,63 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -167,6 +167,8 @@
+                    help='Restore prerequisites of remaining work when earlier work is reopened')
+     p.add_argument('--inline-work-update', action='store_true',
+                    help='Allow an actor-selected DAG handoff inside a single motor call')
++    p.add_argument('--review-reopened-work', action='store_true',
++                   help='Ask the advisor to compare delivered photos during an active DAG inspection')
+     p.add_argument('--navigation-review', action='store_true',
+                    help='Request observation advice after repeated navigation to visually similar views')
+     p.add_argument('--work-revisits', action='store_true',
+@@ -174,6 +176,8 @@
+     p.add_argument('--reopen-reference', action='store_true',
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
++    if args.review_reopened_work and not (args.reopen_reference and args.work_revisits):
++        p.error('--review-reopened-work requires --reopen-reference and --work-revisits')
+     if args.navigation_review and (not args.planner_model or args.action_feedback != 'evidence'):
+         p.error('--navigation-review requires a planning subagent and RGB evidence feedback')
+     if args.reopen_reference and (not args.planner_model or not args.rgb_reference_review or args.action_feedback != 'evidence'):
+@@ -257,7 +261,7 @@
+             work_checkpoints=args.work_checkpoints, work_evidence_review=args.work_evidence_review,
+             active_work_reminder=args.active_work_reminder, retain_work_dependencies=args.retain_work_dependencies,
+             inline_work_update=args.inline_work_update, work_revisits=args.work_revisits,
+-            navigation_review=args.navigation_review,
++            navigation_review=args.navigation_review, review_reopened_work=args.review_reopened_work,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -11,7 +11,8 @@
+ from .clients.planner import CodexPlannerRequest
+ 
+ 
+-async def create_server(session, planner, *, review=None, navigation_review=None, work_evidence_review=False, inline_work_update=False):
++async def create_server(session, planner, *, review=None, navigation_review=None, work_evidence_review=False,
++                        inline_work_update=False, review_reopened_work=False):
+     from mcp import types
+     from mcp.server.fastmcp import FastMCP
+     from mcp.server.fastmcp.tools import Tool
+@@ -96,6 +97,13 @@
+                         if advice and (planner.observation or {}).get('revision') == advice['revision']:
+                             result = result.model_copy(update={'content': [*result.content, types.TextContent(
+                                 type='text', text=json.dumps({'planner_observation_advice': advice}))]})
++                if review_reopened_work and name == 'act' and arguments.get('primitive') == 'open':
++                    from .agent.work_evidence import review_reopened_work as compare_revisit
++                    body = json.loads(result.content[0].text)
++                    opinion = await asyncio.to_thread(compare_revisit, planner, name, arguments, body)
++                    if opinion and (planner.observation or {}).get('revision') == opinion['revision']:
++                        result = result.model_copy(update={'content': [*result.content, types.TextContent(
++                            type='text', text=json.dumps({'planner_revisit_opinion': opinion}))]})
+                 if navigation_review and name in {'act', 'look'}:
+                     body = json.loads(result.content[0].text)
+                     claim = navigation_review.claim(name, arguments, body)
+@@ -167,6 +175,7 @@
+                     from .agent.navigation_review import NavigationReview
+                     navigation_review = NavigationReview(planner)
+                 server = await create_server(session, planner, review=review, navigation_review=navigation_review,
++                                             review_reopened_work=config.get('review_reopened_work', False),
+                                              work_evidence_review=config.get('work_evidence_review', False),
+                                              inline_work_update=config.get('inline_work_update', False))
+                 await server.run_stdio_async()

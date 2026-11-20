@@ -23,6 +23,15 @@ REVIEW_INSTRUCTION = (
     "A command or a prior claim alone does not establish its effect. You cannot act or change the plan."
 )
 
+REVISIT_INSTRUCTION = (
+    "Review the requested state change at this scheduled inspection. Compare the subject in the earlier "
+    "robot photo before closing with the latest robot views after opening. Identify what is visible in "
+    "both, which features were already present, and what changed. If you cannot establish the identity, "
+    "quantity or requested change, report unresolved. Give one feasible next observation or action and "
+    "the evidence the actor could obtain from it. Treat the plan and its time estimates as hypotheses. "
+    "The actor controls the robot and decides whether to keep the work pending."
+)
+
 REVIEW_TOOL = {
     'name': 'review_work',
     'description': "Ask the existing planning advisor for an independent reading of a DAG work claim "
@@ -43,6 +52,41 @@ ANSWER = {'type': 'object', 'additionalProperties': False, 'properties': {
 
 
 def review_work(planner, id, revision, evidence):
+    return _review(planner, id, revision, evidence)
+
+
+def review_reopened_work(planner, name, arguments, body):
+    """Review a selected DAG inspection only when a matched earlier photo was delivered."""
+    if (name != 'act' or arguments.get('primitive') != 'open' or body.get('ok') is not True
+            or not body.get('reference_context') or not body.get('evidence_id')):
+        return None
+    observation = body.get('observation') or {}
+    revision = observation.get('revision')
+    reference = body.get('reference_image') or {}
+    earlier = reference.get('revision')
+    if (type(revision) is not int or type(arguments.get('revision')) is not int
+            or arguments['revision'] + 1 != revision or type(earlier) is not int or not 0 <= earlier < revision):
+        return None
+    pictures = planner.labeled_frames
+    if (len(pictures) != len(observation.get('images', [])) + 1
+            or len(planner.images) != len(pictures) or pictures[-1][0] != reference.get('image')):
+        return None
+    plan = planner.plan or {}
+    execution = plan.get('execution', {})
+    active = execution.get('active')
+    revisit = next((row for row in plan.get('revisits', [])
+                    if row['check'] == active and row['start'] in execution.get('completed', {})), None)
+    if revisit is None:
+        return None
+    comparison = {'before_close_revision': earlier, 'after_open_revision': revision,
+                  'planned_observation': revisit['inspection_evidence']}
+    result = _review(planner, active, revision, 'The requested state change has occurred.', comparison)
+    if result['ok']:
+        return {**result, 'before_close_revision': earlier}
+    return None
+
+
+def _review(planner, id, revision, evidence, comparison=None):
     observation = planner.observation
     if type(revision) is not int or not observation or revision != observation.get('revision') or not planner.images:
         return {'ok': False, 'error': 'A current RGB revision is required.'}
@@ -60,28 +104,34 @@ def review_work(planner, id, revision, evidence):
                   for row in planner.feedback]}
     if planner.elapsed_robot_seconds is not None:
         packet['elapsed_robot_seconds'] = planner.elapsed_robot_seconds
+    if comparison:
+        packet['comparison'] = comparison
     content = [{'type': 'input_text', 'text': json.dumps(packet, ensure_ascii=False)}]
     for (_, label), frame in zip(planner.labeled_frames, planner.images, strict=True):
         content.extend([{'type': 'input_text', 'text': label}, {'type': 'input_image',
                         'image_url': f'data:{frame.mimeType};base64,{frame.data}', 'detail': 'original'}])
     content.extend(planner.selection_context)
     payload = {'model': planner.model, 'reasoning': {'effort': planner.effort}, 'store': False,
-               'instructions': REVIEW_INSTRUCTION, 'input': [{'role': 'user', 'content': content}],
+               'instructions': REVISIT_INSTRUCTION if comparison else REVIEW_INSTRUCTION,
+               'input': [{'role': 'user', 'content': content}],
                'text': {'format': {'type': 'json_schema', 'name': 'work_evidence', 'strict': True, 'schema': ANSWER}}}
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     # Different MCP transports can resume the same episode. Serialize advisory requests here
     # so an identical packet and claim can reuse the paid answer after a reconnect.
-    cache = planner.output / 'last_work_review.json'
+    event = 'reopened_work_review' if comparison else 'work_review'
+    cache = planner.output / f'last_{event}.json'
     with cache.with_suffix('.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         previous = json.loads(cache.read_text()) if cache.is_file() else {}
         ref = {'node': id, 'revision': revision, 'request_sha256': digest}
+        if comparison:
+            ref['before_close_revision'] = comparison['before_close_revision']
         if previous.get('request_sha256') == digest:
             result = previous['result']
-            planner.events.append({'at': now(), 'kind': 'work_review_reused', **ref})
+            planner.events.append({'at': now(), 'kind': event + '_reused', **ref})
             return {**result, 'node': id, 'reused': True}
         ref['call_id'] = str(uuid.uuid4())
-        planner.events.append({'at': now(), 'kind': 'work_review_request', 'claim': packet['claim'], **ref})
+        planner.events.append({'at': now(), 'kind': event + '_request', 'claim': packet['claim'], **ref})
         start = time.monotonic()
         try:
             response = planner.request(payload)
@@ -93,11 +143,11 @@ def review_work(planner, id, revision, evidence):
                     (answer['decision'] != 'supported' and not answer['next_observation'].strip())):
                 raise ValueError('Invalid advisory answer')
         except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
-            planner.events.append({'at': now(), 'kind': 'work_review_error', 'error_type': type(exc).__name__,
+            planner.events.append({'at': now(), 'kind': event + '_error', 'error_type': type(exc).__name__,
                                    'latency_seconds': time.monotonic() - start, **ref})
             return {'ok': False, 'error': 'The advisor returned no usable observation review.'}
         result = {'ok': True, 'node': id, 'revision': revision, 'advisor_opinion': answer, 'reused': False}
-        planner.events.append({'at': now(), 'kind': 'work_review_response', 'answer': answer,
+        planner.events.append({'at': now(), 'kind': event + '_response', 'answer': answer,
                                'latency_seconds': time.monotonic() - start, 'usage': response.get('usage'), **ref})
         write_json(cache, {'request_sha256': digest, 'result': result})
         return result

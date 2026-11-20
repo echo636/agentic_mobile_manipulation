@@ -63,3 +63,12 @@ from before that close alongside the current views. Inspection of the same
 snapshot keeps the comparison visible. Moving on to a new observation retires
 it, and an explicit historical request takes precedence. Only current images
 can supply action targets. The option defaults to off.
+
+With `--work-revisits`, the advisor can link a start node to an inspection and
+suggest independent work between them. Add `--review-reopened-work` and
+`--reopen-reference` to request a visual comparison when the actor opens a
+fixture during that selected inspection. The actor must have reported the
+start, and the RGB wrapper must have matched the opening to an earlier close.
+The advisor receives the same earlier photograph and current views as the
+actor. Its opinion accompanies the opening receipt. The actor chooses the
+next command and decides when to report the work complete.
