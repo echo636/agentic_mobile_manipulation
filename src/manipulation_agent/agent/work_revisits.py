@@ -85,5 +85,9 @@ def context(plan, clock, revision):
         if (anchor and type(revision) is int and type(anchor['revision']) is int and revision >= anchor['revision']
                 and _reading(clock) and _reading(anchor['robot_s']) and clock >= anchor['robot_s']):
             row['robot_s_since_start_report'] = round(clock - anchor['robot_s'], 1)
+            if anchor.get('public_start_work_requests'):
+                from .start_work_clock import CLOCK_BASIS
+                row['public_start_work_requests'] = anchor['public_start_work_requests']
+                row['clock_basis'] = CLOCK_BASIS
         rows.append(row)
     return {'advisor_revisit_estimates': rows} if rows else {}
