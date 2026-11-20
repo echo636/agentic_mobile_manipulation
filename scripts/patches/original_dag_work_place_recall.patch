@@ -1,0 +1,87 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -167,6 +167,8 @@
+                    help='Restore prerequisites of remaining work when earlier work is reopened')
+     p.add_argument('--inline-work-update', action='store_true',
+                    help='Allow an actor-selected DAG handoff inside a single motor call')
++    p.add_argument('--work-place-recall', choices=('index', 'photo'),
++                   help='Keep the last selected placement view with immediately reported DAG work')
+     p.add_argument('--dispatch-advice', choices=('start', 'pause'),
+                    help='Consult on a ready-work choice at a reported start or a pause with pending work')
+     p.add_argument('--review-reopened-work', action='store_true',
+@@ -178,6 +180,8 @@
+     p.add_argument('--reopen-reference', action='store_true',
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
++    if args.work_place_recall and not (args.planner_model and args.rgb_reference_review and args.action_feedback == 'evidence'):
++        p.error('--work-place-recall requires the planning subagent, RGB history and evidence feedback')
+     if args.dispatch_advice and (not args.planner_model or args.action_feedback != 'evidence'):
+         p.error('--dispatch-advice requires a planning subagent and RGB evidence feedback')
+     if args.dispatch_advice == 'start' and not args.work_revisits:
+@@ -268,7 +272,7 @@
+             active_work_reminder=args.active_work_reminder, retain_work_dependencies=args.retain_work_dependencies,
+             inline_work_update=args.inline_work_update, work_revisits=args.work_revisits,
+             navigation_review=args.navigation_review, review_reopened_work=args.review_reopened_work,
+-            dispatch_advice=args.dispatch_advice,
++            dispatch_advice=args.dispatch_advice, work_place_recall=args.work_place_recall,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -97,6 +97,11 @@
+                     # action feedback, structured content and error flags.
+                     result = result.model_copy(update={'content': [*result.content,
+                         types.TextContent(type='text', text=json.dumps({'plan_execution': context}))]})
++                if planner.work_place_recall and name == 'act':
++                    from .agent.work_place_recall import grasp_context
++                    extra = grasp_context(planner, arguments, result, planner.work_place_recall)
++                    if extra:
++                        result = result.model_copy(update={'content': [*result.content, *extra]})
+                 if review and name in {'act', 'look'}:
+                     body = json.loads(result.content[0].text)
+                     if review.claim(name, arguments, body):
+@@ -163,6 +168,7 @@
+                 effort=config.get('effort'), request=request, output=config['output'],
+                 capabilities=capabilities, actor_authored=actor_authored)
+             try:
++                planner.work_place_recall = config.get('work_place_recall')
+                 planner.work_revisits = config.get('work_revisits', False)
+                 planner.active_work_reminder = config.get('active_work_reminder', False)
+                 planner.retain_work_dependencies = config.get('retain_work_dependencies', False)
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -134,11 +134,13 @@
+         self.active_work_reminder = False
+         self.retain_work_dependencies = False
+         self.work_revisits = False
++        self.work_place_recall = None
+ 
+     def observe(self, name, arguments, result):
+         """Receive only the same MCP reply as the actor, including actual pixels."""
+         body = next((json.loads(part.text) for part in result.content
+                      if part.type == 'text' and part.text.startswith('{')), {})
++        before = (self.observation, self.images) if self.work_place_recall and self.observation else None
+         if 'hand' in body:
+             self.hand = body['hand']
+         error = body.get('error')
+@@ -161,6 +163,9 @@
+             if len(images) != len(frames) or not images:
+                 raise ValueError('RGB metadata arrived without matching image content')
+             self.observation, self.images, self.labeled_frames = observation, images, frames
++        if self.work_place_recall and name == 'act' and before:
++            from .work_place_recall import capture
++            capture(self, arguments, result, before)
+         if name in {'act', 'look'}:
+             active = (self.plan or {}).get('execution', {}).get('active')
+             self.feedback.append({'tool': name, 'arguments': arguments,
+@@ -237,6 +242,9 @@
+         if self.work_revisits:
+             work_revisits.advance(plan, done, set(edited) | set(changes['remove']), self.elapsed_robot_seconds, revision)
+             revisit_context = work_revisits.context(plan, self.elapsed_robot_seconds, revision)
++        if self.work_place_recall and done:
++            from .work_place_recall import bind_completion
++            bind_completion(self, done, edited, evidence)
+         write_json(self.output / 'plan.json', plan)
+         self.plan = plan
+         self.events.append({'at': now(), 'kind': 'plan_execution_update', 'revision': revision,

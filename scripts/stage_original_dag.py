@@ -13,6 +13,7 @@ Pass --retain-work-dependencies to restore declared prerequisites after the acto
 Pass --navigation-review to request advisor feedback on repeated visually similar navigation.
 Pass --work-revisits to retain the advisor's estimated process windows across DAG handoffs.
 With --dispatch-advice start or pause the advisor can compare the ready work at that boundary.
+Pass --work-place-recall index or photo to return earlier actor-reported placement selections after grasps.
 Pass --inline-work-update to select the next ready node with its first act or look call.
 Pass --reopen-reference with RGB history and evidence feedback to compare a prior
 camera image when an opening visibly reverses a close in the same view.
@@ -68,6 +69,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
         additions.append(Path('src/manipulation_agent/agent/reopen_reference.py'))
         additions.append(Path('src/manipulation_agent/agent/work_revisits.py'))
         additions.append(Path('src/manipulation_agent/agent/dispatch_advice.py'))
+        additions.append(Path('src/manipulation_agent/agent/work_place_recall.py'))
         additions.append(Path('src/manipulation_agent/agent/navigation_review.py'))
         additions.append(Path('src/manipulation_agent/tools/feedback_help.py'))
         patches = ['original_dag_sensor_clock.patch', 'original_dag_review.patch',
@@ -76,7 +78,8 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'original_dag_active_work.patch', 'original_dag_reopen_dependencies.patch',
                    'original_dag_inline_work_update.patch', 'original_dag_reopen_reference.patch',
                    'original_dag_work_revisits.patch', 'original_dag_navigation_review.patch',
-                   'original_dag_reopened_work_review.patch', 'original_dag_dispatch_advice.patch']
+                   'original_dag_reopened_work_review.patch', 'original_dag_dispatch_advice.patch',
+                   'original_dag_work_place_recall.patch']
     if cell_route_clock:
         if role != 'motor':
             raise ValueError('--cell-route-clock applies to the simulator motor')
