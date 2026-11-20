@@ -1,0 +1,41 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -175,6 +175,8 @@
+                    help='Consult on a start or pause; start-select assigns the advisor choice before robot motion')
+     p.add_argument('--review-reopened-work', action='store_true',
+                    help='Ask the advisor to compare delivered photos during an active DAG inspection')
++    p.add_argument('--navigation-review-history', action='store_true',
++                   help='Consult after recurrent four-view observations during the same navigation work')
+     p.add_argument('--navigation-review', action='store_true',
+                    help='Request observation advice after repeated navigation to visually similar views')
+     p.add_argument('--work-revisits', action='store_true',
+@@ -192,7 +194,7 @@
+         p.error('--dispatch-advice start and start-select require --work-revisits')
+     if args.review_reopened_work and not (args.reopen_reference and args.work_revisits):
+         p.error('--review-reopened-work requires --reopen-reference and --work-revisits')
+-    if args.navigation_review and (not args.planner_model or args.action_feedback != 'evidence'):
++    if (args.navigation_review or args.navigation_review_history) and (not args.planner_model or args.action_feedback != 'evidence'):
+         p.error('--navigation-review requires a planning subagent and RGB evidence feedback')
+     if args.reopen_reference and (not args.planner_model or not args.rgb_reference_review or args.action_feedback != 'evidence'):
+         p.error('--reopen-reference requires an original planning subagent, RGB history and evidence feedback')
+@@ -275,7 +277,8 @@
+             work_checkpoints=args.work_checkpoints, work_evidence_review=args.work_evidence_review,
+             active_work_reminder=args.active_work_reminder, retain_work_dependencies=args.retain_work_dependencies,
+             inline_work_update=args.inline_work_update, work_revisits=args.work_revisits,
+-            navigation_review=args.navigation_review, review_reopened_work=args.review_reopened_work,
++            navigation_review=args.navigation_review or args.navigation_review_history,
++            navigation_review_history=args.navigation_review_history, review_reopened_work=args.review_reopened_work,
+             dispatch_advice=args.dispatch_advice, work_place_recall=args.work_place_recall,
+             start_work_clock=args.start_work_clock,
+             plan_observable_progress=args.plan_observable_progress,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -200,7 +200,7 @@
+                 navigation_review = None
+                 if config.get('navigation_review'):
+                     from .agent.navigation_review import NavigationReview
+-                    navigation_review = NavigationReview(planner)
++                    navigation_review = NavigationReview(planner, history=config.get('navigation_review_history', False))
+                 server = await create_server(session, planner, review=review, navigation_review=navigation_review,
+                                              dispatch_advice=config.get('dispatch_advice'),
+                                              review_reopened_work=config.get('review_reopened_work', False),

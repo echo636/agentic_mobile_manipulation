@@ -13,12 +13,36 @@ from .subagent_review import AccessReview
 
 VIEWS = ('front', 'right', 'back', 'left')
 GUIDANCE = """Review the actor's recent navigation attempts against its selected work. The four camera views have remained similar across several requests. Compare the earlier and current images. Explain a visible cue that distinguishes plausible interpretations and propose a feasible observation or action that would test one. Say how the result would change the next decision. Treat the actor's description of its location and intended destination as hypotheses. You have the same robot observations as the actor and cannot move it or edit its plan."""
+HISTORY_GUIDANCE = GUIDANCE.replace('have remained similar across several requests',
+                                    'resemble earlier views during the same work')
 
 
 class NavigationReview:
-    def __init__(self, planner):
+    def __init__(self, planner, *, history=False):
         self.planner = planner
-        self.path = planner.output / 'navigation_review_state.json'
+        self.history = history
+        self.path = planner.output / ('navigation_history_state.json' if history else 'navigation_review_state.json')
+
+    def repeated_views(self, old, revision, sample):
+        """Compare a navigation view to earlier ones in the same uninterrupted work."""
+        work = (self.planner.plan or {}).get('execution', {}).get('active')
+        state = {'last': revision}
+        if not sample or not work:
+            return state, None
+        continuing = old.get('last') == revision - 1 and old.get('work') == work
+        if continuing and old.get('reviewed'):
+            return {**state, 'work': work, 'reviewed': True}, None
+        earlier = old.get('samples', [])[-7:] if continuing else []
+        current = {'revision': revision, **sample}
+        state.update(work=work, samples=[*earlier, current])
+        if len(earlier) < 3:
+            return state, None
+        matches = [row for row in earlier if all(
+            distance(row['signatures'][view], sample['signatures'][view]) <= 8 for view in VIEWS)]
+        if len(matches) < 2:
+            return state, None
+        revisions = [row['revision'] for row in matches] + [revision]
+        return {'last': revision, 'work': work, 'reviewed': True}, (revisions, matches[0])
 
     def sample(self, observation):
         frames = observation['images']
@@ -57,6 +81,10 @@ class NavigationReview:
             last = old.get('last', -1)
             if last >= revision:
                 return None
+            if self.history:
+                state, claim = self.repeated_views(old, revision, sample)
+                write_json(self.path, state)
+                return claim
             state = {'last': revision}
             claim = None
             if sample:
@@ -72,12 +100,15 @@ class NavigationReview:
         return claim
 
     def advise(self, body, claim):
-        first, anchor = claim
+        source, anchor = claim
+        revisions = source if self.history else list(range(source, source + 4))
+        first = revisions[0]
         earlier = [{'type': 'input_text', 'text':
                     f'Earlier robot RGB after navigation, revision {first}. Left to right: front, right, back, left.'},
                    {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + anchor['strip'],
                     'detail': 'original'}]
         return AccessReview(self.planner).advise(
-            body, evidence={'similar_navigation_revisions': list(range(first, first + 4)),
+            body, evidence={'similar_navigation_revisions': revisions,
                             'earlier_rgb_sha256': anchor['images']},
-            earlier_images=earlier, guidance=GUIDANCE, event='navigation_review')
+            earlier_images=earlier, guidance=HISTORY_GUIDANCE if self.history else GUIDANCE,
+            event='navigation_review')

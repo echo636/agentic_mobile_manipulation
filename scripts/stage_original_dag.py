@@ -11,6 +11,7 @@ Pass --work-evidence-review to let the actor request a second reading of a compl
 Pass --active-work-reminder to repeat the selected node's description alongside each action reply.
 Pass --retain-work-dependencies to restore declared prerequisites after the actor reopens work.
 Pass --navigation-review to request advisor feedback on repeated visually similar navigation.
+Pass --navigation-review-history to compare up to eight successive navigation views under the same work.
 Pass --work-revisits to retain the advisor's estimated process windows across DAG handoffs.
 With --dispatch-advice start or pause the advisor can compare the ready work at that boundary.
 Use --dispatch-advice start-select to publish its ready-node choice at a reported start.
@@ -84,7 +85,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'original_dag_work_revisits.patch', 'original_dag_navigation_review.patch',
                    'original_dag_reopened_work_review.patch', 'original_dag_dispatch_advice.patch',
                    'original_dag_work_place_recall.patch', 'original_dag_start_work_clock.patch',
-                   'original_dag_dispatch_selection.patch']
+                   'original_dag_dispatch_selection.patch', 'original_dag_navigation_history.patch']
     if cell_route_clock:
         if role != 'motor':
             raise ValueError('--cell-route-clock applies to the simulator motor')

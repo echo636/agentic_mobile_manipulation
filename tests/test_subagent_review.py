@@ -84,7 +84,8 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
             feedback.invalidate()
             self.assertIsNone(Feedback('evidence', path).observation)
 
-    async def replay(self, use_review, *, changed=False, provider_error=False, secret='private-A', navigation=False):
+    async def replay(self, use_review, *, changed=False, provider_error=False, secret='private-A',
+                     navigation=False, navigation_history=False, alternating=False):
         with tempfile.TemporaryDirectory() as folder:
             policy_calls, actual, receipts, advice = [], [], [], []
             graph = {'nodes':[{'id':'one','work':'Verify storage','after':[]}], 'next':['one'], 'memory':[]}
@@ -103,6 +104,8 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
                 i = len(actual)
                 actual.append(name)
                 intensity = (20 + i * 31) % 255 if changed else (20 if navigation or i % 2 == 0 else 208)
+                if alternating:
+                    intensity = 20 if i % 2 == 0 else 208
                 return feedback.receive(name,args,camera(i,intensity,secret))
             upstream=SimpleNamespace(list_tools=AsyncMock(return_value=types.ListToolsResult(
                 tools=[types.Tool(**entry) for entry in tool_specs('basic-skills')])),call_tool=motor)
@@ -110,7 +113,8 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
             options = {}
             if navigation and use_review:
                 from manipulation_agent.agent.navigation_review import NavigationReview
-                options['navigation_review'] = NavigationReview(planner)
+                options['navigation_review'] = (NavigationReview(planner, history=True)
+                                                if navigation_history else NavigationReview(planner))
             server=await create_server(upstream,planner,review=review,**options)
             await server.call_tool('initialize',{})
             await server.call_tool('plan_task',{'progress':'Start.'})
@@ -137,7 +141,8 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(retry.claim('act',args,receipts[-1]))
                 self.assertFalse(retry.claim('act',{'primitive':'close','revision':3},receipts[3]))
             if navigation and use_review:
-                self.assertIsNone(NavigationReview(planner).claim('act',args,receipts[-1]))
+                retry = NavigationReview(planner, history=True) if navigation_history else NavigationReview(planner)
+                self.assertIsNone(retry.claim('act',args,receipts[-1]))
             planner.events.close()
             return policy_calls, receipts, advice
 
@@ -155,6 +160,19 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
         for enabled, changing in ((False, False), (True, True)):
             other_calls, _, other_advice = await self.replay(enabled, navigation=True, changed=changing)
             self.assertEqual((len(other_calls), other_advice), (1, []))
+
+    async def test_same_work_history_reports_only_matching_navigation_photos(self):
+        from manipulation_agent.agent.navigation_review import NavigationReview
+        if 'history' not in signature(NavigationReview).parameters:
+            self.skipTest('Run on a history-enabled staged actor')
+        _, _, consecutive = await self.replay(True, navigation=True, alternating=True)
+        self.assertEqual(consecutive, [])
+        calls, _, reviews = await self.replay(True, navigation=True, navigation_history=True, alternating=True)
+        self.assertEqual(reviews, [5])
+        packet = calls[-1]['input'][0]['content']
+        self.assertEqual(json.loads(packet[0]['text'])['similar_navigation_revisions'], [1, 3, 5])
+        self.assertIn('revision 1', packet[1]['text'])
+        self.assertNotIn('private-A', json.dumps(packet))
 
     async def test_rising_edge_adds_one_tool_free_review_and_no_robot_action(self):
         calls, _, advice=await self.replay(True)
