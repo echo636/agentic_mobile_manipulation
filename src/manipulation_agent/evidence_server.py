@@ -134,10 +134,13 @@ def planner_parts(result):
 
 
 class Feedback:
-    def __init__(self, mode, path=None):
+    def __init__(self, mode, path=None, *, reopen_reference=False):
         if mode not in ('sensor_only', 'evidence'):
             raise ValueError('Unknown action feedback mode')
         self.enabled = mode == 'evidence'
+        self.reopen_reference = self.enabled and reopen_reference
+        self.last_close = None
+        self.last_comparison = None
         self.path = Path(path) if path else None
         self.current = {}
         self.observation = None
@@ -149,6 +152,9 @@ class Feedback:
             self.elapsed_robot_seconds = elapsed_seconds(state.get('elapsed_robot_seconds'))
             self.current = {f['image_ref']: f for f in state['current']}
             self.memory = EvidenceMemory(state['memory'])
+            if self.reopen_reference:
+                self.last_close = state.get('last_close')
+                self.last_comparison = state.get('last_comparison')
 
     def persist(self):
         if not self.path:
@@ -157,9 +163,13 @@ class Feedback:
         fd, name = tempfile.mkstemp(dir=self.path.parent)
         try:
             with os.fdopen(fd, 'w') as out:
-                json.dump(dict(observation=self.observation, current=list(self.current.values()),
-                               memory=self.memory.state(), elapsed_robot_seconds=self.elapsed_robot_seconds),
-                          out, separators=(',', ':'))
+                state = dict(observation=self.observation, current=list(self.current.values()),
+                             memory=self.memory.state(), elapsed_robot_seconds=self.elapsed_robot_seconds)
+                if self.last_close:
+                    state['last_close'] = self.last_close
+                if self.last_comparison:
+                    state['last_comparison'] = self.last_comparison
+                json.dump(state, out, separators=(',', ':'))
             os.replace(name, self.path)
         finally:
             Path(name).unlink(missing_ok=True)
@@ -195,6 +205,8 @@ class Feedback:
         self.observation = None
         self.elapsed_robot_seconds = None
         self.memory = EvidenceMemory()
+        self.last_close = None
+        self.last_comparison = None
         self.persist()
 
     def invalidate(self, code='observation_unavailable'):
@@ -229,12 +241,22 @@ class Feedback:
         if prev is not None and rev < prev:
             return self.render({'ok': False, 'error': {'code': 'stale_observation'}, 'observation': self.observation})
         hand = public_hand(raw)
+        key = receipt_id(name, args, obs)
+        if obs != self.observation:
+            self.last_comparison = None
         if rev != prev:
             if (name in ('act', 'look') and self.enabled and prev is not None and
                     args.get('revision') == prev and rev == prev + 1 and body['ok']):
                 self.memory.action(args.get('primitive', name), args.get('target'), self.current, current, prev, hand)
+                if self.reopen_reference:
+                    from .agent.reopen_reference import access_reference
+                    self.last_close, prior = access_reference(self.last_close, args.get('primitive'),
+                        args.get('target'), self.current, current, prev)
+                    if prior:
+                        self.last_comparison = {'receipt': key, 'revision': prior['revision'], 'frame': prior['frame']}
             else:
                 self.memory = EvidenceMemory()
+                self.last_close = None
         self.memory.observation(hand)
         # A crop or replay of this packet has the same sensor timestamp. Never
         # carry a reading onto a new revision or a different set of camera frames.
@@ -246,7 +268,13 @@ class Feedback:
         self.current = {f['image_ref']: f for f in current}
         self.observation = obs
         body['observation'] = obs
-        body['evidence_id'] = receipt_id(name, args, obs)
+        body['evidence_id'] = key
+        if self.last_comparison and self.last_comparison['receipt'] == key:
+            frame = self.last_comparison['frame']
+            history = [frame]
+            reference = {'revision': self.last_comparison['revision'], 'image': {k: frame[k] for k in FRAME_KEYS}}
+            body['reference_context'] = ('Earlier camera image before your close request. A similar region changed '
+                'in reverse. Compare the subject in both views before reporting a change.')
         if reference:
             body['reference_image'] = reference
         self.persist()
@@ -279,7 +307,7 @@ async def create_server(session, config):
         async with lock:
             with state.with_suffix('.lock').open('a') as lock_file:
                 await asyncio.to_thread(fcntl.flock, lock_file, fcntl.LOCK_EX)
-                yield Feedback(config['mode'], state)
+                yield Feedback(config['mode'], state, reopen_reference=config.get('reopen_reference', False))
 
     def wrap(name):
         async def invoke(**args):

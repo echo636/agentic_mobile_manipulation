@@ -1,0 +1,124 @@
+--- a/src/manipulation_agent/evidence_server.py
++++ b/src/manipulation_agent/evidence_server.py
+@@ -134,10 +134,13 @@ def planner_parts(result):
+ 
+ 
+ class Feedback:
+-    def __init__(self, mode, path=None):
++    def __init__(self, mode, path=None, *, reopen_reference=False):
+         if mode not in ('sensor_only', 'evidence'):
+             raise ValueError('Unknown action feedback mode')
+         self.enabled = mode == 'evidence'
++        self.reopen_reference = self.enabled and reopen_reference
++        self.last_close = None
++        self.last_comparison = None
+         self.path = Path(path) if path else None
+         self.current = {}
+         self.observation = None
+@@ -149,6 +152,9 @@ class Feedback:
+             self.elapsed_robot_seconds = elapsed_seconds(state.get('elapsed_robot_seconds'))
+             self.current = {f['image_ref']: f for f in state['current']}
+             self.memory = EvidenceMemory(state['memory'])
++            if self.reopen_reference:
++                self.last_close = state.get('last_close')
++                self.last_comparison = state.get('last_comparison')
+ 
+     def persist(self):
+         if not self.path:
+@@ -157,9 +163,13 @@ class Feedback:
+         fd, name = tempfile.mkstemp(dir=self.path.parent)
+         try:
+             with os.fdopen(fd, 'w') as out:
+-                json.dump(dict(observation=self.observation, current=list(self.current.values()),
+-                               memory=self.memory.state(), elapsed_robot_seconds=self.elapsed_robot_seconds),
+-                          out, separators=(',', ':'))
++                state = dict(observation=self.observation, current=list(self.current.values()),
++                             memory=self.memory.state(), elapsed_robot_seconds=self.elapsed_robot_seconds)
++                if self.last_close:
++                    state['last_close'] = self.last_close
++                if self.last_comparison:
++                    state['last_comparison'] = self.last_comparison
++                json.dump(state, out, separators=(',', ':'))
+             os.replace(name, self.path)
+         finally:
+             Path(name).unlink(missing_ok=True)
+@@ -195,6 +205,8 @@ class Feedback:
+         self.observation = None
+         self.elapsed_robot_seconds = None
+         self.memory = EvidenceMemory()
++        self.last_close = None
++        self.last_comparison = None
+         self.persist()
+ 
+     def invalidate(self, code='observation_unavailable'):
+@@ -229,12 +241,22 @@ class Feedback:
+         if prev is not None and rev < prev:
+             return self.render({'ok': False, 'error': {'code': 'stale_observation'}, 'observation': self.observation})
+         hand = public_hand(raw)
++        key = receipt_id(name, args, obs)
++        if obs != self.observation:
++            self.last_comparison = None
+         if rev != prev:
+             if (name in ('act', 'look') and self.enabled and prev is not None and
+                     args.get('revision') == prev and rev == prev + 1 and body['ok']):
+                 self.memory.action(args.get('primitive', name), args.get('target'), self.current, current, prev, hand)
++                if self.reopen_reference:
++                    from .agent.reopen_reference import access_reference
++                    self.last_close, prior = access_reference(self.last_close, args.get('primitive'),
++                        args.get('target'), self.current, current, prev)
++                    if prior:
++                        self.last_comparison = {'receipt': key, 'revision': prior['revision'], 'frame': prior['frame']}
+             else:
+                 self.memory = EvidenceMemory()
++                self.last_close = None
+         self.memory.observation(hand)
+         # A crop or replay of this packet has the same sensor timestamp. Never
+         # carry a reading onto a new revision or a different set of camera frames.
+@@ -246,7 +268,13 @@ class Feedback:
+         self.current = {f['image_ref']: f for f in current}
+         self.observation = obs
+         body['observation'] = obs
+-        body['evidence_id'] = receipt_id(name, args, obs)
++        body['evidence_id'] = key
++        if self.last_comparison and self.last_comparison['receipt'] == key:
++            frame = self.last_comparison['frame']
++            history = [frame]
++            reference = {'revision': self.last_comparison['revision'], 'image': {k: frame[k] for k in FRAME_KEYS}}
++            body['reference_context'] = ('Earlier camera image before your close request. A similar region changed '
++                'in reverse. Compare the subject in both views before reporting a change.')
+         if reference:
+             body['reference_image'] = reference
+         self.persist()
+@@ -279,7 +307,7 @@ async def create_server(session, config):
+         async with lock:
+             with state.with_suffix('.lock').open('a') as lock_file:
+                 await asyncio.to_thread(fcntl.flock, lock_file, fcntl.LOCK_EX)
+-                yield Feedback(config['mode'], state)
++                yield Feedback(config['mode'], state, reopen_reference=config.get('reopen_reference', False))
+ 
+     def wrap(name):
+         async def invoke(**args):
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -167,7 +167,11 @@
+                    help='Restore prerequisites of remaining work when earlier work is reopened')
+     p.add_argument('--inline-work-update', action='store_true',
+                    help='Allow an actor-selected DAG handoff inside a single motor call')
++    p.add_argument('--reopen-reference', action='store_true',
++                   help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
++    if args.reopen_reference and (not args.planner_model or not args.rgb_reference_review or args.action_feedback != 'evidence'):
++        p.error('--reopen-reference requires an original planning subagent, RGB history and evidence feedback')
+     if args.inline_work_update and not args.planner_model:
+         p.error('--inline-work-update requires --planner-model')
+     if args.retain_work_dependencies and not args.planner_model:
+@@ -220,7 +224,8 @@
+     if feedback_mode != 'off':
+         from manipulation_agent.agent.action_evidence import INSPECT_TOOL, SENSOR_INSTRUCTION, EVIDENCE_INSTRUCTION
+         feedback_path = (args.output / 'feedback_config.json').resolve()
+-        write_json(feedback_path, dict(mode=feedback_mode, state=str(args.output.resolve() / 'feedback_state.json'),
++        write_json(feedback_path, dict(mode=feedback_mode, reopen_reference=args.reopen_reference,
++                                       state=str(args.output.resolve() / 'feedback_state.json'),
+                                        upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json)))
+         args.mcp_command = args.planner_python
+         args.mcp_args_json = json.dumps(['-m', 'manipulation_agent.evidence_server', '--config', str(feedback_path)])
