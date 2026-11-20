@@ -1,0 +1,101 @@
+"""Request scheduling advice when the actor keeps issuing similar state-setting commands."""
+import base64
+import fcntl
+import io
+import json
+import math
+
+from PIL import Image
+
+from ..records import write_json
+from .action_evidence import distance, signature
+from .subagent_review import AccessReview
+
+
+CONTROLS = {'open', 'close', 'toggle_on', 'toggle_off'}
+GUIDANCE = (
+    "Several requests during the selected work used the same command at nearby image positions "
+    "in similar views. They may concern different controls. Use the robot's images, commands and "
+    "remaining DAG to assess what is still uncertain. Compare another observation with doing "
+    "independent ready work under the plausible states. Recommend one feasible next action, "
+    "its expected visible evidence and when to return or change course. Preserve outstanding "
+    "requirements. The actor chooses the work and controls every motion."
+)
+
+
+def selection(arguments, body):
+    """Identify the selected camera using a matched public before/after selection record."""
+    primitive = arguments.get('primitive')
+    if primitive not in CONTROLS:
+        return None
+    target = arguments.get('target') or {}
+    for row in (body.get('visual_evidence') or {}).get('rows', []):
+        source = row.get('original') or {}
+        if (source.get('primitive') != primitive or source.get('revision') != arguments.get('revision')
+                or source.get('image_ref') != target.get('image_ref') or source.get('point') != target.get('point')):
+            continue
+        current = row.get('current') or {}
+        view = source.get('view')
+        frame = next((f for f in body['observation']['images'] if f.get('view') == view
+                      and f.get('image_ref') == current.get('image_ref') and f.get('sha256') == current.get('sha256')), None)
+        point = target.get('point')
+        if (frame and isinstance(point, (list, tuple)) and len(point) == 2
+                and all(type(coord) in (int, float) and 0 <= coord <= 1 for coord in point)):
+            return dict(primitive=primitive, view=view, point=point, input_revision=source['revision']), frame
+    return None
+
+
+def advance(previous, revision, work, sample):
+    """Emit one opportunity within a continuous sequence of controls for the same work."""
+    if previous.get('last', -1) >= revision:
+        return previous, None
+    state = {'last': revision}
+    if not work or not sample:
+        return state, None
+    state['work'] = work
+    continuing = previous.get('last') == revision - 1 and previous.get('work') == work
+    if continuing and previous.get('reviewed'):
+        return {**state, 'reviewed': True}, None
+    history = previous.get('samples', [])[-4:] if continuing else []
+    matches = [old for old in history if old['primitive'] == sample['primitive'] and old['view'] == sample['view']
+               and math.dist(old['point'], sample['point']) <= .05 and distance(old['scene'], sample['scene']) <= 8]
+    if len(matches) < 2:
+        return {**state, 'samples': [*history, sample]}, None
+    claims = [{k:v for k,v in item.items() if k != 'scene'} for item in [*matches,sample]]
+    return {**state, 'reviewed': True}, claims
+
+
+class ControlReview:
+    def __init__(self, planner):
+        self.planner = planner
+        self.state = planner.output / 'control_review_state.json'
+
+    def claim(self, name, arguments, body):
+        obs = body.get('observation') or {}
+        revision = obs.get('revision')
+        if (name not in ('act', 'look') or type(revision) is not int or type(arguments.get('revision')) is not int
+                or revision != arguments['revision'] + 1 or obs.get('observation_mode') != 'rgb_only'
+                or revision != (self.planner.observation or {}).get('revision')):
+            return None
+        sample = None
+        if body.get('ok') is True and body.get('evidence_id') and (body.get('effect') or {}).get('status') == 'request_processed':
+            selected = selection(arguments, body)
+            if selected:
+                coords, frame = selected
+                for (metadata, _), part in zip(self.planner.labeled_frames, self.planner.images):
+                    if metadata['image_ref'] == frame['image_ref']:
+                        with Image.open(io.BytesIO(base64.b64decode(part.data))) as rgb:
+                            sample = {**coords, 'scene': signature(rgb)}
+                        break
+        work = (self.planner.plan or {}).get('execution', {}).get('active')
+        with self.state.with_suffix('.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            old = json.loads(self.state.read_text()) if self.state.is_file() else {}
+            new, matches = advance(old, revision, work, sample)
+            if new != old:
+                write_json(self.state, new)
+        return matches
+
+    def advise(self, body, matches):
+        return AccessReview(self.planner).advise(body, evidence={'similar_control_requests': matches},
+                                                 guidance=GUIDANCE, event='control_review')
