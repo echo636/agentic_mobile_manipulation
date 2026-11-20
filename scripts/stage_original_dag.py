@@ -10,6 +10,7 @@ Pass --work-checkpoints to retain actor-reported partial work across node switch
 Pass --work-evidence-review to let the actor request a second reading of a completion claim.
 Pass --active-work-reminder to repeat the selected node's description alongside each action reply.
 Pass --retain-work-dependencies to restore declared prerequisites after the actor reopens work.
+Pass --work-revisits to retain the advisor's estimated process windows across DAG handoffs.
 Pass --inline-work-update to select the next ready node with its first act or look call.
 Pass --reopen-reference with RGB history and evidence feedback to compare a prior
 camera image when an opening visibly reverses a close in the same view.
@@ -53,12 +54,14 @@ def stage(source, destination, role):
         additions.append(Path('src/manipulation_agent/agent/dag_dependencies.py'))
         additions.append(Path('src/manipulation_agent/agent/work_handoff.py'))
         additions.append(Path('src/manipulation_agent/agent/reopen_reference.py'))
+        additions.append(Path('src/manipulation_agent/agent/work_revisits.py'))
         additions.append(Path('src/manipulation_agent/tools/feedback_help.py'))
         patches = ['original_dag_sensor_clock.patch', 'original_dag_review.patch',
                    'original_dag_observable_progress.patch', 'original_dag_work_checkpoints.patch',
                    'original_dag_work_evidence.patch', 'original_dag_feedback_help.patch',
                    'original_dag_active_work.patch', 'original_dag_reopen_dependencies.patch',
-                   'original_dag_inline_work_update.patch', 'original_dag_reopen_reference.patch']
+                   'original_dag_inline_work_update.patch', 'original_dag_reopen_reference.patch',
+                   'original_dag_work_revisits.patch']
     # The archived custom-task bundle and its actors advertised a mandatory
     # grasp source. The catalog-task bundle already uses different wording.
     action_tool = Path('src/manipulation_agent/tools/action.py')

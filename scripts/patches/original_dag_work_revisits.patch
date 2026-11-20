@@ -1,0 +1,123 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -167,11 +167,15 @@
+                    help='Restore prerequisites of remaining work when earlier work is reopened')
+     p.add_argument('--inline-work-update', action='store_true',
+                    help='Allow an actor-selected DAG handoff inside a single motor call')
++    p.add_argument('--work-revisits', action='store_true',
++                   help='Keep advisor-estimated revisit windows and independent work visible to the actor')
+     p.add_argument('--reopen-reference', action='store_true',
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
+     if args.reopen_reference and (not args.planner_model or not args.rgb_reference_review or args.action_feedback != 'evidence'):
+         p.error('--reopen-reference requires an original planning subagent, RGB history and evidence feedback')
++    if args.work_revisits and not args.planner_model:
++        p.error('--work-revisits requires --planner-model')
+     if args.inline_work_update and not args.planner_model:
+         p.error('--inline-work-update requires --planner-model')
+     if args.retain_work_dependencies and not args.planner_model:
+@@ -248,7 +252,7 @@
+             actor_authored=args.actor_dag, subagent_review=args.subagent_review,
+             work_checkpoints=args.work_checkpoints, work_evidence_review=args.work_evidence_review,
+             active_work_reminder=args.active_work_reminder, retain_work_dependencies=args.retain_work_dependencies,
+-            inline_work_update=args.inline_work_update,
++            inline_work_update=args.inline_work_update, work_revisits=args.work_revisits,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+@@ -265,6 +269,9 @@
+             catalog = [*catalog, READ_PLAN_TOOL, UPDATE_PLAN_TOOL]
+         else:
+             instructions += ACTOR_INSTRUCTION
++            if args.work_revisits:
++                from manipulation_agent.agent import work_revisits
++                instructions += work_revisits.ACTOR_INSTRUCTION
+             if args.inline_work_update:
+                 from manipulation_agent.agent import work_handoff
+                 instructions += work_handoff.ACTOR_INSTRUCTION
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -137,6 +137,7 @@
+                 effort=config.get('effort'), request=request, output=config['output'],
+                 capabilities=capabilities, actor_authored=actor_authored)
+             try:
++                planner.work_revisits = config.get('work_revisits', False)
+                 planner.active_work_reminder = config.get('active_work_reminder', False)
+                 planner.retain_work_dependencies = config.get('retain_work_dependencies', False)
+                 review = None
+@@ -146,6 +147,9 @@
+                     review = AccessReview(planner)
+                 from .agent.subagent_review import optional_plan_guidance
+                 planner.plan_guidance += optional_plan_guidance(config)
++                if planner.work_revisits:
++                    from .agent.work_revisits import PLANNER_INSTRUCTION
++                    planner.plan_guidance += PLANNER_INSTRUCTION
+                 if config.get('work_checkpoints'):
+                     from .agent.work_checkpoints import PLANNER_INSTRUCTION
+                     planner.work_checkpoints = True
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -9,6 +9,7 @@
+ from pathlib import Path
+ import uuid
+ 
++from . import work_revisits
+ from .dag_dependencies import carried_dependencies, remaining_dependencies
+ from ..observations.boundary import labeled_rgb_images
+ from ..records import JsonlAppend, now, write_json
+@@ -132,6 +135,7 @@
+         self.work_checkpoints = False
+         self.active_work_reminder = False
+         self.retain_work_dependencies = False
++        self.work_revisits = False
+ 
+     def observe(self, name, arguments, result):
+         """Receive only the same MCP reply as the actor, including actual pixels."""
+@@ -231,6 +235,10 @@
+             except ValueError as exc:
+                 return {'ok': False, 'error': str(exc)}
+             plan['execution']['partial'] = notes
++        revisit_context = {}
++        if self.work_revisits:
++            work_revisits.advance(plan, done, set(edited) | set(changes['remove']), self.elapsed_robot_seconds, revision)
++            revisit_context = work_revisits.context(plan, self.elapsed_robot_seconds, revision)
+         write_json(self.output / 'plan.json', plan)
+         self.plan = plan
+         self.events.append({'at': now(), 'kind': 'plan_execution_update', 'revision': revision,
+@@ -240,7 +248,7 @@
+             **({'partial': partial} if partial else {})})
+         return {'ok': True, 'version': plan['version'], 'active': active,
+                 'remaining': remaining, 'next': plan['next'], 'ready': sorted(ready),
+-                'all_work_reported_complete': not remaining,
++                'all_work_reported_complete': not remaining, **revisit_context,
+                 **({'satisfied_dependencies': saved_edges} if self.retain_work_dependencies and saved_edges else {}),
+                 **({'actor_reported_partial': notes} if self.work_checkpoints and notes else {})}
+ 
+@@ -250,6 +258,9 @@
+             return None
+         active = self.plan.get('execution', {}).get('active')
+         context = {'actor_selected_work': active, 'plan_version': self.plan.get('version')}
++        if self.work_revisits:
++            context.update(work_revisits.context(self.plan, self.elapsed_robot_seconds,
++                                                 (self.observation or {}).get('revision')))
+         if self.active_work_reminder and active is not None:
+             node = next((n for n in self.plan['nodes'] if n['id'] == active), None)
+             if node is not None:
+@@ -291,7 +302,7 @@
+                    'reasoning': {'effort': self.effort}, 'store': False,
+                    'input': [{'role': 'user', 'content': content}],
+                    'text': {'format': {'type': 'json_schema', 'name': 'remaining_work',
+-                                       'strict': True, 'schema': PLAN_SCHEMA}}}
++                                       'strict': True, 'schema': work_revisits.plan_schema(PLAN_SCHEMA) if self.work_revisits else PLAN_SCHEMA}}}
+         call_id = str(uuid.uuid4())
+         started = time.monotonic()
+         self.events.append({'at': now(), 'kind': 'planner_request', 'call_id': call_id,
+@@ -327,6 +338,8 @@
+                 if self.retain_work_dependencies:
+                     plan['execution']['satisfied_dependencies'] = carried_dependencies(
+                         nodes, execution.get('satisfied_dependencies', {}), plan['execution']['completed'])
++            if self.work_revisits:
++                work_revisits.install(plan, self.plan)
+             write_json(self.output / 'plan.json', plan)
+             self.plan = plan
+         except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
