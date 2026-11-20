@@ -1,0 +1,104 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -163,7 +163,11 @@
+                    help='Allow an actor-requested second reading of a work-completion claim')
+     p.add_argument('--active-work-reminder', action='store_true',
+                    help='Include the selected DAG node description in action replies')
++    p.add_argument('--retain-work-dependencies', action='store_true',
++                   help='Restore prerequisites of remaining work when earlier work is reopened')
+     args = p.parse_args(argv)
++    if args.retain_work_dependencies and not args.planner_model:
++        p.error('--retain-work-dependencies requires --planner-model')
+     if args.active_work_reminder and not args.planner_model:
+         p.error('--active-work-reminder requires --planner-model')
+     if args.work_evidence_review and (not args.planner_model or args.action_feedback != 'evidence'):
+@@ -234,7 +238,7 @@
+         planner_config = dict(model=args.planner_model, effort=args.planner_reasoning_effort,
+             actor_authored=args.actor_dag, subagent_review=args.subagent_review,
+             work_checkpoints=args.work_checkpoints, work_evidence_review=args.work_evidence_review,
+-            active_work_reminder=args.active_work_reminder,
++            active_work_reminder=args.active_work_reminder, retain_work_dependencies=args.retain_work_dependencies,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -107,6 +107,7 @@
+                 capabilities=capabilities, actor_authored=actor_authored)
+             try:
+                 planner.active_work_reminder = config.get('active_work_reminder', False)
++                planner.retain_work_dependencies = config.get('retain_work_dependencies', False)
+                 review = None
+                 if config.get('subagent_review'):
+                     from .agent.subagent_review import AccessReview, PLAN_GUIDANCE
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -9,6 +9,7 @@
+ from pathlib import Path
+ import uuid
+ 
++from .dag_dependencies import carried_dependencies, remaining_dependencies
+ from ..observations.boundary import labeled_rgb_images
+ from ..records import JsonlAppend, now, write_json
+ 
+@@ -130,6 +131,7 @@
+         self.plan_guidance = ''
+         self.work_checkpoints = False
+         self.active_work_reminder = False
++        self.retain_work_dependencies = False
+ 
+     def observe(self, name, arguments, result):
+         """Receive only the same MCP reply as the actor, including actual pixels."""
+@@ -191,14 +193,23 @@
+         completed_before = {key: value for key, value in previous.get('completed', {}).items()
+                             if key not in edited}
+         done_ids = set(completed_before) | set(done)
+-        remaining = [{**node, 'after': [key for key in node['after'] if key not in done_ids]}
+-                     for node in nodes.values() if node['id'] not in done]
++        if self.retain_work_dependencies:
++            remaining, saved_edges = remaining_dependencies(
++                nodes, previous.get('satisfied_dependencies', {}), edited, done_ids)
++        else:
++            remaining = [{**node, 'after': [key for key in node['after'] if key not in done_ids]}
++                         for node in nodes.values() if node['id'] not in done]
+         try:
+             node_map(remaining)
+         except ValueError as exc:
+             return {'ok': False, 'error': str(exc)}
+         ready = {node['id'] for node in remaining if not node['after']}
+         if active is not None and active not in ready:
++            if self.retain_work_dependencies:
++                unmet = next((node['after'] for node in remaining if node['id'] == active), [])
++                return {'ok': False, 'error': 'No changes saved. Resubmit your edits with a ready node, '
++                        'or explicitly revise the prerequisites for independent work.',
++                        'unmet_prerequisites': unmet, 'ready': sorted(ready)}
+             return {'ok': False, 'error': 'Select ready work, or edit its unnecessary dependencies '
+                     'with changes.upsert in this same update.', 'ready': sorted(ready)}
+         revision = (self.observation or {}).get('revision')
+@@ -211,6 +222,8 @@
+             'execution': {'active': active,
+                           'completed': evidence, 'progress': progress,
+                           'basis': 'actor_reported_not_independently_verified'}}
++        if self.retain_work_dependencies:
++            plan['execution']['satisfied_dependencies'] = saved_edges
+         if self.work_checkpoints:
+             from .work_checkpoints import pending_notes
+             try:
+@@ -228,6 +241,7 @@
+         return {'ok': True, 'version': plan['version'], 'active': active,
+                 'remaining': remaining, 'next': plan['next'], 'ready': sorted(ready),
+                 'all_work_reported_complete': not remaining,
++                **({'satisfied_dependencies': saved_edges} if self.retain_work_dependencies and saved_edges else {}),
+                 **({'actor_reported_partial': notes} if self.work_checkpoints and notes else {})}
+ 
+     def action_context(self):
+@@ -310,6 +324,9 @@
+                     active = None
+                 plan['execution'] = {**execution, 'active': active,
+                     'completed': {key: value for key, value in execution['completed'].items() if key not in nodes}}
++                if self.retain_work_dependencies:
++                    plan['execution']['satisfied_dependencies'] = carried_dependencies(
++                        nodes, execution.get('satisfied_dependencies', {}), plan['execution']['completed'])
+             write_json(self.output / 'plan.json', plan)
+             self.plan = plan
+         except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
