@@ -75,6 +75,50 @@ class RepeatedControls(unittest.TestCase):
 
 @unittest.skipUnless(PlanningSubagent, 'Requires the staged original DAG and MCP')
 class ControlReviewContract(unittest.IsolatedAsyncioTestCase):
+    async def test_last_placement_photos_go_only_to_the_advisor(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as tmp:
+                session = AsyncMock()
+                session.list_tools.return_value.tools = [types.Tool(name=n, inputSchema={'type':'object'})
+                                                          for n in ('initialize','act')]
+                feedback = Feedback('evidence')
+                def receive(name, args):
+                    revision = args.get('revision', -1) + 1
+                    return feedback.receive(name, args, camera(revision, 74+min(revision,2), 'PRIVATE_TARGET'))
+                session.call_tool.side_effect = receive
+                answer = {k:'Choose an unoccluded working view.' for k in FIELDS}
+                request = Mock(return_value={'output':[{'type':'message','content':[
+                    {'type':'output_text','text':json.dumps(answer)}]}]})
+                planner = PlanningSubagent(instruction='Prepare the room', capabilities='RGB and robot tools',
+                    model='test', effort='low', request=request, output=Path(tmp))
+                planner.plan = {'version':1, 'nodes':[{'id':'a','work':'Load','after':[]}], 'next':['a'],
+                                'execution':{'active':'a','completed':{}}}
+                review = ControlReview(planner, placement_photos=enabled)
+                server = await create_server(session,planner,control_review=review)
+                await server.call_tool('initialize',{})
+                for rev,cmd in enumerate(('place_inside','place_inside','close','close','close')):
+                    result = await server.call_tool('act',{'primitive':cmd,'revision':rev,
+                        'target':{'image_ref':f'{rev}-left','point':[.4,.5]}})
+                self.assertEqual(session.call_tool.await_count, 6)
+                self.assertEqual(request.call_count, 1)
+                content = request.call_args.args[0]['input'][0]['content']
+                context = json.loads(content[0]['text'])
+                self.assertNotIn('PRIVATE_TARGET',json.dumps(content))
+                self.assertEqual('previous_placement_request' in context, enabled)
+                self.assertFalse(any('previous_placement_request' in p.text for p in result.content if p.type=='text'))
+                self.assertEqual(sum(p.get('text','').startswith('Earlier robot ') for p in content), 5*enabled)
+                if enabled:
+                    record = context['previous_placement_request']
+                    self.assertEqual(record['input_revision'],1)
+                    self.assertEqual(record['reply_revision'],2)
+                    self.assertEqual([f['image_ref'] for f in record['frames']],
+                                     ['1-left','2-left','2-front','2-back','2-right'])
+                    planner.plan['nodes'][0]['work'] = 'Inspect another station'
+                    self.assertEqual(review.placement_photos.context(planner), ({},[]))
+                    review.placement_photos.observe(planner,'act',{'primitive':'place_inside'}, {}, None)
+                    self.assertIsNone(review.placement_photos.record)
+                planner.events.close()
+
     async def test_control_sequence_advice_through_existing_motor(self):
         with tempfile.TemporaryDirectory() as tmp:
             session = AsyncMock()

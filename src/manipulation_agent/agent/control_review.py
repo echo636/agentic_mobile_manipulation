@@ -88,10 +88,15 @@ def advance(previous, revision, work, sample, *, alternatives=()):
 
 
 class ControlReview:
-    def __init__(self, planner, *, review_sequences=False):
+    def __init__(self, planner, *, review_sequences=False, placement_photos=False):
         self.planner = planner
         self.state = planner.output / 'control_review_state.json'
         self.review_sequences = review_sequences
+        self.placement_photos = None
+        if placement_photos:
+            from .placement_photos import PlacementPhotos
+            self.placement_photos = PlacementPhotos()
+            planner.control_placement_memory = self.placement_photos
 
     def claim(self, name, arguments, body):
         obs = body.get('observation') or {}
@@ -125,7 +130,16 @@ class ControlReview:
 
     def advise(self, body, matches):
         if isinstance(matches, dict):
-            return AccessReview(self.planner).advise(body, evidence=matches,
-                                                     guidance=SEQUENCE_GUIDANCE, event='control_review')
-        return AccessReview(self.planner).advise(body, evidence={'similar_control_requests': matches},
-                                                 guidance=GUIDANCE, event='control_review')
+            evidence, guidance = matches, SEQUENCE_GUIDANCE
+        else:
+            evidence, guidance = {'similar_control_requests': matches}, GUIDANCE
+        earlier = []
+        if self.placement_photos:
+            placement, earlier = self.placement_photos.context(self.planner)
+            if placement:
+                evidence = {**evidence, **placement}
+                guidance += (' The earlier photos show the most recent placement request during this work. '
+                             'Compare where the item came to rest with the current scene. Explain any occlusion '
+                             'or intervening change that affects what you can establish.')
+        return AccessReview(self.planner).advise(body, evidence=evidence, earlier_images=earlier,
+                                                 guidance=guidance, event='control_review')

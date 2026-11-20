@@ -17,6 +17,7 @@ Pass --revisit-command-clock to show request and reply times during a selected i
 Pass --review-edited-work to consult on the execution of a changed work description.
 Pass --review-repeated-controls to consult on similar control requests during one work item.
 Add --review-control-sequences to also consult during sustained control work with ready alternatives.
+Add --control-placement-photos to include the selected pre-release view and four post-release views in that consultation.
 Pass --show-launch-options with --work-revisits to relate ready work to background starts in the first plan.
 Add --prioritize-launch to move a ready launch prerequisite already in the advisor's segment to its front.
 With --dispatch-advice start or pause the advisor can compare the ready work at that boundary.
@@ -81,6 +82,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
         additions.append(Path('src/manipulation_agent/agent/dispatch_advice.py'))
         additions.append(Path('src/manipulation_agent/agent/edited_work.py'))
         additions.append(Path('src/manipulation_agent/agent/control_review.py'))
+        additions.append(Path('src/manipulation_agent/agent/placement_photos.py'))
         additions.append(Path('src/manipulation_agent/agent/work_place_recall.py'))
         additions.append(Path('src/manipulation_agent/agent/start_work_clock.py'))
         additions.append(Path('src/manipulation_agent/agent/navigation_review.py'))
@@ -96,7 +98,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'original_dag_dispatch_selection.patch', 'original_dag_navigation_history.patch',
                    'original_dag_revisit_command_clock.patch', 'original_dag_edited_work.patch',
                    'original_dag_control_review.patch', 'original_dag_launch_options.patch',
-                   'original_dag_control_sequences.patch']
+                   'original_dag_control_sequences.patch', 'original_dag_control_placement_photos.patch']
     if cell_route_clock:
         if role != 'motor':
             raise ValueError('--cell-route-clock applies to the simulator motor')
