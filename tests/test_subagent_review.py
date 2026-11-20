@@ -84,7 +84,7 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
             feedback.invalidate()
             self.assertIsNone(Feedback('evidence', path).observation)
 
-    async def replay(self, use_review, *, changed=False, provider_error=False, secret='private-A'):
+    async def replay(self, use_review, *, changed=False, provider_error=False, secret='private-A', navigation=False):
         with tempfile.TemporaryDirectory() as folder:
             policy_calls, actual, receipts, advice = [], [], [], []
             graph = {'nodes':[{'id':'one','work':'Verify storage','after':[]}], 'next':['one'], 'memory':[]}
@@ -102,18 +102,22 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
             async def motor(name, args):
                 i = len(actual)
                 actual.append(name)
-                intensity = (20 + i * 31) % 255 if changed else (20 if i % 2 == 0 else 208)
+                intensity = (20 + i * 31) % 255 if changed else (20 if navigation or i % 2 == 0 else 208)
                 return feedback.receive(name,args,camera(i,intensity,secret))
             upstream=SimpleNamespace(list_tools=AsyncMock(return_value=types.ListToolsResult(
                 tools=[types.Tool(**entry) for entry in tool_specs('basic-skills')])),call_tool=motor)
             review=AccessReview(planner) if use_review else None
-            server=await create_server(upstream,planner,review=review)
+            options = {}
+            if navigation and use_review:
+                from manipulation_agent.agent.navigation_review import NavigationReview
+                options['navigation_review'] = NavigationReview(planner)
+            server=await create_server(upstream,planner,review=review,**options)
             await server.call_tool('initialize',{})
             await server.call_tool('plan_task',{'progress':'Start.'})
             await server.call_tool('update_plan',{'completed':[],'active':'one','progress':'Check access.'})
             before=json.loads(json.dumps(planner.plan))
             for i in range(6):
-                args={'revision':i,'primitive':'open' if i%2==0 else 'close',
+                args={'revision':i,'primitive':'navigate_to' if navigation else ('open' if i%2==0 else 'close'),
                       'target':{'image_ref':f'{i}-right','point':[.45,.51]}}
                 result=await server.call_tool('act',args)
                 self.assertFalse(result.isError)
@@ -132,8 +136,25 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
                 retry=AccessReview(planner)
                 self.assertFalse(retry.claim('act',args,receipts[-1]))
                 self.assertFalse(retry.claim('act',{'primitive':'close','revision':3},receipts[3]))
+            if navigation and use_review:
+                self.assertIsNone(NavigationReview(planner).claim('act',args,receipts[-1]))
             planner.events.close()
             return policy_calls, receipts, advice
+
+    async def test_navigation_review_uses_delivered_images_and_adds_no_motor_actions(self):
+        if 'navigation_review' not in signature(create_server).parameters:
+            self.skipTest('Run on a navigation-review capable staged actor')
+        calls, _, advice = await self.replay(True, navigation=True)
+        self.assertEqual(advice, [4])
+        content = calls[-1]['input'][0]['content']
+        context = json.loads(content[0]['text'])
+        self.assertEqual(context['similar_navigation_revisions'], [1,2,3,4])
+        self.assertEqual(content[2]['type'], 'input_image')
+        again, _, _ = await self.replay(True, navigation=True, secret='private-B')
+        self.assertEqual(calls, again)
+        for enabled, changing in ((False, False), (True, True)):
+            other_calls, _, other_advice = await self.replay(enabled, navigation=True, changed=changing)
+            self.assertEqual((len(other_calls), other_advice), (1, []))
 
     async def test_rising_edge_adds_one_tool_free_review_and_no_robot_action(self):
         calls, _, advice=await self.replay(True)

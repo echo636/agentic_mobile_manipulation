@@ -27,6 +27,22 @@ def staircase(cells, step=.05):
 
 
 class RouteMotionTests(unittest.TestCase):
+    def test_native_single_cell_uses_actual_endpoints(self):
+        from manipulation_agent.executors.compat.native_astar import endpoint_route
+        start = [9.7749968, 1.5250006]
+        corner = [9.75, 1.5]
+        endpoint = [9.7750006, 1.525]
+        route = endpoint_route(start, [corner], endpoint, 0.)
+        self.assertEqual(route, [endpoint])
+        self.assertEqual(route_motion(route, .3, .3), (0., 0., 0.))
+        self.assertAlmostEqual(route_motion(route, .3, .3 + math.pi / 2)[2], 1.5)
+        shifted = [start[0] + .012, start[1]]
+        route = endpoint_route(start, [corner], shifted, 0.)
+        self.assertEqual(route, [start, shifted])
+        self.assertAlmostEqual(route_motion(route, 0., 0.)[0], .012)
+        # Positive native length can also yield a single subsampled waypoint.
+        self.assertEqual(endpoint_route(start, [corner], shifted, .05), [start, corner, shifted])
+
     def test_grid_staircase_is_not_charged_as_turning(self):
         route = staircase(80)
         self.assertEqual(len(simplify(route)), 2)

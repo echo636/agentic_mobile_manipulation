@@ -10,12 +10,15 @@ Pass --work-checkpoints to retain actor-reported partial work across node switch
 Pass --work-evidence-review to let the actor request a second reading of a completion claim.
 Pass --active-work-reminder to repeat the selected node's description alongside each action reply.
 Pass --retain-work-dependencies to restore declared prerequisites after the actor reopens work.
+Pass --navigation-review to request advisor feedback on repeated visually similar navigation.
 Pass --work-revisits to retain the advisor's estimated process windows across DAG handoffs.
 Pass --inline-work-update to select the next ready node with its first act or look call.
 Pass --reopen-reference with RGB history and evidence feedback to compare a prior
 camera image when an opening visibly reverses a close in the same view.
 Use --robot-camera when staging a motor for robot-visible feedback. This selects the
 settled RGB camera implementation and hides synthetic switch markers in that package.
+Use --cell-route-clock for motors that account for a same-cell move between its actual endpoints.
+Use --access-selection-history to stage the existing RGB history of recent open or close requests.
 Set MAS_PUBLIC_ELAPSED_CLOCK=1 on the motor to publish a stopwatch in both arms.
 Legacy skill bundles that promised grasp metadata now describe optional gripper readings.
 """
@@ -36,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from manipulation_agent.records import release_source_digest
 
 
-def stage(source, destination, role, *, robot_camera=False):
+def stage(source, destination, role, *, robot_camera=False, cell_route_clock=False, access_selection_history=False):
     repo = Path(__file__).resolve().parents[1]
     source = source.resolve(strict=True)
     destination = destination.resolve()
@@ -46,6 +49,10 @@ def stage(source, destination, role, *, robot_camera=False):
     if release_source_digest(source) != original['source_sha256']:
         raise ValueError('Parent release digest mismatch')
     additions = [Path('src/manipulation_agent/runtime/elapsed_clock.py')]
+    if access_selection_history:
+        if role != 'actor':
+            raise ValueError('--access-selection-history applies to the actor feedback wrapper')
+        additions.append(Path('src/manipulation_agent/agent/action_evidence.py'))
     patches = ['original_dag_motor_clock.patch']
     if role == 'motor' and (source / 'src/manipulation_agent/runtime/robot_clock.py').is_file():
         patches.append('original_dag_clock_start.patch')
@@ -57,13 +64,18 @@ def stage(source, destination, role, *, robot_camera=False):
         additions.append(Path('src/manipulation_agent/agent/work_handoff.py'))
         additions.append(Path('src/manipulation_agent/agent/reopen_reference.py'))
         additions.append(Path('src/manipulation_agent/agent/work_revisits.py'))
+        additions.append(Path('src/manipulation_agent/agent/navigation_review.py'))
         additions.append(Path('src/manipulation_agent/tools/feedback_help.py'))
         patches = ['original_dag_sensor_clock.patch', 'original_dag_review.patch',
                    'original_dag_observable_progress.patch', 'original_dag_work_checkpoints.patch',
                    'original_dag_work_evidence.patch', 'original_dag_feedback_help.patch',
                    'original_dag_active_work.patch', 'original_dag_reopen_dependencies.patch',
                    'original_dag_inline_work_update.patch', 'original_dag_reopen_reference.patch',
-                   'original_dag_work_revisits.patch']
+                   'original_dag_work_revisits.patch', 'original_dag_navigation_review.patch']
+    if cell_route_clock:
+        if role != 'motor':
+            raise ValueError('--cell-route-clock applies to the simulator motor')
+        patches.append('original_dag_cell_route_clock.patch')
     if robot_camera:
         if role != 'motor':
             raise ValueError('--robot-camera applies to the simulator motor')
@@ -89,6 +101,10 @@ def stage(source, destination, role, *, robot_camera=False):
                             '--no-backup-if-mismatch', '--input', str(patch)], cwd=prepared, check=True)
         updated = {**original, 'parent_frozen_sha256': original['source_sha256'],
                    'source_sha256': release_source_digest(prepared), 'role': role}
+        if cell_route_clock:
+            updated['same_cell_navigation_route'] = 'actual_endpoints_v1'
+        if access_selection_history:
+            updated['access_selection_history'] = 'recent_public_rgb_selections'
         if robot_camera:
             camera = (prepared / 'src/manipulation_agent/executors/omnigibson_rgb.py').read_text()
             if ('self._hide_toggle_markers()' not in camera or
@@ -115,5 +131,10 @@ if __name__ == '__main__':
     parser.add_argument('destination', type=Path)
     parser.add_argument('--robot-camera', action='store_true',
                         help='Stage robot-visible cameras with the verified frozen-time render barrier')
+    parser.add_argument('--cell-route-clock', action='store_true',
+                        help='Remove the artificial grid-point detour on same-cell navigation')
+    parser.add_argument('--access-selection-history', action='store_true',
+                        help='Include recent open or close selections in the RGB evidence wrapper')
     args = parser.parse_args()
-    print(stage(args.source, args.destination, args.role, robot_camera=args.robot_camera)['source_sha256'])
+    print(stage(args.source, args.destination, args.role, robot_camera=args.robot_camera,
+                cell_route_clock=args.cell_route_clock, access_selection_history=args.access_selection_history)['source_sha256'])

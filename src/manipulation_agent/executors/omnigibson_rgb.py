@@ -699,7 +699,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         """Select one walkable destination and call OmniGibson's native pathfinder."""
         import cv2
         import numpy as np
-        from .compat.native_astar import sync_added_fixture_map, sync_open_door_map
+        from .compat.native_astar import endpoint_route, sync_added_fixture_map, sync_open_door_map
         opened_doors = sync_open_door_map(self)
         added_fixtures = sync_added_fixture_map(self)
         trav=self.env.scene.trav_map
@@ -780,7 +780,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             path,length=trav.get_shortest_path(floor,start,endpoint,entire_path=True,robot=self.robot)
             if path is None:
                 raise SkillError('navigation_unreachable','Native pathfinder found no route to the destination')
-            route=[start.tolist(),*path.cpu().tolist(),endpoint.tolist()]
+            route=endpoint_route(start.tolist(),path.cpu().tolist(),endpoint.tolist(),float(length))
             heading=hint-(start if floor_click and floor_snap is None else endpoint)
             yaw=math.atan2(float(heading[1]),float(heading[0]))
             record.update(status='planned',path=route,path_distance_m=float(length))

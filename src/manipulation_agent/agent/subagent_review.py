@@ -77,7 +77,7 @@ class AccessReview:
             write_json(self.state, {'revision': revision, 'cycling': cycling})
         return new_cycle
 
-    def advise(self, body):
+    def advise(self, body, *, evidence=None, earlier_images=(), guidance=REVIEW_GUIDANCE, event='access_review'):
         planner = self.planner
         revision = body['observation']['revision']
         hand = (body.get('hand') or {}).get('state')
@@ -88,23 +88,25 @@ class AccessReview:
             'hand_sensor_reading': hand if hand in ('empty', 'holding') else 'unavailable',
             'recent_public_commands': [
                 {'tool': row['tool'], 'arguments': row['arguments']} for row in planner.feedback],
-            'cycle_source_revisions': body['visual_evidence']['repeated_access']['revisions'],
         }
+        if evidence is None:
+            evidence = {'cycle_source_revisions': body['visual_evidence']['repeated_access']['revisions']}
+        context.update(evidence)
         if 'elapsed_robot_seconds' in body:
             context['elapsed_robot_seconds'] = body['elapsed_robot_seconds']
-        content = [{'type': 'input_text', 'text': json.dumps(context, ensure_ascii=False)}]
+        content = [{'type': 'input_text', 'text': json.dumps(context, ensure_ascii=False)}, *earlier_images]
         for (_, label), image in zip(planner.labeled_frames, planner.images):
             content.extend([{'type': 'input_text', 'text': label},
                             {'type': 'input_image', 'image_url': f'data:{image.mimeType};base64,{image.data}',
                              'detail': 'original'}])
         content.extend(planner.selection_context)
         payload = {'model': planner.model, 'reasoning': {'effort': planner.effort}, 'store': False,
-                   'instructions': REVIEW_GUIDANCE, 'input': [{'role': 'user', 'content': content}],
+                   'instructions': guidance, 'input': [{'role': 'user', 'content': content}],
                    'text': {'format': {'type': 'json_schema', 'name': 'observation_advice',
                                        'strict': True, 'schema': REVIEW_SCHEMA}}}
         call_id = str(uuid.uuid4())
         ref = {'call_id': call_id, 'revision': revision, 'evidence_id': body['evidence_id']}
-        planner.events.append({**ref, 'at': now(), 'kind': 'access_review_request', 'context': context,
+        planner.events.append({**ref, 'at': now(), 'kind': event + '_request', 'context': context,
                                'request_sha256': hashlib.sha256(json.dumps(payload).encode()).hexdigest()})
         started = time.monotonic()
         try:
@@ -116,11 +118,11 @@ class AccessReview:
                     or not all(isinstance(answer[k], str) and answer[k].strip() for k in FIELDS)):
                 raise ValueError('Invalid observation advice')
         except (ValueError, TypeError, KeyError, RuntimeError, OSError) as exc:
-            planner.events.append({**ref, 'at': now(), 'kind': 'access_review_error',
+            planner.events.append({**ref, 'at': now(), 'kind': event + '_error',
                                    'latency_seconds': time.monotonic() - started,
                                    'error_type': type(exc).__name__})
             return None
-        planner.events.append({**ref, 'at': now(), 'kind': 'access_review_response',
+        planner.events.append({**ref, 'at': now(), 'kind': event + '_response',
                                'latency_seconds': time.monotonic() - started, 'advice': answer,
                                'usage': response.get('usage'), 'client_call': response.get('client_call')})
         return {'revision': revision, **answer}
