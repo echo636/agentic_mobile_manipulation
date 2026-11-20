@@ -72,3 +72,11 @@ start, and the RGB wrapper must have matched the opening to an earlier close.
 The advisor receives the same earlier photograph and current views as the
 actor. Its opinion accompanies the opening receipt. The actor chooses the
 next command and decides when to report the work complete.
+
+`--dispatch-advice start` consults the advisor when the actor reports a
+registered start node complete and multiple segments are ready. It requires
+`--work-revisits`. With `--dispatch-advice pause`, consultation occurs when
+the actor changes from selected work to a pause with work still ready.
+The opinion names a ready node or explains why to reassess. The actor can use
+an ordinary work update to select the recommendation. The graph records the
+actor's actual selection throughout.

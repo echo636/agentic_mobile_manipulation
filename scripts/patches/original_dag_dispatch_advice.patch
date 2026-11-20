@@ -1,0 +1,97 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -167,6 +167,8 @@
+                    help='Restore prerequisites of remaining work when earlier work is reopened')
+     p.add_argument('--inline-work-update', action='store_true',
+                    help='Allow an actor-selected DAG handoff inside a single motor call')
++    p.add_argument('--dispatch-advice', choices=('start', 'pause'),
++                   help='Consult on a ready-work choice at a reported start or a pause with pending work')
+     p.add_argument('--review-reopened-work', action='store_true',
+                    help='Ask the advisor to compare delivered photos during an active DAG inspection')
+     p.add_argument('--navigation-review', action='store_true',
+@@ -176,6 +178,10 @@
+     p.add_argument('--reopen-reference', action='store_true',
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
++    if args.dispatch_advice and (not args.planner_model or args.action_feedback != 'evidence'):
++        p.error('--dispatch-advice requires a planning subagent and RGB evidence feedback')
++    if args.dispatch_advice == 'start' and not args.work_revisits:
++        p.error('--dispatch-advice start requires --work-revisits')
+     if args.review_reopened_work and not (args.reopen_reference and args.work_revisits):
+         p.error('--review-reopened-work requires --reopen-reference and --work-revisits')
+     if args.navigation_review and (not args.planner_model or args.action_feedback != 'evidence'):
+@@ -262,6 +268,7 @@
+             active_work_reminder=args.active_work_reminder, retain_work_dependencies=args.retain_work_dependencies,
+             inline_work_update=args.inline_work_update, work_revisits=args.work_revisits,
+             navigation_review=args.navigation_review, review_reopened_work=args.review_reopened_work,
++            dispatch_advice=args.dispatch_advice,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+@@ -277,7 +284,11 @@
+             instructions += '\n\n' + skill.read_text().split('---', 2)[-1].strip() + '\n'
+             catalog = [*catalog, READ_PLAN_TOOL, UPDATE_PLAN_TOOL]
+         else:
+-            instructions += ACTOR_INSTRUCTION
++            if args.dispatch_advice:
++                from manipulation_agent.agent.dispatch_advice import ACTOR_GUIDANCE as DISPATCH_GUIDANCE
++                instructions += ACTOR_INSTRUCTION.replace('These updates do not call the planner.', DISPATCH_GUIDANCE)
++            else:
++                instructions += ACTOR_INSTRUCTION
+             if args.work_revisits:
+                 from manipulation_agent.agent import work_revisits
+                 instructions += work_revisits.ACTOR_INSTRUCTION
+@@ -299,6 +310,9 @@
+                 from manipulation_agent.agent import work_evidence
+                 instructions += work_evidence.ACTOR_GUIDANCE
+                 catalog.append(work_evidence.REVIEW_TOOL)
++    if args.dispatch_advice:
++        from manipulation_agent.agent.dispatch_advice import describe_tool
++        catalog = [describe_tool(s) for s in catalog]
+     config = ClientConfig(client, args.model, args.instruction, args.mcp_command,
+                           json.loads(args.mcp_args_json), args.output, args.timeout,
+                           args.agent_profile, args.isolate_client_storage,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -12,7 +12,7 @@
+ 
+ 
+ async def create_server(session, planner, *, review=None, navigation_review=None, work_evidence_review=False,
+-                        inline_work_update=False, review_reopened_work=False):
++                        inline_work_update=False, review_reopened_work=False, dispatch_advice=None):
+     from mcp import types
+     from mcp.server.fastmcp import FastMCP
+     from mcp.server.fastmcp.tools import Tool
+@@ -50,7 +50,14 @@
+                     result = await asyncio.to_thread(planner.consult, arguments['progress'])
+                     return [types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
+                 if name == 'update_plan':
++                    previous_active = (planner.plan or {}).get('execution', {}).get('active') if dispatch_advice else None
+                     result = planner.update(**arguments)
++                    if dispatch_advice and result.get('ok'):
++                        from .agent.dispatch_advice import advise
++                        opinion = await asyncio.to_thread(advise, planner, dispatch_advice, result, arguments, previous_active)
++                        if (opinion and (planner.plan or {}).get('version') == opinion['plan_version']
++                                and (planner.observation or {}).get('revision') == opinion['revision']):
++                            result['advisor_dispatch_opinion'] = opinion
+                     return [types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
+                 applied = None
+                 if name in motor_validators:
+@@ -126,6 +133,9 @@
+     if work_evidence_review:
+         from .agent.work_evidence import REVIEW_TOOL
+         graph_tools = (*graph_tools, REVIEW_TOOL)
++    if dispatch_advice:
++        from .agent.dispatch_advice import describe_tool
++        graph_tools = tuple(describe_tool(s) for s in graph_tools)
+     catalog.extend(types.Tool(**spec) for spec in graph_tools)
+     return FastMCP('manipulation-with-planner', log_level='WARNING', tools=[Tool(
+         name=spec.name, description=spec.description or '', parameters=spec.inputSchema,
+@@ -175,6 +185,7 @@
+                     from .agent.navigation_review import NavigationReview
+                     navigation_review = NavigationReview(planner)
+                 server = await create_server(session, planner, review=review, navigation_review=navigation_review,
++                                             dispatch_advice=config.get('dispatch_advice'),
+                                              review_reopened_work=config.get('review_reopened_work', False),
+                                              work_evidence_review=config.get('work_evidence_review', False),
+                                              inline_work_update=config.get('inline_work_update', False))

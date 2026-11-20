@@ -122,3 +122,57 @@ class PublicContract(unittest.IsolatedAsyncioTestCase):
                                                          'active':'elsewhere','progress':'Continuing'}))['ok'])
                 self.assertNotIn('advisor_revisit_estimates',planner.action_context())
                 upstream.call_tool.assert_awaited_once()
+
+
+@unittest.skipUnless(PlanningSubagent is not None, 'Requires staged original DAG and MCP')
+class DispatchAdviceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_advice_leaves_accepted_graph_and_control_with_actor(self):
+        from pathlib import Path
+        from unittest.mock import Mock
+        from manipulation_agent.evidence_server import Feedback
+        from test_subagent_review import camera
+
+        for mode in (None, 'start', 'pause'):
+            with self.subTest(mode=mode), TemporaryDirectory() as folder:
+                graph = example()
+                graph.update(version=1, execution={'active':'start','completed':{},'progress':'Setting up'})
+                work_revisits.install(graph, None)
+                (Path(folder)/'plan.json').write_text(json.dumps(graph))
+                answer = {'decision':'select_ready', 'node':'elsewhere','first_action':'Move materials',
+                          'switch_condition':'Inspect at the next visible change.', 'reason':'Both tasks are ready.'}
+                request = Mock(return_value={'output':[{'type':'message','content':[
+                    {'type':'output_text','text':json.dumps(answer)}]}]})
+                planner = PlanningSubagent(instruction='Arrange materials.', model='advisor', effort='low',
+                                          request=request, output=folder, capabilities='Robot RGB')
+                self.addCleanup(planner.events.close)
+                planner.work_revisits = True
+                planner.observe('initialize',{},Feedback('evidence').receive('initialize',{},camera(0,50,'PRIVATE')))
+                upstream = AsyncMock()
+                upstream.list_tools.return_value.tools = []
+                server = await create_server(upstream,planner,dispatch_advice=mode)
+                tools = {t.name:t for t in await server.list_tools()}
+                self.assertEqual('No planner or robot call is made.' in tools['update_plan'].description, mode is None)
+                async def update(completed, active):
+                    result = await server.call_tool('update_plan',{'completed':completed,'active':active,'progress':'Ready.'})
+                    return json.loads(result[0].text)
+                started = await update([{'id':'start','evidence':'Start observed'}], 'check')
+                self.assertEqual(started['active'],'check')
+                self.assertEqual('advisor_dispatch_opinion' in started, mode=='start')
+                if mode=='start':
+                    self.assertEqual(started['advisor_dispatch_opinion']['node'],'elsewhere')
+                    payload = request.call_args.args[0]
+                    self.assertNotIn('PRIVATE',json.dumps(payload))
+                    choices = payload['text']['format']['schema']['properties']['node']['enum']
+                    self.assertEqual(set(choices), {'elsewhere','check',None})
+                paused = await update([],None)
+                self.assertIsNone(paused['active'])
+                self.assertEqual('advisor_dispatch_opinion' in paused, mode=='pause')
+                again = await update([],None)
+                self.assertNotIn('advisor_dispatch_opinion',again)
+                self.assertEqual(request.call_count, int(mode is not None))
+                self.assertTrue((await update([], 'elsewhere'))['ok'])
+                if mode=='pause':
+                    request.side_effect=RuntimeError('unavailable')
+                    self.assertNotIn('advisor_dispatch_opinion',await update([],None))
+                    self.assertTrue((await update([], 'check'))['ok'])
+                upstream.call_tool.assert_not_awaited()
