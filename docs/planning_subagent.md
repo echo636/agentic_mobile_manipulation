@@ -46,3 +46,20 @@ under `planner/calls/`. Temporary image files are removed after each call.
 Compare official success first, then robot actions, action errors, tool time,
 planner calls/time/tokens and total episode time. A generated plan or a tool-only
 integration test is not evidence of task success or improved efficiency.
+
+## Original DAG with work selection
+
+For the gated experiments, stage the frozen actor with
+`python scripts/stage_original_dag.py actor FROZEN_ACTOR OUTPUT` and run
+`OUTPUT/scripts/run_codex_controller.py`. The advisor returns a DAG through
+`plan_task`. The actor selects ready work with `update_plan` and chooses each
+robot command and camera point.
+
+The staged controller accepts `--reopen-reference` together with
+`--planner-model MODEL --action-feedback evidence --rgb-reference-review`.
+When opening produces a local RGB change that reverses the most recent observed
+closure in the same camera, the actor and advisor receive the original view
+from before that close alongside the current views. Inspection of the same
+snapshot keeps the comparison visible. Moving on to a new observation retires
+it, and an explicit historical request takes precedence. Only current images
+can supply action targets. The option defaults to off.
