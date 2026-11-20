@@ -66,6 +66,48 @@ class AdviceTests(unittest.TestCase):
 
 
 class CommandClockContinuity(unittest.TestCase):
+    def test_unreported_control_times_are_public_and_scoped_to_one_start(self):
+        timer = work_revisits.PendingStartClock()
+        plan = example()
+        plan['execution'] = {'active': 'start', 'completed': {}}
+
+        def observe(rev, before, after, primitive, ok=True):
+            args = {'revision': rev, 'primitive': primitive}
+            reply = {'ok': ok, 'observation': {'revision': rev + 1, 'observation_mode': 'rgb_only'},
+                     'elapsed_robot_seconds': after, 'effect': {'status': 'request_processed'},
+                     'private_identity': 'hidden', 'active': True}
+            timer.observe(plan, 'act', args, reply, rev, before)
+
+        def shown(rev, clock):
+            return work_revisits.context(plan, clock, rev, pending_start_clock=timer)['advisor_revisit_estimates'][0]
+
+        observe(1, 10, 20, 'close')
+        observe(2, 20, 25, 'toggle_on')
+        observe(3, 25, 40, 'toggle_on')
+        observe(4, 40, 51, 'grasp')
+        row = shown(5, 51)
+        self.assertFalse(row['start_reported'])
+        self.assertIsNone(row['robot_s_since_start_report'])
+        self.assertNotIn('hidden', json.dumps(row))
+        self.assertEqual([r['command'] for r in row['control_attempt_times']], ['close', 'toggle_on'])
+        self.assertEqual(row['control_attempt_times'][1], {
+            'command': 'toggle_on', 'count': 2,
+            'first': {'input_revision': 2, 'requested_s_ago': 31, 'reply_s_ago': 26},
+            'last': {'input_revision': 3, 'requested_s_ago': 26, 'reply_s_ago': 11}})
+        self.assertNotIn('control_attempt_times', shown(6, 51))
+        observe(6, 51, 60, 'open')
+        self.assertEqual([r['command'] for r in shown(7,60)['control_attempt_times']], ['open'])
+        observe(7, 60, 58, 'close')
+        self.assertNotIn('control_attempt_times', shown(8, 58))
+        observe(8, 58, 83, 'toggle_on', ok=False)
+        self.assertNotIn('control_attempt_times', shown(9, 83))
+        observe(9, 83, 91, 'close')
+        plan['execution']['active'] = 'elsewhere'
+        timer.select(plan)
+        plan['execution']['active'] = 'start'
+        timer.select(plan)
+        self.assertNotIn('control_attempt_times', shown(10, 91))
+
     def test_history_is_bounded_to_observed_commands_and_the_current_start(self):
         timer = work_revisits.RevisitCommandClock()
         def sample(rev, start, end, input_rev=None, ok=True):
@@ -91,6 +133,42 @@ class CommandClockContinuity(unittest.TestCase):
 
 @unittest.skipUnless(PlanningSubagent, 'Use stage_original_dag.py to exercise the planner server')
 class PublicContract(unittest.IsolatedAsyncioTestCase):
+    async def test_control_attempts_show_before_start_report_through_mcp(self):
+        from test_subagent_review import camera
+        from manipulation_agent.evidence_server import Feedback
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), TemporaryDirectory() as folder:
+                motor = AsyncMock()
+                motor.list_tools.return_value.tools = [
+                    types.Tool(name=name, inputSchema={'type': 'object'}) for name in ('initialize', 'act')]
+                feedback = Feedback('evidence')
+
+                def reply(name, args):
+                    rev = args.get('revision', -1) + 1
+                    return feedback.receive(name, args, camera(rev, 50 + 10 * rev, 'PRIVATE'))
+
+                motor.call_tool.side_effect = reply
+                planner = PlanningSubagent(instruction='Prepare materials', model=None, effort=None,
+                                           request=None, output=folder, capabilities='')
+                self.addCleanup(planner.events.close)
+                planner.work_revisits = True
+                planner.plan = {**example(), 'version': 1, 'execution': {'active': 'start', 'completed': {}}}
+                if enabled:
+                    planner.pending_start_clock = work_revisits.PendingStartClock()
+                server = await create_server(motor, planner)
+                await server.call_tool('initialize', {})
+                result = await server.call_tool('act', {'revision': 0, 'primitive': 'toggle_on',
+                                             'target': {'image_ref': '0-front', 'point': [.4, .5]}})
+                timing, = json.loads(result.content[-1].text)['plan_execution']['advisor_revisit_estimates']
+                self.assertEqual('control_attempt_times' in timing, enabled)
+                self.assertIsNone(timing['robot_s_since_start_report'])
+                if enabled:
+                    self.assertEqual(timing['control_attempt_times'][0]['first']['requested_s_ago'], 2.5)
+                update = planner.update([{'id': 'start', 'evidence': 'Issued request'}], 'elsewhere', 'Stage')
+                reported = update['advisor_revisit_estimates'][0]
+                self.assertTrue(reported['start_reported'])
+                self.assertNotIn('control_attempt_times', reported)
+
     async def test_inspection_uses_request_and_reply_clocks_from_the_motor(self):
         from test_subagent_review import camera
         from manipulation_agent.evidence_server import Feedback

@@ -53,12 +53,15 @@ def apply_opinion(planner, mode, update, opinion):
             'execution': {**plan['execution'], 'active': selected, 'selection_at_start': selection}}
     write_json(planner.output / 'plan.json', plan)
     planner.plan = plan
+    pending_clock = getattr(planner, 'pending_start_clock', None)
+    if pending_clock is not None:
+        pending_clock.select(plan)
     planner.events.append({'kind': 'dispatch_selection', 'at': now(), 'revision': revision,
                            'plan_version': plan['version'], **selection})
     return {**reply, 'version': plan['version'], 'active': selected, 'next': plan['next'],
             'selection_at_start': selection,
             **work_revisits.context(plan, planner.elapsed_robot_seconds, revision,
-                                    getattr(planner, 'revisit_command_clock', None))}
+                                    getattr(planner, 'revisit_command_clock', None), pending_clock)}
 
 
 def advise(planner, mode, update, arguments, previously_active):

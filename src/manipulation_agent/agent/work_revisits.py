@@ -125,6 +125,80 @@ def advance(plan, done, edited, clock, revision):
     plan['reported_revisit_starts'] = anchors
 
 
+def _command_stamp(name, arguments, body, previous_revision, previous_clock):
+    observation = body.get('observation') or {}
+    revision = observation.get('revision')
+    clock = body.get('elapsed_robot_seconds')
+    if (type(previous_revision) is not int or type(arguments.get('revision')) is not int
+            or previous_revision != arguments['revision'] or type(revision) is not int
+            or revision != previous_revision + 1 or observation.get('observation_mode') != 'rgb_only'
+            or not _reading(previous_clock) or not _reading(clock) or clock < previous_clock
+            or body.get('ok') is not True):
+        return None
+    return {'command': arguments['primitive'] if name == 'act' else name, 'revision': revision,
+            'request': previous_clock, 'reply': clock}
+
+
+class PendingStartClock:
+    """Time the robot's own control attempts while it is still working on a DAG start."""
+
+    def __init__(self):
+        self.owner = None
+        self.last_observation = None
+        self.controls = {}
+
+    def reset(self):
+        self.owner = self.last_observation = None
+        self.controls.clear()
+
+    def select(self, plan):
+        plan = plan or {}
+        active = plan.get('execution', {}).get('active')
+        owner = None
+        if active and any(row['start'] == active for row in plan.get('revisits', ())):
+            owner = next(((active, node['work']) for node in plan['nodes'] if node['id'] == active), None)
+        if self.owner != owner:
+            self.reset()
+            self.owner = owner
+
+    def observe(self, plan, name, arguments, body, previous_revision, previous_clock):
+        if name == 'initialize' or body.get('closed'):
+            self.reset()
+            return
+        self.select(plan)
+        if not self.owner or name not in ('act', 'look'):
+            return
+        stamp = _command_stamp(name, arguments, body, previous_revision, previous_clock)
+        if stamp is None:
+            self.reset()
+            return
+        if self.last_observation != (previous_revision, previous_clock):
+            self.controls.clear()
+        self.last_observation = (stamp['revision'], stamp['reply'])
+        command = stamp['command']
+        if (command in ('open', 'close', 'toggle_on', 'toggle_off')
+                and (body.get('effect') or {}).get('status') == 'request_processed'):
+            group = self.controls.setdefault(command, {'first': stamp, 'count': 0})
+            group.update(last=stamp, count=group['count'] + 1)
+
+    def context(self, start, revision, clock):
+        if (not self.controls or not self.owner or start != self.owner[0]
+                or self.last_observation != (revision, clock)):
+            return {}
+
+        def ages(stamp):
+            return {'input_revision': stamp['revision'] - 1,
+                    'requested_s_ago': round(clock - stamp['request'], 1),
+                    'reply_s_ago': round(clock - stamp['reply'], 1)}
+
+        rows = [{'command': command, 'count': group['count'], 'first': ages(group['first']),
+                 **({'last': ages(group['last'])} if group['count'] > 1 else {})}
+                for command, group in self.controls.items()]
+        return {'control_attempt_times': rows,
+                'time_basis': 'Robot seconds since your own requests and replies in this work. '
+                              'Selections can concern different controls. Device state and processing time are unverified.'}
+
+
 class RevisitCommandClock:
     """Keep a bounded suffix of commands timed by consecutive public RGB observations."""
 
@@ -137,22 +211,15 @@ class RevisitCommandClock:
             return
         if name not in ('act', 'look'):
             return
-        observation = body.get('observation') or {}
-        revision = observation.get('revision')
-        clock = body.get('elapsed_robot_seconds')
-        if (type(previous_revision) is not int or type(arguments.get('revision')) is not int
-                or previous_revision != arguments['revision'] or type(revision) is not int
-                or revision != previous_revision + 1 or observation.get('observation_mode') != 'rgb_only'
-                or not _reading(previous_clock) or not _reading(clock) or clock < previous_clock
-                or body.get('ok') is not True):
+        stamp = _command_stamp(name, arguments, body, previous_revision, previous_clock)
+        if stamp is None:
             self.commands.clear()
             return
         if self.commands:
             last = self.commands[-1]
             if last['revision'] != previous_revision or last['reply'] != previous_clock:
                 self.commands.clear()
-        command = arguments['primitive'] if name == 'act' else name
-        self.commands.append({'command': command, 'revision': revision, 'request': previous_clock, 'reply': clock})
+        self.commands.append(stamp)
 
     def offsets(self, anchor, revision, clock):
         if not self.commands or self.commands[-1]['revision'] != revision or self.commands[-1]['reply'] != clock:
@@ -166,7 +233,7 @@ class RevisitCommandClock:
         ]
 
 
-def context(plan, clock, revision, command_clock=None):
+def context(plan, clock, revision, command_clock=None, pending_start_clock=None):
     ready = {n['id'] for n in plan['nodes'] if not n['after']}
     execution = plan.get('execution', {})
     rows = []
@@ -180,6 +247,8 @@ def context(plan, clock, revision, command_clock=None):
             row['during'] = None
         row['start_reported'] = start in execution.get('completed', {})
         row['robot_s_since_start_report'] = None
+        if pending_start_clock is not None and not row['start_reported'] and start == execution.get('active'):
+            row.update(pending_start_clock.context(start, revision, clock))
         if (anchor and type(revision) is int and type(anchor['revision']) is int and revision >= anchor['revision']
                 and _reading(clock) and _reading(anchor['robot_s']) and clock >= anchor['robot_s']):
             row['robot_s_since_start_report'] = round(clock - anchor['robot_s'], 1)
