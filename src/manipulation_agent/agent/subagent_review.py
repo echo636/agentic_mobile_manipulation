@@ -22,6 +22,20 @@ PROCESS_WINDOW_GUIDANCE = """
 The wait duration in the action interface describes one robot command. Estimate the physical process duration separately from the user's instructions, observable device settings, or ordinary knowledge of the process and load. In the relevant work node, give both a first useful inspection and a plausible completion window, their units and the basis of the estimate. A control indicator can support a claim about power; distinguish the evidence needed for the material change. Keep the result uncertain at an early inconclusive check, and choose what independent work, further elapsed time, or closer observation would resolve it.
 """
 
+TRANSFER_COST_GUIDANCE = """
+When several items must change places, compare taking each item directly to a ready destination with staging or moving items together. Consider whether a different ordering makes a destination ready sooner. Estimate extra pickups, releases, equipment moves and return trips for each feasible option using the robot's capabilities and the observed layout. If a missing observation about distance, access or capacity would change the choice, say which one. Choose the ordering with lower expected work while preserving the requested placements and sequence. Give the decisive tradeoff briefly in the relevant work node.
+"""
+
+
+def optional_plan_guidance(config):
+    options = (
+        ('plan_observable_progress', OBSERVABLE_PROGRESS_GUIDANCE),
+        ('plan_process_window', PROCESS_WINDOW_GUIDANCE),
+        ('plan_transfer_cost', TRANSFER_COST_GUIDANCE),
+    )
+    return ''.join(guidance for flag, guidance in options if config.get(flag))
+
+
 ACTOR_GUIDANCE = """
 For unattended work, keep the start reading and next check with the pending node. Choose the next ready work that fits before that check. Use elapsed_robot_seconds when the robot supplies it. If the planner sends observation advice after a repeated access cycle, use the current view to decide whether to try its suggested observation. You retain control of the DAG and all robot actions.
 """

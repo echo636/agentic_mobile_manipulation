@@ -5,6 +5,7 @@ The output has the usual scripts/run_codex_controller.py entry point. Pass
 Pass --plan-observable-progress to the staged controller to have the planner
 preserve evidence of which units have been processed.
 Pass --plan-process-window to request separate inspection and completion estimates.
+Pass --plan-transfer-cost to compare the handling and travel of candidate move orders.
 Set MAS_PUBLIC_ELAPSED_CLOCK=1 on the motor to publish a stopwatch in both arms.
 """
 from __future__ import annotations

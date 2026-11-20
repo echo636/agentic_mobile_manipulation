@@ -10,7 +10,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from PIL import Image, ImageDraw
-from manipulation_agent.agent.subagent_review import AccessReview, FIELDS
+from manipulation_agent.agent.subagent_review import (
+    AccessReview, FIELDS, OBSERVABLE_PROGRESS_GUIDANCE, PROCESS_WINDOW_GUIDANCE,
+    TRANSFER_COST_GUIDANCE, optional_plan_guidance,
+)
 from manipulation_agent.runtime.elapsed_clock import elapsed_seconds
 from manipulation_agent.tools import tool_specs
 
@@ -129,6 +132,15 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
 
 
 class ReviewStateContract(unittest.TestCase):
+    def test_transfer_cost_changes_only_the_enabled_planner_guidance(self):
+        self.assertEqual(optional_plan_guidance({}), '')
+        previous = {'plan_observable_progress': True, 'plan_process_window': True}
+        expected = OBSERVABLE_PROGRESS_GUIDANCE + PROCESS_WINDOW_GUIDANCE
+        self.assertEqual(optional_plan_guidance(previous), expected)
+        self.assertEqual(optional_plan_guidance({**previous, 'plan_transfer_cost': True}),
+                         expected + TRANSFER_COST_GUIDANCE)
+        self.assertEqual(optional_plan_guidance({'plan_transfer_cost': True}), TRANSFER_COST_GUIDANCE)
+
     def test_cycle_rearms_after_new_observation_and_survives_reconnect(self):
         with tempfile.TemporaryDirectory() as folder:
             planner=SimpleNamespace(output=Path(folder))

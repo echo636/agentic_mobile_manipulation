@@ -1,33 +1,39 @@
 --- a/scripts/run_codex_controller.py
 +++ b/scripts/run_codex_controller.py
-@@ -152,5 +152,11 @@
+@@ -151,7 +151,16 @@
+                    help='Select the RGB feedback contract for a minimal/basic-skills episode')
      p.add_argument('--subagent-review', action='store_true',
                     help='Use time-aware DAG guidance and consult on RGB-confirmed recurrent access')
 +    p.add_argument('--plan-observable-progress', action='store_true',
 +                   help='Ask the planner to preserve visual evidence of progress across repeated operations')
 +    p.add_argument('--plan-process-window', action='store_true',
 +                   help='Ask the planner to distinguish an inspection from expected process completion')
++    p.add_argument('--plan-transfer-cost', action='store_true',
++                   help='Ask the planner to compare handling and travel across feasible move orders')
      args = p.parse_args(argv)
-+    if (args.plan_observable_progress or args.plan_process_window) and not args.planner_model:
++    if not args.planner_model and any((args.plan_observable_progress, args.plan_process_window,
++                                       args.plan_transfer_cost)):
 +        p.error('Planner guidance requires --planner-model')
      if args.subagent_review and (not args.planner_model or args.action_feedback != 'evidence'):
          p.error('--subagent-review requires --planner-model and --action-feedback evidence')
-@@ -213,4 +219,5 @@
+     feedback_mode = args.action_feedback
+@@ -212,6 +221,8 @@
+                 mcp_env_vars += ('MAS_TASK_RESPONSE_RELAY', 'http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY')
          planner_config = dict(model=args.planner_model, effort=args.planner_reasoning_effort,
              actor_authored=args.actor_dag, subagent_review=args.subagent_review,
-+            plan_observable_progress=args.plan_observable_progress, plan_process_window=args.plan_process_window,
++            plan_observable_progress=args.plan_observable_progress,
++            plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
              instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
              upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json),
+             output=str((args.output / 'planner').resolve()))
 --- a/src/manipulation_agent/planner_server.py
 +++ b/src/manipulation_agent/planner_server.py
-@@ -102,4 +102,10 @@
+@@ -101,6 +101,8 @@
+                     from .agent.subagent_review import AccessReview, PLAN_GUIDANCE
                      planner.plan_guidance = PLAN_GUIDANCE
                      review = AccessReview(planner)
-+                if config.get('plan_observable_progress'):
-+                    from .agent.subagent_review import OBSERVABLE_PROGRESS_GUIDANCE
-+                    planner.plan_guidance += OBSERVABLE_PROGRESS_GUIDANCE
-+                if config.get('plan_process_window'):
-+                    from .agent.subagent_review import PROCESS_WINDOW_GUIDANCE
-+                    planner.plan_guidance += PROCESS_WINDOW_GUIDANCE
++                from .agent.subagent_review import optional_plan_guidance
++                planner.plan_guidance += optional_plan_guidance(config)
                  server = await create_server(session, planner, review=review)
                  await server.run_stdio_async()
+             finally:
