@@ -50,6 +50,40 @@ def camera(revision, brightness, secret):
 
 @unittest.skipUnless(HAS_GATED_REVIEW, 'Run against the staged original gated actor and its MCP dependency')
 class ReviewContract(unittest.IsolatedAsyncioTestCase):
+    def test_inspection_recovers_only_the_time_on_its_own_camera_packet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'feedback.json'
+            feedback = Feedback('evidence', path)
+            initial = camera(0, 40, 'private')
+            feedback.receive('initialize', {}, initial)
+            target = {'revision': 0, 'image_ref': '0-front', 'point': [.4, .5]}
+            feedback = Feedback('evidence', path)
+            inspected = feedback.inspect(target)
+            self.assertEqual(json.loads(inspected.content[0].text)['elapsed_robot_seconds'], 0)
+            self.assertEqual([p.data for p in inspected.content if p.type == 'image'][:4],
+                             [p.data for p in initial.content if p.type == 'image'])
+            planner = PlanningSubagent(instruction='Observe', model='stub', effort='low', request=None,
+                                       output=tmp, capabilities='')
+            self.addCleanup(planner.events.close)
+            planner.observe('inspect_target', target, inspected)
+            self.assertEqual(planner.elapsed_robot_seconds, 0)
+            for revision, brightness in ((1, 85), (1, 105)):
+                packet = camera(revision, brightness, 'private')
+                raw = json.loads(packet.content[0].text)
+                del raw['elapsed_robot_seconds']
+                packet.content[0] = txt(raw)
+                if brightness == 105:
+                    feedback.receive('initialize', {}, camera(1, 85, 'private'))
+                feedback.receive('initialize', {}, packet)
+                pending = feedback.inspect({**target, 'revision':revision, 'image_ref':f'{revision}-front'})
+                self.assertNotIn('elapsed_robot_seconds', json.loads(pending.content[0].text))
+            state = json.loads(path.read_text())
+            state.pop('elapsed_robot_seconds')
+            path.write_text(json.dumps(state))
+            self.assertIsNone(Feedback('evidence', path).elapsed_robot_seconds)
+            feedback.invalidate()
+            self.assertIsNone(Feedback('evidence', path).observation)
+
     async def replay(self, use_review, *, changed=False, provider_error=False, secret='private-A'):
         with tempfile.TemporaryDirectory() as folder:
             policy_calls, actual, receipts, advice = [], [], [], []
