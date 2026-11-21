@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock
 
-from manipulation_agent.agent.control_requests import FIELD, READINGS, context, receipt, reconcile, resolve
+from manipulation_agent.agent.control_requests import FIELD, READINGS, context, receipt, reconcile, record_camera_views, resolve
 try:
     from mcp import types
     from manipulation_agent.agent.planning_subagent import PlanningSubagent
@@ -28,6 +28,29 @@ def reply(revision):
 
 
 class ReceiptBoundary(unittest.TestCase):
+    def test_historical_readings_preserve_capture_time_and_require_a_delivered_post_request_view(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'control_camera_refs.jsonl'
+            def view(rev, ref):
+                return {'revision':rev, 'images':[{'image_ref':ref, 'hidden_control_state':True}]}
+            record_camera_views(path, view(3, 'before'))
+            record_camera_views(path, view(5, 'after'))
+            record_camera_views(path, view(8, 'later'), {'revision':5, 'image':{'image_ref':'after'}})
+            record_camera_views(path, view(11, 'future'))
+            self.assertNotIn('hidden_control_state', path.read_text())
+            current = view(9, 'now')
+            plan = {FIELD:[receipt('act', command(4), reply(5), 4, 2., 'a')]}
+            report = {'receipt_revision':5, 'image_ref':'later', 'observed':'The door was open in this view.'}
+            changed = reconcile(plan, [report], current, path)
+            self.assertEqual(changed[FIELD], [])
+            self.assertEqual(changed[READINGS][0]['observed_at_revision'], 8)
+            self.assertEqual(changed[READINGS][0]['reported_at_revision'], 9)
+            record_camera_views(path, view(6, 'ambiguous'))
+            record_camera_views(path, view(7, 'ambiguous'))
+            for ref in ('before','unseen','future','ambiguous'):
+                with self.subTest(ref=ref), self.assertRaises(ValueError):
+                    reconcile(plan, [{**report,'image_ref':ref}], current, path)
+
     def test_clock_revision_and_public_fields_only(self):
         body = {**reply(5), 'private_grounding': {'object': 'hidden'}, 'evaluator': True}
         row = receipt('act', command(4), body, 4, 2., 'a')
@@ -102,6 +125,7 @@ class PublicPlannerContracts(unittest.IsolatedAsyncioTestCase):
                 types.ImageContent(type='image', data='AA==', mimeType='image/jpeg')])
             response = await server.call_tool('act', command(4))
             self.assertEqual(json.loads(response.content[-1].text)['plan_execution'][FIELD][0]['receipt_revision'], 5)
+            self.assertIn('after', (path.parent/'control_camera_refs.jsonl').read_text())
             planner, server = await connect(True)
             planner.observation = reply(5)['observation']
             async def update(**extra):

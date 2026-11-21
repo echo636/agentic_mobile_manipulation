@@ -13,12 +13,14 @@ The previous plan may contain partial work reported by the actor. Keep the stabl
 
 def update_tool(spec):
     """Extend a copy so other routes in the same process keep their original schema."""
+    text = {'type': 'string', 'minLength': 1}
+    note = {'anyOf': [text, {'type': 'array', 'minItems': 1, 'items': text}]}
     item = {
         'type': 'object', 'additionalProperties': False,
         'properties': {
             'id': {'type': 'string', 'minLength': 1},
-            'observed': {'type': 'string', 'minLength': 1},
-            'remaining': {'type': 'string', 'minLength': 1},
+            'observed': note,
+            'remaining': note,
         },
         'required': ['id', 'observed', 'remaining'],
     }
@@ -30,6 +32,13 @@ def update_tool(spec):
     }
 
 
+def note_text(value):
+    lines = value if isinstance(value, list) else [value]
+    if not lines or not all(isinstance(line, str) and line.strip() for line in lines):
+        raise ValueError('Give the observation and remaining work as text or a nonempty list of text items.')
+    return '\n'.join(line.strip() for line in lines)
+
+
 def pending_notes(previous, entries, remaining_nodes, revision):
     """Carry notes only for retained nodes. Completion and explicit removal retire them."""
     if not isinstance(entries, list):
@@ -39,11 +48,11 @@ def pending_notes(previous, entries, remaining_nodes, revision):
     seen = set()
     for row in entries:
         if (not isinstance(row, dict) or set(row) != {'id', 'observed', 'remaining'}
-                or not all(isinstance(value, str) for value in row.values())):
+                or not isinstance(row['id'], str)):
             raise ValueError('Each partial entry needs a node id, an observation, and the remaining work.')
         key = row['id']
-        observed, remaining = row['observed'].strip(), row['remaining'].strip()
-        if key in seen or key not in remaining_ids or not observed or not remaining:
+        observed, remaining = note_text(row['observed']), note_text(row['remaining'])
+        if key in seen or key not in remaining_ids:
             raise ValueError('Use one partial entry per unfinished node with an observation and a remaining check.')
         seen.add(key)
         notes[key] = {'observed': observed, 'remaining': remaining, 'revision': revision}

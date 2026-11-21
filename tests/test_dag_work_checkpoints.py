@@ -18,6 +18,15 @@ except ModuleNotFoundError:
 
 
 class WorkNotes(unittest.TestCase):
+    def test_text_lists_preserve_order_without_coercing_empty_or_nontext_notes(self):
+        nodes = [{'id': 'work'}]
+        note = {'id': 'work', 'observed': [' First view ', 'Second view'], 'remaining': [' One more check ']}
+        self.assertEqual(pending_notes({}, [note], nodes, 9)['work'],
+                         {'observed':'First view\nSecond view', 'remaining':'One more check', 'revision':9})
+        for value in ([], ['one', '  '], ['one', 2], {'text':'one'}, None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                pending_notes({}, [{**note, 'remaining': value}], nodes, 9)
+
     def test_retire_only_completed_or_explicitly_removed_work(self):
         notes = {'a': {'remaining': 'count pending'}, 'b': {'remaining': 'read label'}}
         self.assertEqual(pending_notes(notes, [], [{'id': 'b'}], 2), {'b': notes['b']})
@@ -61,7 +70,7 @@ class WorkCheckpointContracts(unittest.IsolatedAsyncioTestCase):
                     args['partial'] = partial
                 return json.loads((await server.call_tool('update_plan', args))[0].text)
 
-            result = await update('clear', [note])
+            result = await update('clear', [{**note, 'remaining': [note['remaining']]}])
             self.assertTrue(result['ok'])
             self.assertNotIn('pack', result['ready'])
             saved = path.read_bytes()

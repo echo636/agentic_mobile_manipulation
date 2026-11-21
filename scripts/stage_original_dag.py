@@ -122,7 +122,8 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'original_dag_control_sequences.patch', 'original_dag_control_placement_photos.patch',
                    'original_dag_pending_start_clock.patch', 'original_dag_initial_launch_assignment.patch',
                    'original_dag_inspection_return.patch', 'original_dag_prerequisite_review.patch',
-                   'original_dag_destination_review.patch', 'original_dag_control_requests.patch']
+                   'original_dag_destination_review.patch', 'original_dag_control_requests.patch',
+                   'original_dag_control_citations.patch']
     if placement_history:
         if role != 'actor':
             raise ValueError('--placement-history applies to the actor feedback wrapper')
