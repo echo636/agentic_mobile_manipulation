@@ -6,6 +6,7 @@ Unknown records remain in model_events.jsonl. Missing clocks are not manufacture
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from .types import ParsedEvents
 
@@ -43,6 +44,28 @@ def _native_rgb_receipt(output, pending):
     return body, parts
 
 
+def _stdout_receipt_header(text):
+    envelope = _object(text)
+    if isinstance(envelope, dict):
+        blocks = envelope.get('content')
+        first = blocks[0] if isinstance(blocks, list) and blocks else None
+    elif isinstance(text, str) and ' chars truncated…' in text:
+        # Clipping can remove the closing quote of a later image. Decode only
+        # the intact first block. The corresponding native session supplies the images.
+        start = re.match(r'\s*\{\s*"content"\s*:\s*\[\s*', text)
+        if start is None:
+            return None
+        try:
+            first, _ = json.JSONDecoder().raw_decode(text, start.end())
+        except ValueError:
+            return None
+    else:
+        return None
+    if isinstance(first, dict) and first.get('type') == 'text':
+        return _object(first.get('text'))
+    return None
+
+
 def with_native_rgb(events: list[dict], directory: Path) -> list[dict]:
     """Recover oversized Codex CLI RGB receipts from actual per-run model input.
 
@@ -59,11 +82,7 @@ def with_native_rgb(events: list[dict], directory: Path) -> list[dict]:
         content = (item.get('result') or {}).get('content', [])
         if len(content) != 1 or content[0].get('type') != 'text':
             continue
-        envelope = _object(content[0].get('text'))
-        blocks = envelope.get('content') if isinstance(envelope, dict) else None
-        if not isinstance(blocks, list) or not blocks or not isinstance(blocks[0], dict):
-            continue
-        body = _object(blocks[0].get('text'))
+        body = _stdout_receipt_header(content[0].get('text'))
         if isinstance(body, dict) and body.get('evidence_id') and (body.get('observation') or {}).get('images'):
             pending.setdefault(body['evidence_id'], []).append((index, item, body))
     if not pending:

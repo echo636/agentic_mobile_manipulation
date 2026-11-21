@@ -136,7 +136,16 @@ class ReplayEvidenceTests(unittest.TestCase):
         self.assertEqual(recovered['item']['result']['content'], content)
         self.assertEqual(recovered['rgb_content_source']['call_id'], 'a')
         self.assertEqual(len(item['result']['content']), 1)
+        original = item['result']['content'][0]['text']
+        item['result']['content'][0]['text'] = (
+            '{"content":[' + json.dumps(content[0]) + ',{"type":"image","data":"part…45100 chars truncated…,"mimeType":"image/jpeg"}]}'
+        )
+        recovered = with_native_rgb([event], self.root)[0]
+        self.assertEqual(recovered['item']['result']['content'], content)
         write({'reference_image_ref': 'different'})
+        self.assertEqual(with_native_rgb([event], self.root), [event])
+        write({})
+        item['result']['content'][0]['text'] = original[:25] + '…45100 chars truncated…'
         self.assertEqual(with_native_rgb([event], self.root), [event])
 
     def test_historical_rgb_requires_previous_delivery_and_remains_ineligible_for_actions(self):
