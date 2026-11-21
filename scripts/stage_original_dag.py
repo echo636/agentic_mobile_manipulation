@@ -28,6 +28,8 @@ and selects it while one of its former prerequisites remains unfinished.
 Use --dispatch-advice start-select to publish its ready-node choice at a reported start.
 The actor can reselect work before issuing any robot command.
 Pass --work-place-recall index or photo to return earlier actor-reported placement selections after grasps.
+Use --work-place-recall review to have the existing advisor compare a matched earlier placement photo
+with the current cameras and describe visual landmarks before the actor chooses its next action.
 Pass --start-work-clock with --work-revisits to retain the public request times preceding a start report.
 Pass --inline-work-update to select the next ready node with its first act or look call.
 Pass --reopen-reference with RGB history and evidence feedback to compare a prior
@@ -106,7 +108,8 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'original_dag_control_review.patch', 'original_dag_launch_options.patch',
                    'original_dag_control_sequences.patch', 'original_dag_control_placement_photos.patch',
                    'original_dag_pending_start_clock.patch', 'original_dag_initial_launch_assignment.patch',
-                   'original_dag_inspection_return.patch', 'original_dag_prerequisite_review.patch']
+                   'original_dag_inspection_return.patch', 'original_dag_prerequisite_review.patch',
+                   'original_dag_destination_review.patch']
     if cell_route_clock:
         if role != 'motor':
             raise ValueError('--cell-route-clock applies to the simulator motor')

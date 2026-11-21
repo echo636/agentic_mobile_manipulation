@@ -16,6 +16,14 @@ PLACEMENTS = {'place_on_top', 'place_inside', 'place_next_to', 'place_under'}
 GUIDANCE = ('Earlier selections belong to your own completed work. The report is your observation, '
             'and the point is where you requested a placement in the earlier image. '
             'You can recall an original with initialize(reference_image_ref). Choose action points in current views.')
+DESTINATION_REVIEW = (
+    "Independently locate the destination requested by the current work using the robot's cameras. "
+    "Compare the earlier placement selection with the current views. Check whether that earlier "
+    "place is relevant as a destination here. It could also be a source or an unrelated place. "
+    "Describe the camera view and visible landmarks that distinguish the destination in words. "
+    "If the place is out of view or ambiguous, say what observation could distinguish it. "
+    "The earlier work report and the issued commands are unverified. The actor chooses its next action."
+)
 FUNCTION_WORDS = frozenset(
     'a an the of and or in into on onto at to by beside with from for through along its both all '
     'each it them their then until before after is are was were be has have'.split())
@@ -123,7 +131,7 @@ def grasp_context(planner, arguments, result, mode):
     if not active or not candidates:
         return []
     index = {'earlier_place_selections': candidates, 'use': GUIDANCE}
-    if mode == 'photo' and not body.get('reference_image'):
+    if mode in ('photo', 'review') and not body.get('reference_image'):
         candidate = related_selection(active['work'], candidates)
         if candidate:
             path = planner.output / 'place_photos' / (candidate['sha256'] + '.json')
@@ -135,6 +143,20 @@ def grasp_context(planner, arguments, result, mode):
                     valid = False
                 if valid:
                     index['attached_earlier_image_ref'] = candidate['image_ref']
-                    return [txt(index), types.ImageContent(type='image', mimeType=candidate['mime_type'],
-                            data=data, _meta={'codex/imageDetail': 'original'})]
+                    extra = [txt(index), types.ImageContent(type='image', mimeType=candidate['mime_type'],
+                             data=data, _meta={'codex/imageDetail': 'original'})]
+                    if (mode == 'review' and planner.request and body.get('evidence_id')
+                            and (planner.observation or {}).get('revision') == arguments['revision'] + 1):
+                        from .subagent_review import AccessReview
+                        earlier = [
+                            {'type': 'input_text', 'text': 'Earlier robot image for the recorded placement selection.'},
+                            {'type': 'input_image', 'detail': 'original',
+                             'image_url': f"data:{candidate['mime_type']};base64,{data}"},
+                        ]
+                        advice = AccessReview(planner).advise(body, evidence={
+                            'current_work': active['work'], 'earlier_placement_selection': candidate,
+                        }, earlier_images=earlier, guidance=DESTINATION_REVIEW, event='destination_review')
+                        if advice and (planner.observation or {}).get('revision') == advice['revision']:
+                            extra.append(txt({'destination_review': {'status': 'unverified_suggestion', **advice}}))
+                    return extra
     return [txt(index)]

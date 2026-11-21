@@ -27,7 +27,7 @@ class PhraseMatching(unittest.TestCase):
 
 @unittest.skipUnless(PlanningSubagent, 'Run with the staged original DAG actor')
 class PlaceRecallContract(unittest.IsolatedAsyncioTestCase):
-    async def exercise(self, mode, *, late=False):
+    async def exercise(self, mode, *, late=False, review_fails=False):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         folder = Path(tmp.name)
@@ -36,11 +36,21 @@ class PlaceRecallContract(unittest.IsolatedAsyncioTestCase):
                  'next': ['move'], 'memory': [], 'version': 1, 'execution': {'active': 'move', 'completed': {}}}
         (folder / 'plan.json').write_text(json.dumps(graph))
         motor = AsyncMock()
+        reviews = []
+
+        def review(payload):
+            reviews.append(payload)
+            if review_fails:
+                raise RuntimeError('unavailable')
+            answer = {'observation_action': 'Compare the shelf.', 'visible_cue': 'Same shelf beside the doorway.',
+                      'if_seen': 'Choose the surface in the current view.', 'if_unseen': 'Seek another view.'}
+            return {'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(answer)}]}]}
+
         motor.list_tools.return_value.tools = [types.Tool(name=t, inputSchema={'type': 'object'})
                                                for t in ('act', 'initialize', 'look')]
         feedback = Feedback('evidence')
         async def connect():
-            p = PlanningSubagent(instruction='Reset', model=None, effort=None, request=None,
+            p = PlanningSubagent(instruction='Reset', model='reviewer', effort='low', request=review,
                                  output=folder, capabilities='RGB')
             self.addCleanup(p.events.close)
             p.work_place_recall = mode
@@ -79,14 +89,29 @@ class PlaceRecallContract(unittest.IsolatedAsyncioTestCase):
             item, = rows[0]['earlier_place_selections']
             self.assertEqual((item['image_ref'], item['point'], item['report']),
                              ('0-left', [.3, .5], 'Box on long shelf.'))
-            self.assertEqual('attached_earlier_image_ref' in rows[0], mode == 'photo')
-            if mode == 'photo':
-                self.assertEqual(result.content[-1].data, original.data)
+            self.assertEqual('attached_earlier_image_ref' in rows[0], mode in ('photo', 'review'))
+            if mode in ('photo', 'review'):
+                returned_images = [part for part in result.content if part.type == 'image']
+                self.assertEqual(returned_images[-1].data, original.data)
                 self.assertEqual(rows[0]['attached_earlier_image_ref'], '0-left')
+                if mode == 'review':
+                    self.assertEqual(len(reviews), 1)
+                    self.assertNotIn('ENGINE_PRIVATE', json.dumps(reviews[0]))
+                    inputs = reviews[0]['input'][0]['content']
+                    photos = [x['image_url'] for x in inputs if x['type'] == 'input_image']
+                    self.assertEqual(photos[0], 'data:image/png;base64,' + original.data)
+                    current = [p.data for p in motor.call_tool.return_value.content if p.type == 'image']
+                    self.assertEqual([image.split(',', 1)[1] for image in photos[1:]], current)
+                    opinions = [json.loads(s)['destination_review'] for s in text if '"destination_review"' in s]
+                    self.assertEqual(len(opinions), int(not review_fails))
+                    if opinions:
+                        self.assertEqual(opinions[0]['status'], 'unverified_suggestion')
+                        self.assertEqual(opinions[0]['revision'], rev + 1)
                 # A damaged cache may withhold the optional photo while the motor reply and index survive.
                 (folder / 'place_photos' / (item['sha256']+'.json')).write_text('{"data":"!"}')
                 again = await call('act', act('grasp', rev+1), rev+2)
                 self.assertNotIn('attached_earlier_image_ref', again.content[-1].text)
+        self.assertEqual(len(reviews), int(mode == 'review' and not late))
         if not mode:
             self.assertFalse((folder / 'last_place_selection.json').exists())
 
@@ -97,3 +122,8 @@ class PlaceRecallContract(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_intervening_action_breaks_the_placement_report_link(self):
         await self.exercise('photo', late=True)
+
+    async def test_review_receives_matched_public_photos_and_returns_an_optional_opinion(self):
+        await self.exercise('review')
+        await self.exercise('review', late=True)
+        await self.exercise('review', review_fails=True)
