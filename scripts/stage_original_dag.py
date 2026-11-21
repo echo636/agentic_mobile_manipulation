@@ -37,6 +37,7 @@ advisor to compare that earlier image with the current view at a selected DAG in
 Use --robot-camera when staging a motor for robot-visible feedback. This selects the
 settled RGB camera implementation and hides synthetic switch markers in that package.
 Use --cell-route-clock for motors that account for a same-cell move between its actual endpoints.
+Use --sync-timed-visuals to refresh a timed food's native appearance before returning RGB.
 Use --access-selection-history to stage the existing RGB history of recent open or close requests.
 Set MAS_PUBLIC_ELAPSED_CLOCK=1 on the motor to publish a stopwatch in both arms.
 Legacy skill bundles that promised grasp metadata now describe optional gripper readings.
@@ -58,7 +59,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from manipulation_agent.records import release_source_digest
 
 
-def stage(source, destination, role, *, robot_camera=False, cell_route_clock=False, access_selection_history=False):
+def stage(source, destination, role, *, robot_camera=False, cell_route_clock=False, access_selection_history=False,
+          sync_timed_visuals=False):
     repo = Path(__file__).resolve().parents[1]
     source = source.resolve(strict=True)
     destination = destination.resolve()
@@ -109,6 +111,10 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
         if role != 'motor':
             raise ValueError('--cell-route-clock applies to the simulator motor')
         patches.append('original_dag_cell_route_clock.patch')
+    if sync_timed_visuals:
+        if role != 'motor':
+            raise ValueError('--sync-timed-visuals applies to the simulator motor')
+        patches.append('original_dag_timed_visuals.patch')
     if robot_camera:
         if role != 'motor':
             raise ValueError('--robot-camera applies to the simulator motor')
@@ -136,6 +142,8 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'source_sha256': release_source_digest(prepared), 'role': role}
         if cell_route_clock:
             updated['same_cell_navigation_route'] = 'actual_endpoints_v1'
+        if sync_timed_visuals:
+            updated['timed_visuals'] = 'refresh_after_native_thermal_state_write'
         if access_selection_history:
             updated['access_selection_history'] = 'recent_public_rgb_selections'
         if robot_camera:
@@ -166,8 +174,11 @@ if __name__ == '__main__':
                         help='Stage robot-visible cameras with the verified frozen-time render barrier')
     parser.add_argument('--cell-route-clock', action='store_true',
                         help='Remove the artificial grid-point detour on same-cell navigation')
+    parser.add_argument('--sync-timed-visuals', action='store_true',
+                        help='Refresh native food visuals after timed state changes, before RGB capture')
     parser.add_argument('--access-selection-history', action='store_true',
                         help='Include recent open or close selections in the RGB evidence wrapper')
     args = parser.parse_args()
     print(stage(args.source, args.destination, args.role, robot_camera=args.robot_camera,
-                cell_route_clock=args.cell_route_clock, access_selection_history=args.access_selection_history)['source_sha256'])
+                cell_route_clock=args.cell_route_clock, access_selection_history=args.access_selection_history,
+                sync_timed_visuals=args.sync_timed_visuals)['source_sha256'])
