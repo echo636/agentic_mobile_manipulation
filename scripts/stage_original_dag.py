@@ -40,6 +40,7 @@ advisor to compare that earlier image with the current view at a selected DAG in
 Use --robot-camera when staging a motor for robot-visible feedback. This selects the
 settled RGB camera implementation and hides synthetic switch markers in that package.
 Use --cell-route-clock for motors that account for a same-cell move between its actual endpoints.
+Use --stable-loaded-surfaces to stage geometry-based release of loaded rigid supports.
 Use --sync-timed-visuals to refresh a timed food's native appearance before returning RGB.
 Use --access-selection-history to stage the existing RGB history of recent open or close requests.
 Set MAS_PUBLIC_ELAPSED_CLOCK=1 on the motor to publish a stopwatch in both arms.
@@ -62,8 +63,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from manipulation_agent.records import release_source_digest
 
 
+BASE_PLACEMENT_HASHES = {
+    'placement.py': 'f072d6b342141a8a87c666cad4dd56c8f6ba1e8e38825bedfc08da45d436113a',
+    'surface_geometry.py': '310923b94d691c93be2fa0f3e14d3bd79fbdc78ffdb0fe2457176dad5eb46879',
+}
+
+
 def stage(source, destination, role, *, robot_camera=False, cell_route_clock=False, access_selection_history=False,
-          sync_timed_visuals=False):
+          sync_timed_visuals=False, stable_loaded_surfaces=False):
     repo = Path(__file__).resolve().parents[1]
     source = source.resolve(strict=True)
     destination = destination.resolve()
@@ -112,6 +119,15 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'original_dag_pending_start_clock.patch', 'original_dag_initial_launch_assignment.patch',
                    'original_dag_inspection_return.patch', 'original_dag_prerequisite_review.patch',
                    'original_dag_destination_review.patch', 'original_dag_control_requests.patch']
+    if stable_loaded_surfaces:
+        if role != 'motor':
+            raise ValueError('--stable-loaded-surfaces applies to the simulator motor')
+        # Replace these two files only on the matching executor lineage.
+        for filename, expected in BASE_PLACEMENT_HASHES.items():
+            relative = Path('src/manipulation_agent/executors') / filename
+            if hashlib.sha256((source / relative).read_bytes()).hexdigest() != expected:
+                raise ValueError(f'Incompatible frozen placement implementation: {filename}')
+            additions.append(relative)
     if cell_route_clock:
         if role != 'motor':
             raise ValueError('--cell-route-clock applies to the simulator motor')
@@ -147,6 +163,8 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'source_sha256': release_source_digest(prepared), 'role': role}
         if cell_route_clock:
             updated['same_cell_navigation_route'] = 'actual_endpoints_v1'
+        if stable_loaded_surfaces:
+            updated['loaded_surface_placement'] = 'broad_resting_face_and_support_coverage'
         if sync_timed_visuals:
             updated['timed_visuals'] = 'refresh_after_native_thermal_state_write'
         if access_selection_history:
@@ -179,6 +197,8 @@ if __name__ == '__main__':
                         help='Stage robot-visible cameras with the verified frozen-time render barrier')
     parser.add_argument('--cell-route-clock', action='store_true',
                         help='Remove the artificial grid-point detour on same-cell navigation')
+    parser.add_argument('--stable-loaded-surfaces', action='store_true',
+                        help='Stage the loaded rigid surface placement repair')
     parser.add_argument('--sync-timed-visuals', action='store_true',
                         help='Refresh native food visuals after timed state changes, before RGB capture')
     parser.add_argument('--access-selection-history', action='store_true',
@@ -186,4 +206,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     print(stage(args.source, args.destination, args.role, robot_camera=args.robot_camera,
                 cell_route_clock=args.cell_route_clock, access_selection_history=args.access_selection_history,
-                sync_timed_visuals=args.sync_timed_visuals)['source_sha256'])
+                sync_timed_visuals=args.sync_timed_visuals, stable_loaded_surfaces=args.stable_loaded_surfaces)['source_sha256'])
