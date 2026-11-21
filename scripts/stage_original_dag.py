@@ -41,6 +41,7 @@ Use --robot-camera when staging a motor for robot-visible feedback. This selects
 settled RGB camera implementation and hides synthetic switch markers in that package.
 Use --cell-route-clock for motors that account for a same-cell move between its actual endpoints.
 Use --stable-loaded-surfaces to stage geometry-based release of loaded rigid supports.
+Use --clear-inside-descent to prefer room beside existing contents during a container release.
 Use --sync-timed-visuals to refresh a timed food's native appearance before returning RGB.
 Use --access-selection-history to stage the existing RGB history of recent open or close requests.
 Set MAS_PUBLIC_ELAPSED_CLOCK=1 on the motor to publish a stopwatch in both arms.
@@ -70,7 +71,7 @@ BASE_PLACEMENT_HASHES = {
 
 
 def stage(source, destination, role, *, robot_camera=False, cell_route_clock=False, access_selection_history=False,
-          sync_timed_visuals=False, stable_loaded_surfaces=False):
+          sync_timed_visuals=False, stable_loaded_surfaces=False, clear_inside_descent=False):
     repo = Path(__file__).resolve().parents[1]
     source = source.resolve(strict=True)
     destination = destination.resolve()
@@ -128,6 +129,14 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
             if hashlib.sha256((source / relative).read_bytes()).hexdigest() != expected:
                 raise ValueError(f'Incompatible frozen placement implementation: {filename}')
             additions.append(relative)
+    if clear_inside_descent:
+        if role != 'motor':
+            raise ValueError('--clear-inside-descent applies to the simulator motor')
+        relative = Path('src/manipulation_agent/executors/inside_sampling.py')
+        original_inside = 'a5db2b6074ac3a48e118812d545ebebe278d4d26824d249942e03a5946efb373'
+        if hashlib.sha256((source / relative).read_bytes()).hexdigest() != original_inside:
+            raise ValueError('Incompatible frozen container placement implementation')
+        additions.append(relative)
     if cell_route_clock:
         if role != 'motor':
             raise ValueError('--cell-route-clock applies to the simulator motor')
@@ -165,6 +174,8 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
             updated['same_cell_navigation_route'] = 'actual_endpoints_v1'
         if stable_loaded_surfaces:
             updated['loaded_surface_placement'] = 'broad_resting_face_and_support_coverage'
+        if clear_inside_descent:
+            updated['inside_placement_ranking'] = 'prefer_clear_descent_beside_contents'
         if sync_timed_visuals:
             updated['timed_visuals'] = 'refresh_after_native_thermal_state_write'
         if access_selection_history:
@@ -199,6 +210,8 @@ if __name__ == '__main__':
                         help='Remove the artificial grid-point detour on same-cell navigation')
     parser.add_argument('--stable-loaded-surfaces', action='store_true',
                         help='Stage the loaded rigid surface placement repair')
+    parser.add_argument('--clear-inside-descent', action='store_true',
+                        help='Prefer a clear descent beside existing contents in a container')
     parser.add_argument('--sync-timed-visuals', action='store_true',
                         help='Refresh native food visuals after timed state changes, before RGB capture')
     parser.add_argument('--access-selection-history', action='store_true',
@@ -206,4 +219,5 @@ if __name__ == '__main__':
     args = parser.parse_args()
     print(stage(args.source, args.destination, args.role, robot_camera=args.robot_camera,
                 cell_route_clock=args.cell_route_clock, access_selection_history=args.access_selection_history,
-                sync_timed_visuals=args.sync_timed_visuals, stable_loaded_surfaces=args.stable_loaded_surfaces)['source_sha256'])
+                sync_timed_visuals=args.sync_timed_visuals, stable_loaded_surfaces=args.stable_loaded_surfaces,
+                clear_inside_descent=args.clear_inside_descent)['source_sha256'])
