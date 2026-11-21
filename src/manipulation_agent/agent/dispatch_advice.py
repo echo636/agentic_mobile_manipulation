@@ -20,6 +20,12 @@ PAUSE_GUIDANCE = (
     " The actor paused with unfinished work. Check whether its reported obstacle applies "
     "to all ready work. If ending the episode is supported, explain the observation."
 )
+PREREQUISITE_GUIDANCE = (
+    " The actor has edited its selected work and removed a prerequisite that remains unfinished. "
+    "Compare the old and revised work with the user's ordering requirements. Decide whether the "
+    "first physical action can proceed, can help verify the prerequisite, or needs other work first. "
+    "Give the specific evidence and consider other ready work while verification is pending."
+)
 ACTOR_GUIDANCE = (
     "A scheduling handoff can return an advisor_dispatch_opinion. Read active in the "
     "accepted reply for the selected work. You may choose another ready node with "
@@ -64,11 +70,31 @@ def apply_opinion(planner, mode, update, opinion):
                                     getattr(planner, 'revisit_command_clock', None), pending_clock)}
 
 
-def advise(planner, mode, update, arguments, previously_active):
+def released_prerequisites(previous_nodes, update, arguments):
+    """Identify direct prerequisites left pending when an actor edits and selects their successor."""
+    active = update.get('active')
+    edits = (arguments.get('changes') or {}).get('upsert', [])
+    if active not in update.get('ready', ()) or not any(node['id'] == active for node in edits):
+        return None
+    previous = next((node for node in previous_nodes if node['id'] == active), None)
+    if previous is None or not previous['after']:
+        return None
+    pending = {node['id']: node for node in update['remaining']}
+    partial = update.get('actor_reported_partial', {})
+    released = [{'id': key, 'work': pending[key]['work'], **({'partial': partial[key]} if key in partial else {})}
+                for key in previous['after'] if key in pending]
+    if released:
+        return {'previous_work': previous, 'selected_work': pending[active],
+                'unfinished_predecessors': released, 'actor_progress': arguments['progress']}
+    return None
+
+
+def advise(planner, mode, update, arguments, previously_active, previous_nodes=()):
     """Use an accepted actor update. Return an opinion without changing work or moving."""
     if not update.get('ok') or not update.get('ready') or not planner.observation or not planner.images:
         return None
     ready = update['ready']
+    released = None
     if mode in ('start', 'start-select'):
         completed = {entry['id'] for entry in arguments['completed']}
         estimates = update.get('advisor_revisit_estimates', [])
@@ -77,6 +103,10 @@ def advise(planner, mode, update, arguments, previously_active):
             return None
     elif mode == 'pause':
         if update.get('active') is not None or previously_active is None:
+            return None
+    elif mode == 'prerequisite':
+        released = released_prerequisites(previous_nodes, update, arguments)
+        if not released:
             return None
     else:
         return None
@@ -88,6 +118,8 @@ def advise(planner, mode, update, arguments, previously_active):
               'observation': planner.observation}
     if mode == 'pause':
         packet['reason_for_pause'] = arguments['progress']
+    if released:
+        packet['prerequisite_edit'] = released
     if planner.elapsed_robot_seconds is not None:
         packet['elapsed_robot_seconds'] = planner.elapsed_robot_seconds
     content = [{'type': 'input_text', 'text': json.dumps(packet, ensure_ascii=False)}]
@@ -104,7 +136,7 @@ def advise(planner, mode, update, arguments, previously_active):
               'reason': {'type': 'string'}}
     schema = {'type': 'object', 'additionalProperties': False, 'properties': fields, 'required': list(fields)}
     payload = {'model': planner.model, 'reasoning': {'effort': planner.effort}, 'store': False,
-               'instructions': GUIDANCE + (PAUSE_GUIDANCE if mode == 'pause' else ''),
+               'instructions': GUIDANCE + {'pause': PAUSE_GUIDANCE, 'prerequisite': PREREQUISITE_GUIDANCE}.get(mode, ''),
                'input': [{'role': 'user', 'content': content}],
                'text': {'format': {'type': 'json_schema', 'name': 'dispatch_opinion', 'strict': True, 'schema': schema}}}
     ref = {'call_id': str(uuid.uuid4()), 'mode': mode, 'revision': planner.observation['revision'],

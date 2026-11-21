@@ -1,0 +1,41 @@
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -36,10 +36,10 @@
+         def model_dump_one_level(self):
+             return dict(self.model_extra or {})
+ 
+-    async def dispatch(result, update, previous):
++    async def dispatch(result, update, previous, previous_nodes=()):
+         if dispatch_advice and result.get('ok'):
+             from .agent.dispatch_advice import advise, apply_opinion
+-            opinion = await asyncio.to_thread(advise, planner, dispatch_advice, result, update, previous)
++            opinion = await asyncio.to_thread(advise, planner, dispatch_advice, result, update, previous, previous_nodes)
+             return apply_opinion(planner, dispatch_advice, result, opinion)
+         return result
+ 
+@@ -57,9 +57,10 @@
+                     result = await asyncio.to_thread(planner.consult, arguments['progress'])
+                     return [types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
+                 if name == 'update_plan':
+-                    previous_active = (planner.plan or {}).get('execution', {}).get('active') if dispatch_advice else None
++                    previous_plan = planner.plan or {}
++                    previous_active = previous_plan.get('execution', {}).get('active')
+                     result = planner.update(**arguments)
+-                    result = await dispatch(result, arguments, previous_active)
++                    result = await dispatch(result, arguments, previous_active, previous_plan.get('nodes', ()))
+                     return [types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
+                 applied = None
+                 if name in motor_validators:
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -191,8 +191,8 @@
+                    help='Retain the public action timestamps preceding a reported DAG start')
+     p.add_argument('--work-place-recall', choices=('index', 'photo'),
+                    help='Keep the last selected placement view with immediately reported DAG work')
+-    p.add_argument('--dispatch-advice', choices=('start', 'pause', 'start-select'),
+-                   help='Consult on a start or pause; start-select assigns the advisor choice before robot motion')
++    p.add_argument('--dispatch-advice', choices=('start', 'pause', 'start-select', 'prerequisite'),
++                   help='Consult at the selected work boundary, including a prerequisite removed by an edit')
+     p.add_argument('--review-reopened-work', action='store_true',
+                    help='Ask the advisor to compare delivered photos during an active DAG inspection')
+     p.add_argument('--navigation-review-history', action='store_true',

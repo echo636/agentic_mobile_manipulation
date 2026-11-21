@@ -478,6 +478,64 @@ class DispatchAdviceTests(unittest.IsolatedAsyncioTestCase):
                 upstream.call_tool.assert_not_awaited()
 
 
+    async def test_review_before_motion_after_waiving_unfinished_prerequisite(self):
+        from unittest.mock import Mock
+        from manipulation_agent.evidence_server import Feedback
+        from test_subagent_review import camera
+
+        for mode in (None, 'prerequisite'):
+            with self.subTest(mode=mode), TemporaryDirectory() as folder:
+                graph = example()
+                graph.update(version=1, execution={'active': 'start', 'completed': {}, 'progress': 'Setting up'})
+                (Path(folder)/'plan.json').write_text(json.dumps(graph))
+                opinion = {'decision': 'select_ready', 'node': 'elsewhere', 'first_action': 'Move materials',
+                           'switch_condition': 'Return after setup.', 'reason': 'Setup remains unfinished.'}
+                request = Mock(return_value={'output': [{'type': 'message', 'content': [
+                    {'type': 'output_text', 'text': json.dumps(opinion)}]}]})
+                planner = PlanningSubagent(instruction='Arrange materials', model='advisor', effort='low',
+                                          request=request, output=folder, capabilities='Robot RGB')
+                self.addCleanup(planner.events.close)
+                planner.work_checkpoints = True
+                planner.observe('initialize', {}, Feedback('evidence').receive('initialize', {}, camera(0, 50, 'PRIVATE')))
+                upstream = AsyncMock()
+                upstream.list_tools.return_value.tools = []
+                server = await create_server(upstream, planner, dispatch_advice=mode)
+
+                async def update(**extra):
+                    args = {'active': 'check', 'completed': [], 'progress': 'Inspect during setup', **extra}
+                    parts = await server.call_tool('update_plan', args)
+                    return json.loads(parts[0].text)
+
+                self.assertFalse((await update())['ok'])
+                edit = {'upsert': [{'id': 'check', 'work': 'Inspect while staging', 'after': []}], 'remove': []}
+                partial = [{'id': 'start', 'observed': 'Materials located.', 'remaining': 'Finish setup.'}]
+                accepted = await update(changes=edit, partial=partial)
+                self.assertTrue(accepted['ok'])
+                self.assertEqual(accepted['active'], 'check')
+                self.assertEqual('advisor_dispatch_opinion' in accepted, mode == 'prerequisite')
+                if mode:
+                    self.assertEqual(accepted['advisor_dispatch_opinion']['node'], 'elsewhere')
+                    payload = request.call_args.args[0]['input'][0]['content']
+                    packet = json.loads(payload[0]['text'])['prerequisite_edit']
+                    self.assertEqual(packet['previous_work']['after'], ['start'])
+                    self.assertEqual(packet['unfinished_predecessors'][0]['partial']['remaining'], 'Finish setup.')
+                    self.assertNotIn('PRIVATE', json.dumps(payload))
+                self.assertNotIn('advisor_dispatch_opinion', await update(changes=edit))
+                self.assertEqual(request.call_count, int(mode is not None))
+                upstream.call_tool.assert_not_awaited()
+
+    def test_completing_or_retiring_a_prerequisite_does_not_trigger_review(self):
+        from manipulation_agent.agent.dispatch_advice import released_prerequisites
+
+        old = example()['nodes']
+        selected = {**old[-1], 'after': []}
+        arguments = {'changes': {'upsert': [selected], 'remove': []}, 'progress': 'Continue'}
+        update = {'active': 'check', 'ready': ['check'], 'remaining': [selected]}
+        self.assertIsNone(released_prerequisites(old, update, arguments))
+        self.assertIsNone(released_prerequisites(old, {**update, 'active': None}, arguments))
+        self.assertIsNone(released_prerequisites(old, update, {**arguments, 'changes': None}))
+
+
 class LaunchOptionsTests(unittest.TestCase):
     def test_initial_assignment_requires_a_proposed_ready_root_and_an_unselected_plan(self):
         graph = example()
