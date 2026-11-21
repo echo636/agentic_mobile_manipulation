@@ -165,8 +165,40 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
             result = body(f.receive('act', cmd('grasp', 3, (.5,.5)), packet(4, None, front=original)))
             self.assertNotIn('repeated_similar_images', result['visual_evidence'])
             self.assertEqual(f.memory.grasp['image_ref'], 'front-3')
-            f.receive('act', cmd('place_inside', 4, (.5,.5)), packet(5, None, front=moved))
+            released = body(f.receive('act', cmd('place_inside', 4, (.5,.5)), packet(5, None, front=moved)))
+            self.assertNotIn('unmeasured_release', released['visual_evidence'])
             self.assertIsNone(f.memory.grasp)
+
+    def test_unmeasured_release_survives_motion_and_reconnect_until_new_pickup_or_empty(self):
+        black = Image.new('RGB', (120, 80), 'black')
+        white = Image.new('RGB', (120, 80), 'white')
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'state.json'
+            for mode in ('sensor_only', 'evidence'):
+                f = Feedback(mode, path, retain_release_selections=True)
+                f.receive('initialize', {}, packet(0, None, front=black))
+                f.receive('act', cmd('grasp', 0), packet(1, None, front=white))
+                release = body(f.receive('act', cmd('attach', 1), packet(2, None, front=black, poison=True)))
+                self.assertEqual(release['hand'], {'state': 'unavailable'})
+                if mode == 'sensor_only':
+                    self.assertNotIn('visual_evidence', release)
+                    path.unlink()
+                    continue
+                f = Feedback(mode, path, retain_release_selections=True)
+                looked = body(f.receive('look', {'revision': 2}, packet(3, None, front=white)))
+                info = looked['visual_evidence']
+                self.assertEqual([(r['original']['image_ref'],r['original']['primitive']) for r in info['rows']],
+                                 [('front-0','grasp'),('front-1','attach')])
+                self.assertEqual(info['unmeasured_release']['primitive'], 'attach')
+                # A new pickup starts a new pair even when the before/after images are alike.
+                pickup = body(f.receive('act', cmd('grasp', 3), packet(4, None, front=white)))
+                self.assertEqual([r['original']['image_ref'] for r in pickup['visual_evidence']['rows']], ['front-3'])
+                self.assertNotIn('unmeasured_release', pickup['visual_evidence'])
+                bare_release = body(f.receive('act', {'primitive':'release','revision':4}, packet(5,None)))
+                self.assertEqual(bare_release['visual_evidence']['unmeasured_release']['primitive'], 'release')
+                empty = body(f.receive('look', {'revision':5}, packet(6,'empty')))
+                self.assertNotIn('visual_evidence', empty)
+                self.assertIsNone(f.memory.grasp)
 
     def test_repeated_material_requests_do_not_imply_a_failed_action(self):
         for op in ('cut', 'pour'):
@@ -243,6 +275,175 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):planner_parts(res)
         broken=packet(2);broken.content[1].data='YQ=='
         with self.assertRaises(ValueError): f.receive('act',cmd('cut',1),broken)
+
+    def test_repeated_access_recalls_the_earlier_before_and_after_views_across_camera_changes(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'evidence.json'
+            f = Feedback('evidence', path, earlier_close_views=True)
+            initial = packet(0, None)
+            returned = packet(1, None, poison=True)
+            f.receive('initialize', {}, initial)
+            close = cmd('close', 0)
+            close['target']['image_ref'] = 'left-0'
+            first = f.receive('act', close, returned)
+            self.assertNotIn('earlier_close_comparison', body(first)['visual_evidence'])
+            f = Feedback('evidence', path, earlier_close_views=True)
+            for rev in (1, 2, 3):
+                res = f.receive('act', cmd('close', rev), packet(rev+1, None))
+            pair = body(res)['visual_evidence']['earlier_close_comparison']
+            original = [body(p)['observation']['images'][2] for p in (initial, returned)]
+            self.assertEqual(pair['frames'], [{k:v[k] for k in ('view','image_ref','sha256')} for v in original])
+            self.assertEqual(pair['revision'], 0)
+            self.assertNotIn('PRIVATE', res.content[0].text)
+            motor, evidence = planner_parts(res)
+            self.assertEqual(sum(p.type=='image' for p in motor.content), 4)
+            self.assertEqual(len(evidence), 2)
+            for rev in range(4,17):
+                f.receive('look', {'revision':rev}, packet(rev+1, None))
+            for rev in (17,18,19):
+                res=f.receive('act',cmd('open',rev),packet(rev+1,None))
+            self.assertNotIn('earlier_close_comparison',body(res)['visual_evidence'])
+
+    def test_release_and_earlier_close_history_are_independent_on_reconnect(self):
+        dark = Image.new('RGB', (120,80), 'black')
+        light = Image.new('RGB', (120,80), 'white')
+        for retain in (False, True):
+            for close in (False, True):
+                with self.subTest(retain=retain, close=close), tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / 'feedback.json'
+                    options = dict(retain_release_selections=retain, earlier_close_views=close)
+                    f = Feedback('evidence', path, **options)
+                    f.receive('initialize', {}, packet(0, None, front=dark))
+                    f.receive('act', cmd('grasp', 0), packet(1, None, front=light))
+                    f.receive('act', cmd('attach', 1), packet(2, None, front=dark))
+                    f = Feedback('evidence', path, **options)
+                    for rev in (2,3,4):
+                        res = f.receive('act', cmd('close', rev), packet(rev+1, None, front=dark))
+                    panel = body(res)['visual_evidence']
+                    self.assertEqual('unmeasured_release' in panel, retain)
+                    self.assertEqual('earlier_close_comparison' in panel, close)
+                    self.assertIn('recent_access_requests', panel)
+                    self.assertEqual(body(res)['hand'], {'state':'unavailable'})
+
+    def test_placement_photos_follow_the_reviewed_revision_and_survive_reconnect(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'feedback.json'
+            f = Feedback('evidence', path, placement_history=True)
+            f.receive('initialize', {}, packet(0, None))
+            for rev in range(3):
+                result = f.receive('act', cmd('place_on_top', rev), packet(rev+1, None, poison=True))
+                self.assertNotIn('placement_history_photos', body(result))
+            f = Feedback('evidence', path, placement_history=True)
+            query = {'revision': 3, 'image_ref': 'front-3', 'point': [.3,.6]}
+            inspected = f.inspect(query)
+            rows = body(inspected)['placement_history_photos']
+            self.assertEqual([r['request_revision'] for r in rows], [1,2])
+            self.assertTrue(all(len(row['returned']) == 4 for row in rows))
+            self.assertNotIn('PRIVATE', inspected.content[0].text)
+            motor, derived = planner_parts(inspected)
+            self.assertEqual(sum(p.type == 'image' for p in motor.content), 4)
+            self.assertEqual(sum(p['type'] == 'input_image' for p in derived), 5)
+            inspected.content[-1].data = 'YQ=='
+            with self.assertRaises(ValueError):
+                planner_parts(inspected)
+            historical = packet(3, None)
+            earlier = packet(1, None)
+            h = body(historical)
+            h['reference_image'] = {'revision': 1, 'image': body(earlier)['observation']['images'][0]}
+            historical.content[0] = txt(h)
+            historical.content.append(earlier.content[1])
+            reviewed = f.receive('initialize', {'reference_image_ref':'front-1'}, historical)
+            self.assertEqual([r['request_revision'] for r in body(reviewed)['placement_history_photos']], [0])
+            motor, _ = planner_parts(reviewed)
+            self.assertEqual(sum(p.type == 'image' for p in motor.content), 5)
+            grasped = f.receive('act', cmd('grasp', 3), packet(4, None))
+            self.assertEqual(body(grasped)['earlier_placement_views'], ['front-2','front-3'])
+            self.assertNotIn('placement_history_photos', body(grasped))
+            f.clear_observation()
+            self.assertEqual(f.placements.records, [])
+
+    def test_after_grasp_returns_same_placement_photos_as_current_inspection(self):
+        for mode, history, expected in (('sensor_only', 'after-grasp', False),
+                                        ('evidence', 'on-demand', False),
+                                        ('evidence', 'after-grasp', True)):
+            with self.subTest(mode=mode, history=history):
+                f = Feedback(mode, placement_history=history)
+                f.receive('initialize', {}, packet(0, None))
+                first = f.receive('act', cmd('grasp', 0), packet(1, None))
+                self.assertNotIn('placement_history_photos', body(first))
+                for rev in (1, 2, 3):
+                    placed = f.receive('act', cmd('place_on_top', rev), packet(rev+1, None))
+                    self.assertNotIn('placement_history_photos', body(placed))
+                grasp = f.receive('act', cmd('grasp', 4), packet(5, None, poison=True))
+                receipt = body(grasp)
+                self.assertEqual('placement_history_photos' in receipt, expected)
+                self.assertEqual(receipt['hand'], {'state': 'unavailable'})
+                self.assertNotIn('PRIVATE', grasp.content[0].text)
+                if expected:
+                    rows = receipt['placement_history_photos']
+                    self.assertEqual([r['request_revision'] for r in rows], [2,3])
+                    motor, extra = planner_parts(grasp)
+                    self.assertEqual(sum(part.type == 'image' for part in motor.content), 4)
+                    self.assertEqual(sum(part['type'] == 'input_image' for part in extra), 5)
+                    review = f.inspect({'revision':5, 'image_ref':'front-5', 'point':[.5,.5]})
+                    self.assertEqual(rows, body(review)['placement_history_photos'])
+                looked = f.receive('look', {'revision':5}, packet(6,None))
+                self.assertNotIn('placement_history_photos', body(looked))
+
+    def test_identical_grasp_retry_resends_the_same_photos_after_reconnect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'feedback.json'
+            f = Feedback('evidence', path, placement_history='after-grasp')
+            f.receive('initialize', {}, packet(0, None))
+            f.receive('act', cmd('place_on_top', 0), packet(1, None))
+            request, response = cmd('grasp', 1), packet(2, None)
+            original = f.receive('act', request, response)
+            self.assertIn('placement_history_photos', body(original))
+            f = Feedback('evidence', path, placement_history='after-grasp')
+            self.assertEqual(f.receive('act', request, response), original)
+            different = f.receive('act', cmd('grasp', 1, (.2,.7)), response)
+            self.assertNotIn('placement_history_photos', body(different))
+            self.assertEqual(len(f.placements.records), 1)
+
+    def test_planner_accepts_placement_recall_after_look_clears_selection_panel(self):
+        with tempfile.TemporaryDirectory() as root:
+            feedback = Feedback('evidence', Path(root) / 'feedback.json', placement_history=True)
+            feedback.receive('initialize', {}, packet(0, None))
+            after = packet(1, None)
+            feedback.receive('act', cmd('place_on_top', 0), after)
+            feedback.receive('look', {'revision': 1}, packet(2, None))
+            recalled = packet(2, None)
+            source = body(after)['observation']['images'][0]
+            recalled.content[0] = txt({**body(recalled), 'reference_image': {'revision': 1, 'image': source}})
+            recalled.content.append(after.content[1])
+            args = {'reference_image_ref': source['image_ref']}
+            result = feedback.receive('initialize', args, recalled)
+            self.assertNotIn('visual_evidence', body(result))
+            self.assertEqual(len(body(result)['placement_history_photos']), 1)
+
+            planner = PlanningSubagent(instruction='Sort items', model='fixture', effort='low',
+                                       request=None, output=root, capabilities='visual')
+            try:
+                planner.observe('initialize', args, result)
+                self.assertEqual([p.data for p in planner.images], [p.data for p in recalled.content if p.type == 'image'])
+                actual = [p['image_url'].split(',', 1)[1] for p in planner.selection_context if p['type'] == 'input_image']
+                self.assertEqual(actual, [p.data for p in result.content if p.type == 'image'][5:])
+            finally:
+                planner.events.close()
+
+    def test_placement_photos_are_opt_in_and_missing_pairs_do_not_replace_current_rgb(self):
+        for mode, enabled in [('sensor_only', True), ('evidence', False), ('evidence', True)]:
+            with tempfile.TemporaryDirectory() as root:
+                f = Feedback(mode, Path(root)/'state.json', placement_history=enabled)
+                f.receive('initialize', {}, packet(0, None))
+                placed = f.receive('act', cmd('place_inside', 0), packet(1, None))
+                self.assertNotIn('placement_history_photos', body(placed))
+                if f.placements is not None:
+                    r = f.placements.records[0]
+                    (f.placements.root/(r['panorama_sha256']+'.jpg')).write_bytes(b'broken')
+                inspected = f.inspect({'revision':1,'image_ref':'front-1','point':[.2,.7]})
+                self.assertNotIn('placement_history_photos', body(inspected))
+                self.assertEqual(len(body(inspected)['observation']['images']), 4)
 
     def test_access_needs_both_phase_matches_and_change(self):
         def step(op,point,level,view='front'):

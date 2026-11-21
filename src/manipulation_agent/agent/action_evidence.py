@@ -138,27 +138,64 @@ def clean_sample(row):
     return {k: v for k, v in row.items() if k not in ('crop','context')}
 
 
+def append_close_views(panel, request):
+    """Append both camera views delivered around an earlier close request."""
+    size, header = 512, 32
+    frames = request['close_views']
+    canvas = Image.new('RGB', (2 * size, panel.height + header + size), '#202124')
+    canvas.paste(panel, ((canvas.width - panel.width) // 2, 0))
+    draw = ImageDraw.Draw(canvas)
+    for index, (label, frame) in enumerate(zip(('Before earlier close request', 'View returned after request'), frames)):
+        rgb = load_rgb(frame)
+        rgb.thumbnail((size, size), Image.Resampling.LANCZOS)
+        left = index * size + (size - rgb.width) // 2
+        top = panel.height + header + (size - rgb.height) // 2
+        canvas.paste(rgb, (left, top))
+        draw.text((index * size + 4, panel.height + 6), label + ' | ' + frame['image_ref'], fill='white')
+        if index == 0:
+            x = left + round(request['point'][0] * (rgb.width - 1))
+            y = top + round(request['point'][1] * (rgb.height - 1))
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                draw.line((x + 4*dx, y + 4*dy, x + 11*dx, y + 11*dy), fill='#ff4050', width=2)
+    description = dict(revision=request['revision'], point=request['point'],
+                       frames=[{k: f[k] for k in ('view','image_ref','sha256')} for f in frames],
+                       interpretation='Earlier close request in the preceding twelve steps. Compare the fixture and viewpoint with the current images.')
+    return canvas, description
+
+
 class EvidenceMemory:
-    def __init__(self, state=None):
+    def __init__(self, state=None, *, retain_release_selections=False, earlier_close_views=False):
         state = state or {}
+        self.retain_release_selections = retain_release_selections
+        self.earlier_close_views = earlier_close_views
         self.grasp = state.get('grasp')
+        self.unmeasured_release = state.get('unmeasured_release') if retain_release_selections else None
+        if not retain_release_selections and state.get('unmeasured_release'):
+            self.grasp = None
         self.processed = deque(state.get('processed', []), maxlen=2)
         self.last = state.get('last')
         self.revision = state.get('revision', -1)
-        self.access = deque(state.get('access', []), maxlen=8)
+        access = state.get('access', [])
+        if not earlier_close_views:
+            access = [{k: v for k, v in row.items() if k != 'close_views'} for row in access]
+        self.access = deque(access, maxlen=13 if earlier_close_views else 8)
         self.occupancy = state.get('occupancy', 'unavailable')
         self.similar_command = state.get('similar_command')
         self.similar_count = state.get('similar_count', 0)
 
     def state(self):
-        return dict(grasp=self.grasp, processed=list(self.processed), last=self.last,
-                    access=list(self.access), occupancy=self.occupancy, revision=self.revision,
-                    similar_command=self.similar_command, similar_count=self.similar_count)
+        saved = dict(grasp=self.grasp, processed=list(self.processed), last=self.last,
+                     access=list(self.access), occupancy=self.occupancy, revision=self.revision,
+                     similar_command=self.similar_command, similar_count=self.similar_count)
+        if self.unmeasured_release:
+            saved['unmeasured_release'] = self.unmeasured_release
+        return saved
 
     def observation(self, hand):
         self.occupancy = hand
         if hand == 'empty':
             self.grasp = None
+            self.unmeasured_release = None
 
     def action(self, primitive, target, previous, current, revision, hand):
         src = previous.get((target or {}).get('image_ref'))
@@ -167,29 +204,40 @@ class EvidenceMemory:
             row = sample(src, target['point'], primitive, revision)
         # Appearance is useful for recovering the pickup selection. Material changes
         # can succeed repeatedly while leaving almost the entire image unchanged.
-        compare_hand = hand == 'unavailable' and (primitive == 'grasp' or primitive in RELEASE)
-        similar = compare_hand and similar_action_views(previous, current, row)
+        compare = primitive == 'grasp' or (primitive in RELEASE and not self.retain_release_selections)
+        similar = hand == 'unavailable' and compare and similar_action_views(previous, current, row)
         if primitive == 'grasp' and similar:
             self.similar_count = self.similar_count + 1 if self.similar_command == primitive else 1
             self.similar_command = primitive
         else:
             self.similar_command, self.similar_count = None, 0
         if (primitive == 'grasp' and row and hand != 'empty' and self.occupancy != 'holding'
-                and (hand == 'holding' or not self.grasp or not similar)):
+                and (hand == 'holding' or not self.grasp or self.unmeasured_release or not similar)):
             # Keep the previous selection available when another unmeasured attempt barely changed the images.
             self.grasp = row
-        if hand == 'unavailable' and primitive in RELEASE and not similar:
-            self.grasp = None
+            self.unmeasured_release = None
+        if self.grasp and hand == 'unavailable' and primitive in RELEASE:
+            if self.retain_release_selections:
+                self.unmeasured_release = dict(primitive=primitive, revision=revision, selection=row)
+            elif not similar:
+                self.grasp = None
         self.observation(hand)
         if row and primitive in PROCESS:
             self.processed.append(row)
         self.revision = revision
         self.last = row
+        if self.earlier_close_views:
+            while self.access and revision - self.access[0]['revision'] > 12:
+                self.access.popleft()
         if row and primitive in {'open', 'close'}:
             rgb = load_rgb(src)
             area, _, _ = crop_at(rgb, row['point'], side=256)
-            self.access.append(dict(primitive=primitive, view=row['view'], point=row['point'],
-                                    revision=revision, scene=signature(rgb), area=signature(area), selection=row))
+            entry = dict(primitive=primitive, view=row['view'], point=row['point'],
+                         revision=revision, scene=signature(rgb), area=signature(area), selection=row)
+            if self.earlier_close_views and primitive == 'close':
+                after = next(f for f in current if f['view'] == src['view'])
+                entry['close_views'] = [{k: f[k] for k in ('view','image_ref','sha256','data')} for f in (src, after)]
+            self.access.append(entry)
 
     def panel(self, current, inspection=None):
         rows = []
@@ -197,9 +245,11 @@ class EvidenceMemory:
             if row and not any(row['image_ref'] == r['image_ref'] and row['point'] == r['point'] for _, r in rows):
                 rows.append((role, row))
         add('Your inspection point', inspection)
-        add('Earlier grasp request' if self.occupancy == 'unavailable' else 'Grasp selection', self.grasp)
+        add('Earlier grasp request' if self.occupancy == 'unavailable' or self.unmeasured_release else 'Grasp selection', self.grasp)
         if self.last and self.last['primitive'] not in PROCESS:
             add('Last ' + self.last['primitive'] + ' selection', self.last)
+        if self.unmeasured_release:
+            add('Earlier release target', self.unmeasured_release['selection'])
         access = list(self.access)
         current_access = bool(self.last and self.last['primitive'] in {'open', 'close'} and access)
         recent = [r for r in access if self.revision - r['revision'] < 8] if current_access else []
@@ -254,9 +304,21 @@ class EvidenceMemory:
             descriptors.append(dict(label=role, original=clean_sample(row),
                                     current=dict(image_ref=ref['image_ref'], sha256=ref['sha256'],
                                                  pixel=list(current_pixel), box=list(current_box))))
+        comparison = None
+        if self.earlier_close_views and (cycling or len(repeated) >= 3):
+            earlier = next((entry for entry in access if entry.get('close_views')
+                            and 0 < self.revision - entry['revision'] <= 12), None)
+            if earlier:
+                panel, comparison = append_close_views(panel, earlier)
         data = png(panel)
         info = dict(rows=descriptors, sha256=digest(data),
                     interpretation='Ticks mark your selected image location. Camera and objects may move. Use current full views for action coordinates.')
+        if comparison:
+            info['earlier_close_comparison'] = comparison
+        if self.unmeasured_release:
+            info['unmeasured_release'] = dict(
+                primitive=self.unmeasured_release['primitive'], revision=self.unmeasured_release['revision'],
+                message='The pickup image records an earlier request. Hand occupancy was unmeasured after the release request.')
         if self.similar_command == 'grasp' and self.similar_count >= 2:
             info['repeated_similar_images'] = dict(command=self.similar_command, count=self.similar_count,
                 message='You made consecutive grasp requests with similar before and after images. Hand occupancy is unmeasured. Compare the earlier pickup selection with the current views before choosing your next action.')

@@ -17,6 +17,7 @@ from PIL import Image
 
 from .tools.feedback_help import feedback_tool_description
 from .agent.action_evidence import EvidenceMemory, INSPECT_TOOL, digest, sample, valid_point
+from .agent.placement_history import PHOTO_LABEL, PlacementHistory
 from .runtime.elapsed_clock import elapsed_seconds
 
 VIEWS = {'front', 'back', 'left', 'right'}
@@ -121,20 +122,33 @@ def planner_parts(result):
     first = result.content[0] if result.content else None
     if first is None or first.type != 'text' or not first.text.startswith('{'):
         return result, []
-    evidence = json.loads(first.text).get('visual_evidence')
-    if not evidence:
+    body = json.loads(first.text)
+    expected = []
+    evidence = body.get('visual_evidence')
+    if evidence:
+        expected.append((PANEL_LABEL, 'image/png', evidence['sha256'], json.dumps(evidence, ensure_ascii=False)))
+    for row in body.get('placement_history_photos', ()):
+        for key in ('marked_sha256', 'panorama_sha256'):
+            expected.append((PHOTO_LABEL, 'image/jpeg', row[key], ''))
+    if not expected:
         return result, []
-    label, img = result.content[-2:]
-    if (label.type != 'text' or not label.text.startswith(PANEL_LABEL) or img.type != 'image'
-            or img.mimeType != 'image/png' or digest(base64.b64decode(img.data, validate=True)) != evidence['sha256']):
-        raise ValueError('Selection panel does not match its evidence record')
-    return result.model_copy(update={'content': result.content[:-2]}), [
-        {'type': 'input_text', 'text': label.text + json.dumps(evidence, ensure_ascii=False)},
-        {'type': 'input_image', 'image_url': 'data:image/png;base64,' + img.data, 'detail': 'original'}]
+    split = len(result.content) - 2*len(expected)
+    if split < 1:
+        raise ValueError('Missing derived camera images')
+    extra = []
+    for i, (prefix, mime, sha, description) in enumerate(expected):
+        label, img = result.content[split+2*i:split+2*i+2]
+        if (label.type != 'text' or not label.text.startswith(prefix) or img.type != 'image'
+                or img.mimeType != mime or digest(base64.b64decode(img.data, validate=True)) != sha):
+            raise ValueError('Derived camera image does not match its evidence record')
+        extra.extend([{'type':'input_text', 'text':label.text + description},
+                      {'type':'input_image', 'image_url':'data:'+mime+';base64,'+img.data, 'detail':'original'}])
+    return result.model_copy(update={'content': result.content[:split]}), extra
 
 
 class Feedback:
-    def __init__(self, mode, path=None, *, reopen_reference=False):
+    def __init__(self, mode, path=None, *, reopen_reference=False, placement_history=False,
+                 retain_release_selections=False, earlier_close_views=False):
         if mode not in ('sensor_only', 'evidence'):
             raise ValueError('Unknown action feedback mode')
         self.enabled = mode == 'evidence'
@@ -142,16 +156,27 @@ class Feedback:
         self.last_close = None
         self.last_comparison = None
         self.path = Path(path) if path else None
+        self.placements = PlacementHistory(self.path) if self.enabled and placement_history else None
+        self.show_placements_after_grasp = self.placements is not None and placement_history == 'after-grasp'
+        self.placement_grasp_receipt = None
+        self.memory_options = {}
+        if self.enabled and retain_release_selections:
+            self.memory_options['retain_release_selections'] = True
+        if self.enabled and earlier_close_views:
+            self.memory_options['earlier_close_views'] = True
         self.current = {}
         self.observation = None
         self.elapsed_robot_seconds = None
-        self.memory = EvidenceMemory()
+        self.memory = EvidenceMemory(**self.memory_options)
         if self.path and self.path.exists():
             state = json.loads(self.path.read_text())
             self.observation = state['observation']
             self.elapsed_robot_seconds = elapsed_seconds(state.get('elapsed_robot_seconds'))
             self.current = {f['image_ref']: f for f in state['current']}
-            self.memory = EvidenceMemory(state['memory'])
+            self.memory = EvidenceMemory(state['memory'], **self.memory_options)
+            if self.placements is not None:
+                self.placements = PlacementHistory(self.path, state.get('placement_history', ()))
+                self.placement_grasp_receipt = state.get('placement_grasp_receipt')
             if self.reopen_reference:
                 self.last_close = state.get('last_close')
                 self.last_comparison = state.get('last_comparison')
@@ -169,12 +194,16 @@ class Feedback:
                     state['last_close'] = self.last_close
                 if self.last_comparison:
                     state['last_comparison'] = self.last_comparison
+                if self.placements is not None:
+                    state['placement_history'] = self.placements.records
+                    if self.placement_grasp_receipt:
+                        state['placement_grasp_receipt'] = self.placement_grasp_receipt
                 json.dump(state, out, separators=(',', ':'))
             os.replace(name, self.path)
         finally:
             Path(name).unlink(missing_ok=True)
 
-    def render(self, body, history=(), inspection=None):
+    def render(self, body, history=(), inspection=None, placement_revision=None):
         if body.get('observation') is not None and self.elapsed_robot_seconds is not None:
             body['elapsed_robot_seconds'] = self.elapsed_robot_seconds
         if self.last_comparison and body.get('ok') and body.get('observation') == self.observation and not history:
@@ -192,6 +221,16 @@ class Feedback:
                 parts.extend((txt(PANEL_LABEL + 'Left: source view. Middle: prior selection. Right: current pixels at those coordinates.'),
                               types.ImageContent(type='image', mimeType='image/png',
                               data=base64.b64encode(data).decode('ascii'), _meta={'codex/imageDetail': 'original'})))
+        if self.placements is not None and placement_revision is not None:
+            rows, photos = self.placements.images(placement_revision)
+            if rows:
+                body['placement_history_photos'] = rows
+            for i, row in enumerate(rows):
+                labels = (f"Revision {row['request_revision']}. Your {row['primitive']} selection.",
+                          f"Revision {row['returned_revision']}. Four views returned after that request.")
+                for label, data in zip(labels, photos[2*i:2*i+2]):
+                    parts.extend((txt(PHOTO_LABEL + label), types.ImageContent(
+                        type='image', mimeType='image/jpeg', data=data, _meta={'codex/imageDetail':'original'})))
         return reply(body, parts, error=not body['ok'])
 
     def inspect(self, args):
@@ -205,15 +244,19 @@ class Feedback:
                                 'observation': self.observation})
         crop = sample(src, args['point'], 'inspect_target', args['revision'])
         return self.render({'ok': True, 'observation': self.observation,
-                            'evidence_id': receipt_id('inspect_target', args, self.observation), 'hand': {'state': self.memory.occupancy}}, inspection=crop)
+                            'evidence_id': receipt_id('inspect_target', args, self.observation), 'hand': {'state': self.memory.occupancy}},
+                           inspection=crop, placement_revision=args['revision'])
 
     def clear_observation(self):
         self.current = {}
         self.observation = None
         self.elapsed_robot_seconds = None
-        self.memory = EvidenceMemory()
+        self.memory = EvidenceMemory(**self.memory_options)
         self.last_close = None
         self.last_comparison = None
+        if self.placements is not None:
+            self.placements = PlacementHistory(self.path)
+        self.placement_grasp_receipt = None
         self.persist()
 
     def invalidate(self, code='observation_unavailable'):
@@ -245,17 +288,29 @@ class Feedback:
             raise ValueError('Unrequested historical RGB attachment')
         prev = (self.observation or {}).get('revision')
         rev = obs['revision']
+        placement_revision = reference['revision'] if reference else None
         if prev is not None and rev < prev:
             return self.render({'ok': False, 'error': {'code': 'stale_observation'}, 'observation': self.observation})
+        current_receipt = receipt_id(name, args, obs)
         hand = public_hand(raw)
         if obs != self.observation:
             self.last_comparison = None
+            self.placement_grasp_receipt = None
             if rev == prev:
                 self.last_close = None
+                if self.placements is not None:
+                    self.placements = PlacementHistory(self.path)
         if rev != prev:
             if (name in ('act', 'look') and self.enabled and prev is not None and
                     args.get('revision') == prev and rev == prev + 1 and body['ok']):
                 self.memory.action(args.get('primitive', name), args.get('target'), self.current, current, prev, hand)
+                if self.placements is not None:
+                    try:
+                        self.placements.record(args.get('primitive'), args.get('target'), self.current, current, prev)
+                    except OSError:
+                        logging.getLogger(__name__).warning('Earlier placement photos could not be stored')
+                    if args.get('primitive') == 'grasp':
+                        self.placement_grasp_receipt = current_receipt
                 if self.reopen_reference:
                     from .agent.reopen_reference import access_reference
                     self.last_close, prior = access_reference(self.last_close, args.get('primitive'),
@@ -263,8 +318,10 @@ class Feedback:
                     if prior:
                         self.last_comparison = {'revision': prior['revision'], 'frame': prior['frame']}
             else:
-                self.memory = EvidenceMemory()
+                self.memory = EvidenceMemory(**self.memory_options)
                 self.last_close = None
+                if self.placements is not None:
+                    self.placements = PlacementHistory(self.path)
         self.memory.observation(hand)
         # A crop or replay of this packet has the same sensor timestamp. Never
         # carry a reading onto a new revision or a different set of camera frames.
@@ -275,14 +332,22 @@ class Feedback:
             self.elapsed_robot_seconds = elapsed
         self.current = {f['image_ref']: f for f in current}
         self.observation = obs
+        if self.placements is not None and body['ok'] and current_receipt == self.placement_grasp_receipt:
+            earlier = self.placements.preceding(rev)
+            if earlier:
+                body['earlier_placement_views'] = [
+                    next(f['image_ref'] for f in r['returned'] if f['view'] == r['source']['view'])
+                    for r in earlier]
+                if self.show_placements_after_grasp:
+                    placement_revision = rev
         body['observation'] = obs
-        body['evidence_id'] = receipt_id(name, args, obs)
+        body['evidence_id'] = current_receipt
         if reference:
             body['reference_image'] = reference
             # A comparison requested by the actor takes precedence on this snapshot.
             self.last_comparison = None
         self.persist()
-        return self.render(body, history)
+        return self.render(body, history, placement_revision=placement_revision)
 
 
 async def create_server(session, config):
@@ -311,7 +376,10 @@ async def create_server(session, config):
         async with lock:
             with state.with_suffix('.lock').open('a') as lock_file:
                 await asyncio.to_thread(fcntl.flock, lock_file, fcntl.LOCK_EX)
-                yield Feedback(config['mode'], state, reopen_reference=config.get('reopen_reference', False))
+                yield Feedback(config['mode'], state, reopen_reference=config.get('reopen_reference', False),
+                               placement_history=config.get('placement_history', False),
+                               retain_release_selections=config.get('retain_release_selections', False),
+                               earlier_close_views=config.get('earlier_close_views', False))
 
     def wrap(name):
         async def invoke(**args):

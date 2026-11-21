@@ -1,0 +1,51 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -203,9 +203,13 @@
+                    help='Request observation advice after repeated navigation to visually similar views')
+     p.add_argument('--work-revisits', action='store_true',
+                    help='Keep advisor-estimated revisit windows and independent work visible to the actor')
++    p.add_argument('--placement-history', nargs='?', const='on-demand', choices=('on-demand', 'after-grasp'),
++                   help='Recall earlier placement photos on inspection, optionally also after grasp requests')
+     p.add_argument('--reopen-reference', action='store_true',
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
++    if args.placement_history and args.action_feedback != 'evidence':
++        p.error('--placement-history requires RGB evidence feedback')
+     if args.return_inspection and not args.work_revisits:
+         p.error('--return-inspection requires --work-revisits')
+     if args.select_launch and not args.work_revisits:
+@@ -297,6 +301,7 @@
+         from manipulation_agent.agent.action_evidence import INSPECT_TOOL, SENSOR_INSTRUCTION, EVIDENCE_INSTRUCTION
+         feedback_path = (args.output / 'feedback_config.json').resolve()
+         write_json(feedback_path, dict(mode=feedback_mode, reopen_reference=args.reopen_reference,
++                                       placement_history=args.placement_history,
+                                        state=str(args.output.resolve() / 'feedback_state.json'),
+                                        upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json)))
+         args.mcp_command = args.planner_python
+@@ -306,6 +311,11 @@
+         if feedback_mode == 'evidence':
+             catalog = [*catalog, INSPECT_TOOL]
+             instructions += EVIDENCE_INSTRUCTION
++            if args.placement_history:
++                from manipulation_agent.agent.placement_history import HELP, GRASP_HELP
++                instructions += '\n' + HELP + '\n'
++                if args.placement_history == 'after-grasp':
++                    instructions += GRASP_HELP + '\n'
+     if args.planner_model or args.actor_dag:
+         # Codex filters MCP subprocess environments. Forward names, never write credential values.
+         mcp_env_vars = ('PYTHONPATH', 'CODEX_HOME', 'MAS_CLIENT_STATE_ROOT', 'no_proxy', 'NO_PROXY')
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -167,10 +167,8 @@
+             observation = None
+         if observation and observation.get('observation_mode') == 'rgb_only':
+             self.elapsed_robot_seconds = body.get('elapsed_robot_seconds')
+-            self.selection_context = []
+-            if body.get('visual_evidence'):
+-                from ..evidence_server import planner_parts
+-                result, self.selection_context = planner_parts(result)
++            from ..evidence_server import planner_parts
++            result, self.selection_context = planner_parts(result)
+             images = [part for part in result.content if part.type == 'image']
+             frames = list(labeled_rgb_images(observation, body.get('reference_image')))
+             if len(images) != len(frames) or not images:

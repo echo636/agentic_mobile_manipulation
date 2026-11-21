@@ -44,6 +44,9 @@ Use --stable-loaded-surfaces to stage geometry-based release of loaded rigid sup
 Use --clear-inside-descent to prefer room beside existing contents during a container release.
 Use --sync-timed-visuals to refresh a timed food's native appearance before returning RGB.
 Use --access-selection-history to stage the existing RGB history of recent open or close requests.
+Its staged controller accepts --retain-release-selections and --earlier-close-views independently.
+Use --placement-history to enable placement-photo support in the staged controller. Its
+--placement-history flag adds photos on inspection. The after-grasp option also returns them after pickup requests.
 Set MAS_PUBLIC_ELAPSED_CLOCK=1 on the motor to publish a stopwatch in both arms.
 Legacy skill bundles that promised grasp metadata now describe optional gripper readings.
 """
@@ -71,7 +74,7 @@ BASE_PLACEMENT_HASHES = {
 
 
 def stage(source, destination, role, *, robot_camera=False, cell_route_clock=False, access_selection_history=False,
-          sync_timed_visuals=False, stable_loaded_surfaces=False, clear_inside_descent=False):
+          sync_timed_visuals=False, stable_loaded_surfaces=False, clear_inside_descent=False, placement_history=False):
     repo = Path(__file__).resolve().parents[1]
     source = source.resolve(strict=True)
     destination = destination.resolve()
@@ -120,6 +123,14 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'original_dag_pending_start_clock.patch', 'original_dag_initial_launch_assignment.patch',
                    'original_dag_inspection_return.patch', 'original_dag_prerequisite_review.patch',
                    'original_dag_destination_review.patch', 'original_dag_control_requests.patch']
+    if placement_history:
+        if role != 'actor':
+            raise ValueError('--placement-history applies to the actor feedback wrapper')
+        patches.append('original_dag_placement_history.patch')
+    if access_selection_history:
+        patches.append('original_dag_interaction_history.patch')
+    if access_selection_history or placement_history:
+        additions.append(Path('src/manipulation_agent/agent/placement_history.py'))
     if stable_loaded_surfaces:
         if role != 'motor':
             raise ValueError('--stable-loaded-surfaces applies to the simulator motor')
@@ -168,6 +179,12 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
             patch = repo / 'scripts/patches' / name
             subprocess.run(['patch', '-p1', '--batch', '--forward', '--fuzz=0',
                             '--no-backup-if-mismatch', '--input', str(patch)], cwd=prepared, check=True)
+        if access_selection_history or placement_history:
+            feedback = Path('src/manipulation_agent/evidence_server.py')
+            parent_sha = '8e78a3ed9666de94de7fd3161499b955fbbbbd514a5f909dfbc274be673aae4b'
+            if hashlib.sha256((prepared / feedback).read_bytes()).hexdigest() != parent_sha:
+                raise ValueError('Incompatible frozen RGB feedback implementation')
+            shutil.copyfile(repo / feedback, prepared / feedback)
         updated = {**original, 'parent_frozen_sha256': original['source_sha256'],
                    'source_sha256': release_source_digest(prepared), 'role': role}
         if cell_route_clock:
@@ -180,6 +197,9 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
             updated['timed_visuals'] = 'refresh_after_native_thermal_state_write'
         if access_selection_history:
             updated['access_selection_history'] = 'recent_public_rgb_selections'
+            updated['interaction_history_options'] = ['retain_release_selections', 'earlier_close_views']
+        if placement_history:
+            updated['placement_history_supported'] = True
         if robot_camera:
             camera = (prepared / 'src/manipulation_agent/executors/omnigibson_rgb.py').read_text()
             if ('self._hide_toggle_markers()' not in camera or
@@ -216,8 +236,10 @@ if __name__ == '__main__':
                         help='Refresh native food visuals after timed state changes, before RGB capture')
     parser.add_argument('--access-selection-history', action='store_true',
                         help='Include recent open or close selections in the RGB evidence wrapper')
+    parser.add_argument('--placement-history', action='store_true',
+                        help='Support --placement-history on the staged original DAG controller')
     args = parser.parse_args()
     print(stage(args.source, args.destination, args.role, robot_camera=args.robot_camera,
                 cell_route_clock=args.cell_route_clock, access_selection_history=args.access_selection_history,
                 sync_timed_visuals=args.sync_timed_visuals, stable_loaded_surfaces=args.stable_loaded_surfaces,
-                clear_inside_descent=args.clear_inside_descent)['source_sha256'])
+                clear_inside_descent=args.clear_inside_descent, placement_history=args.placement_history)['source_sha256'])
