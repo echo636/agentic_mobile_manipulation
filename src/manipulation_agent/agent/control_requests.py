@@ -5,8 +5,10 @@ from .control_review import CONTROLS
 from ..runtime.elapsed_clock import elapsed_seconds
 
 FIELD = 'pending_control_requests'
+READINGS = 'actor_control_observations'
+MEMORY_FIELDS = (FIELD, READINGS)
 GUIDANCE = """
-A pending control request records the control you selected and the robot clock at the request. Its physical effect is unresolved. Compare the available views with the expected effect. If a later view resolves it, cite that image and what you saw in update_plan.control_observations. While an effect is uncertain you can keep the request pending, do independent ready work, and return to inspect it. The clock measures time since a request, including any interruptions.
+A pending control request records the control you selected and the robot clock at the request. Its physical effect is unresolved. Compare the available views with the expected effect. If a later view resolves it, cite that image and what you saw in update_plan.control_observations. Your readings stay in read_plan with the original request and the cited view. While an effect is uncertain you can keep the request pending, do independent ready work, and return to inspect it. The clock measures time since a request, including any interruptions.
 """
 
 
@@ -34,14 +36,34 @@ def receipt(name, arguments, body, previous_revision, before_seconds, active):
 
 
 def context(plan):
-    rows = (plan or {}).get(FIELD, [])
-    if not rows:
-        return {}
-    # Keep the earliest outstanding request visible even through a run of retries.
-    recent = rows if len(rows) <= 4 else [rows[0], *rows[-3:]]
+    plan = plan or {}
     active = plan.get('execution', {}).get('active')
-    return {FIELD: recent, 'pending_request_count': len(rows),
-            'other_ready_work': [n['id'] for n in plan['nodes'] if not n['after'] and n['id'] != active]}
+    result = {}
+    rows = plan.get(FIELD, [])
+    if rows:
+        recent = rows
+        if len(rows) > 4:
+            # A series of door commands can otherwise push a power request for
+            # the selected work out of view, even before the next power command.
+            indices = {0, len(rows) - 1}
+            last_for_work = {}
+            for index, row in enumerate(rows):
+                if active is not None and row['selected_work'] == active:
+                    family = 'access' if row['primitive'] in ('open', 'close') else 'power'
+                    last_for_work[family] = index
+            indices.update(last_for_work.values())
+            for index in range(len(rows) - 2, 0, -1):
+                if len(indices) == 4:
+                    break
+                indices.add(index)
+            recent = [rows[i] for i in sorted(indices)]
+        result.update({FIELD: recent, 'pending_request_count': len(rows),
+                       'other_ready_work': [n['id'] for n in plan['nodes'] if not n['after'] and n['id'] != active]})
+    readings = plan.get(READINGS, [])
+    if readings:
+        current = next((r for r in reversed(readings) if active is not None and r['selected_work'] == active), None)
+        result[READINGS] = [current, readings[-1]] if current and current is not readings[-1] else [readings[-1]]
+    return result
 
 
 def resolve(rows, reports, observation):
@@ -63,6 +85,20 @@ def resolve(rows, reports, observation):
             raise ValueError('Cite each pending receipt once with a current image and the observed effect or contradiction.')
         resolved.add(key)
     return [row for row in rows if row['receipt_revision'] not in resolved]
+
+
+def reconcile(plan, reports, observation):
+    """Move cited requests to the actor's observation history in the same plan update."""
+    rows = plan.get(FIELD, [])
+    remaining = resolve(rows, reports, observation)
+    readings = list(plan.get(READINGS, []))
+    if reports:
+        by_revision = {r['receipt_revision']: r for r in rows}
+        for report in reports:
+            request = by_revision[report['receipt_revision']]
+            readings.append({**request, 'observed_at_revision': observation['revision'],
+                             'observed_image_ref': report['image_ref'], 'actor_observed': report['observed'].strip()})
+    return {FIELD: remaining, READINGS: readings}
 
 
 def update_tool(spec):

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock
 
-from manipulation_agent.agent.control_requests import FIELD, context, receipt, resolve
+from manipulation_agent.agent.control_requests import FIELD, READINGS, context, receipt, reconcile, resolve
 try:
     from mcp import types
     from manipulation_agent.agent.planning_subagent import PlanningSubagent
@@ -51,6 +51,30 @@ class ReceiptBoundary(unittest.TestCase):
         for notes in ([note, note], [{**note, 'receipt_revision': 12}], [{**note, 'image_ref': 'unknown'}]):
             with self.assertRaises(ValueError):
                 resolve(rows, notes, reply(8)['observation'])
+
+    def test_handoff_keeps_access_and_power_for_selected_work(self):
+        rows = [receipt('act', {**command(i), 'primitive': primitive}, reply(i+1), i, 1., work)
+                for i, (work, primitive) in enumerate([
+                    ('a', 'open'), ('a', 'toggle_on'), ('a', 'close'), ('b', 'open'),
+                    ('b', 'close'), ('b', 'toggle_on'), ('b', 'open')])]
+        plan = {FIELD: rows, 'nodes': [], 'execution': {'active': 'a'}}
+        self.assertEqual([r['receipt_revision'] for r in context(plan)[FIELD]], [1, 2, 3, 7])
+        self.assertEqual(len(plan[FIELD]), 7)
+
+    def test_observations_keep_both_views_and_the_original_work(self):
+        rows = [receipt('act', command(i), reply(i+1), i, 1., work)
+                for i, work in enumerate(('a', 'b', 'c', 'd'))]
+        plan = {FIELD: rows, 'execution': {'active': 'a'}, 'nodes': []}
+        for i in (3, 1, 2):
+            plan.update(reconcile(plan, [{'receipt_revision': i, 'image_ref': 'after',
+                        'observed': 'Door still closed.'}], reply(5)['observation']))
+        self.assertEqual([r['receipt_revision'] for r in context(plan)[READINGS]], [1, 2])
+        self.assertEqual([r['receipt_revision'] for r in plan[READINGS]], [3, 1, 2])
+        self.assertEqual(plan[READINGS][1], {**rows[0], 'observed_at_revision': 5,
+                                             'observed_image_ref': 'after', 'actor_observed': 'Door still closed.'})
+        with self.assertRaises(ValueError):
+            reconcile(plan, [{'receipt_revision': 4, 'image_ref': 'stale', 'observed': 'open'}], reply(5)['observation'])
+        self.assertEqual(plan[FIELD], rows[-1:])
 
 
 @unittest.skipUnless(STAGED, 'Requires a staged original DAG actor')
@@ -104,6 +128,18 @@ class PublicPlannerContracts(unittest.IsolatedAsyncioTestCase):
             stored = json.loads(path.read_text())
             self.assertEqual(stored[FIELD], [])
             self.assertEqual(stored['execution']['completed'], {})
+            observation, = stored[READINGS]
+            self.assertEqual(observation['selected_work'], 'a')
+            self.assertEqual(observation['image_ref'], 'before-4')
+            self.assertEqual(observation['observed_image_ref'], 'after')
+            self.assertEqual(observation['actor_observed'], 'Door remains closed')
+            planner, server = await connect(True)
+            planner.request = advise
+            self.assertEqual((await update())[READINGS], [observation])
+            new_plan = json.loads((await server.call_tool('plan_task', {'progress': 'Reschedule'}))[0].text)
+            self.assertEqual(new_plan[READINGS], [observation])
+            restored = json.loads((await server.call_tool('read_plan', {}))[0].text)['plan']
+            self.assertEqual(restored[READINGS], [observation])
             _, baseline = await connect(False)
             schema = next(t.inputSchema for t in await baseline.list_tools() if t.name == 'update_plan')
             self.assertNotIn('control_observations', schema['properties'])

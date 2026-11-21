@@ -108,9 +108,9 @@
 +        if self.track_control_requests:
 +            from . import control_requests
 +            try:
-+                plan[control_requests.FIELD] = control_requests.resolve(
-+                    current.get(control_requests.FIELD, []),
-+                    [] if control_observations is None else control_observations, self.observation)
++                plan.update(control_requests.reconcile(
++                    current, [] if control_observations is None else control_observations,
++                    self.observation))
 +            except ValueError as exc:
 +                return {'ok': False, 'error': str(exc)}
          revisit_context = {}
@@ -146,7 +146,7 @@
              'actions_since_plan': self.feedback_count, 'action_seconds_since_plan': self.action_seconds}
 +        if self.track_control_requests and self.plan is not None:
 +            from . import control_requests
-+            context['previous_plan'] = {k: v for k, v in self.plan.items() if k != control_requests.FIELD}
++            context['previous_plan'] = {k: v for k, v in self.plan.items() if k not in control_requests.MEMORY_FIELDS}
 +            context.update(control_requests.context(self.plan))
          if self.elapsed_robot_seconds is not None:
              context['elapsed_robot_seconds'] = self.elapsed_robot_seconds
@@ -157,7 +157,7 @@
                          nodes, execution.get('satisfied_dependencies', {}), plan['execution']['completed'])
 +            if self.track_control_requests:
 +                from . import control_requests
-+                plan[control_requests.FIELD] = (self.plan or {}).get(control_requests.FIELD, [])
++                plan.update({key: (self.plan or {}).get(key, []) for key in control_requests.MEMORY_FIELDS})
              if self.work_revisits:
                  work_revisits.install(plan, self.plan)
                  if first_plan and self.show_launch_options:
@@ -167,6 +167,6 @@
          self.feedback_count, self.action_seconds = 0, 0.
 +        if self.track_control_requests:
 +            from . import control_requests
-+            return {'ok': True, **{k: v for k, v in self.plan.items() if k != control_requests.FIELD},
++            return {'ok': True, **{k: v for k, v in self.plan.items() if k not in control_requests.MEMORY_FIELDS},
 +                    **control_requests.context(self.plan), **opening_options}
          return {'ok': True, **self.plan, **opening_options}
