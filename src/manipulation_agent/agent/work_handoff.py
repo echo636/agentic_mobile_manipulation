@@ -35,7 +35,7 @@ def select_for_action(planner, arguments, handoff, motor_validator):
     elif version != handoff['version'] or revision is None or revision != arguments.get('revision'):
         error = 'Refresh the current observation and plan version before submitting this handoff.'
     else:
-        result = planner.update(handoff['completed'], handoff['active'], handoff['progress'])
+        result = planner.update(handoff['completed'], handoff['active'], handoff['progress'], inline_motor=True)
         if result['ok']:
             return result
         return {'ok': False, 'motor_dispatched': False, 'plan_version': version, 'plan_feedback': result,

@@ -133,6 +133,76 @@ class CommandClockContinuity(unittest.TestCase):
 
 @unittest.skipUnless(PlanningSubagent, 'Use stage_original_dag.py to exercise the planner server')
 class PublicContract(unittest.IsolatedAsyncioTestCase):
+    async def test_return_to_a_deferred_inspection_at_work_completion(self):
+        for mode, expected in ((None, 'transport'), ('offer', 'transport'), ('select', 'check')):
+            with self.subTest(mode=mode), TemporaryDirectory() as folder:
+                def connect():
+                    p = PlanningSubagent(instruction='Arrange materials', model=None, effort=None,
+                                         request=None, output=folder, capabilities='')
+                    p.work_revisits, p.return_inspection = True, mode
+                    self.addCleanup(p.events.close)
+                    return p
+
+                p = connect()
+                p.plan = {**example(), 'version': 1}
+                p.plan['nodes'].append({'id': 'transport', 'work': 'Transport materials', 'after': []})
+                p.update([{'id': 'start', 'evidence': 'Issued the start request'}], 'check', 'Inspect')
+                left = p.update([], 'setup', 'The observation is inconclusive',
+                                changes={'upsert':[{'id':'setup','work':'Stage materials','after':[]}], 'remove':[]})
+                self.assertEqual('deferred_inspection' in left, bool(mode))
+                p = connect()
+                done = [{'id': 'setup', 'evidence': 'Materials now staged'}]
+                rejected = p.update(done, 'unknown', 'Select unreachable work')
+                self.assertFalse(rejected['ok'])
+                self.assertEqual(p.plan['execution']['active'], 'setup')
+                motor = AsyncMock()
+                motor.list_tools.return_value.tools = []
+                server = await create_server(motor, p)
+                result = await server.call_tool('update_plan', {'completed': done, 'active': 'transport',
+                                                                'progress': 'Staging complete'})
+                body = json.loads(result[0].text)
+                self.assertEqual(body['active'], expected)
+                self.assertEqual(body['next'], [expected])
+                self.assertEqual('inspection_return' in body, bool(mode))
+                if mode:
+                    self.assertEqual(body['inspection_return']['actor_proposed'], 'transport')
+                self.assertNotIn('deferred_inspection', p.plan)
+                self.assertEqual(set(p.plan['execution']['completed']), {'start', 'setup'})
+                self.assertEqual(p.update([], 'transport', 'Select transport')['active'], 'transport')
+                motor.call_tool.assert_not_awaited()
+
+    async def test_deferred_return_respects_interruptions_edits_pause_and_inline_motion(self):
+        from manipulation_agent.agent.work_handoff import select_for_action
+        from jsonschema import Draft202012Validator
+        for change in ('edit', 'switch', 'pause', 'inline'):
+            with self.subTest(change=change), TemporaryDirectory() as folder:
+                p = PlanningSubagent(instruction='Arrange materials', model=None, effort=None,
+                                     request=None, output=folder, capabilities='')
+                self.addCleanup(p.events.close)
+                p.return_inspection, p.work_revisits = 'select', True
+                p.plan = {**example(), 'version': 1}
+                p.plan['nodes'].append({'id': 'carry', 'work': 'Carry materials', 'after': []})
+                p.observation = {'revision': 3}
+                p.update([{'id': 'start', 'evidence': 'Issued request'}], 'check', 'Inspect')
+                p.update([], 'elsewhere', 'Inspection deferred')
+                done = [{'id': 'elsewhere', 'evidence': 'Staging done'}]
+                if change == 'edit':
+                    p.update([], 'elsewhere', 'Different inspection',
+                             changes={'upsert':[{'id':'check','work':'Inspect another item','after':[]}], 'remove':[]})
+                    self.assertNotIn('inspection_return', p.update(done, 'carry', 'Carry'))
+                elif change == 'switch':
+                    p.update([], 'carry', 'Interrupted')
+                    self.assertNotIn('inspection_return', p.update(done, 'carry', 'Resume carrying'))
+                elif change == 'pause':
+                    self.assertIsNone(p.update(done, None, 'Pause')['active'])
+                else:
+                    args = {'revision': 3, 'primitive': 'look'}
+                    result = select_for_action(p, args, {'version':p.plan['version'], 'active':'carry',
+                                               'completed':done, 'progress':'Carrying now'}, Draft202012Validator({}))
+                    self.assertEqual(result['active'], 'carry')
+                    self.assertEqual(result['inspection_return']['check'], 'check')
+                self.assertNotIn('deferred_inspection', p.plan)
+
     async def test_initially_assigned_work_can_be_changed_before_the_first_motion(self):
         from test_planning_subagent import response, rgb_result
         from unittest.mock import Mock

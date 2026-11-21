@@ -20,6 +20,8 @@ Add --review-control-sequences to also consult during sustained control work wit
 Add --control-placement-photos to include the selected pre-release view and four post-release views in that consultation.
 Pass --show-launch-options with --work-revisits to relate ready work to background starts in the first plan.
 Add --prioritize-launch to move a ready launch prerequisite already in the advisor's segment to its front.
+Use --return-inspection offer or select with --work-revisits to return to a deferred
+inspection when the intervening work finishes. The actor can revise the selection.
 With --dispatch-advice start or pause the advisor can compare the ready work at that boundary.
 Use --dispatch-advice start-select to publish its ready-node choice at a reported start.
 The actor can reselect work before issuing any robot command.
@@ -99,7 +101,8 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'original_dag_revisit_command_clock.patch', 'original_dag_edited_work.patch',
                    'original_dag_control_review.patch', 'original_dag_launch_options.patch',
                    'original_dag_control_sequences.patch', 'original_dag_control_placement_photos.patch',
-                   'original_dag_pending_start_clock.patch', 'original_dag_initial_launch_assignment.patch']
+                   'original_dag_pending_start_clock.patch', 'original_dag_initial_launch_assignment.patch',
+                   'original_dag_inspection_return.patch']
     if cell_route_clock:
         if role != 'motor':
             raise ValueError('--cell-route-clock applies to the simulator motor')

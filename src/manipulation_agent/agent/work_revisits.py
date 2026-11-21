@@ -131,6 +131,42 @@ def advance(plan, done, edited, clock, revision):
     plan['reported_revisit_starts'] = anchors
 
 
+RETURN_GUIDANCE = """
+At a work handoff, inspection_return identifies an inspection you left unfinished. Read active in the accepted update for the current selection. You can choose another ready node before moving.
+"""
+
+
+def return_after_work(current, plan, done, edited, ready, mode, *, inline_motor=False):
+    """Offer a deferred inspection when the actor finishes the work it switched to."""
+    previous = current.get('execution', {}).get('active')
+    proposed = plan['execution']['active']
+    anchors = plan.get('reported_revisit_starts', {})
+    checks = {row['check']: row['start'] for row in plan.get('revisits', ())
+              if row['start'] in anchors and row['check'] in ready}
+    pending = plan.pop('deferred_inspection', None)
+    if (pending and previous == pending['after_work'] and previous not in edited
+            and checks.get(pending['check']) == pending['start']):
+        if previous in done:
+            check = pending['check']
+            # Preserve a pause, another ready inspection, and the selection that
+            # accompanies an explicit motor command. A separate update costs no motion.
+            if mode == 'select' and proposed is not None and proposed not in checks and not inline_motor:
+                plan['execution']['active'] = check
+                plan['execution']['selection_source'] = 'deferred_inspection'
+                plan['next'] = [check]
+            return {'inspection_return': {**pending, 'actor_proposed': proposed,
+                    'selected': plan['execution']['active'],
+                    'basis': 'You left this inspection pending and reported the intervening work complete.'}}
+        if proposed == previous:
+            plan['deferred_inspection'] = pending
+
+    if (previous in checks and proposed in ready and proposed not in checks
+            and checks[previous] in current.get('reported_revisit_starts', {})):
+        plan['deferred_inspection'] = {'start': checks[previous], 'check': previous, 'after_work': proposed}
+        return {'deferred_inspection': plan['deferred_inspection']}
+    return {}
+
+
 def _command_stamp(name, arguments, body, previous_revision, previous_clock):
     observation = body.get('observation') or {}
     revision = observation.get('revision')
