@@ -304,6 +304,41 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
                 res=f.receive('act',cmd('open',rev),packet(rev+1,None))
             self.assertNotIn('earlier_close_comparison',body(res)['visual_evidence'])
 
+    def test_immediate_access_uses_exact_selected_camera_on_first_request_and_retry(self):
+        for primitive in ('open', 'close'):
+            with self.subTest(primitive=primitive), tempfile.TemporaryDirectory() as root:
+                state = Path(root) / 'feedback.json'
+                f = Feedback('evidence', state, immediate_access_views=True)
+                start = f.receive('initialize', {}, packet(0, None))
+                args = cmd(primitive, 0)
+                args['target']['image_ref'] = 'right-0'
+                result = f.receive('act', args, packet(1, None, poison=True))
+                panel = body(result)['visual_evidence']
+                pair = panel['latest_access_comparison']
+                self.assertEqual(pair['point'], args['target']['point'])
+                self.assertEqual(pair['primitive'], primitive)
+                self.assertEqual(pair['revision'], 0)
+                for response, frame in zip((start, result), pair['frames']):
+                    expected = next(f for f in body(response)['observation']['images'] if f['view'] == 'right')
+                    self.assertEqual(frame, {k: expected[k] for k in ('view','image_ref','sha256')})
+                self.assertNotIn('PRIVATE', result.content[0].text)
+                motor, derived = planner_parts(result)
+                self.assertEqual(sum(p.type == 'image' for p in motor.content), 4)
+                self.assertEqual(sum(p['type'] == 'input_image' for p in derived), 1)
+                f = Feedback('evidence', state, immediate_access_views=True)
+                self.assertEqual(result.model_dump(), f.receive('act', args, packet(1, None)).model_dump())
+                self.assertIsNone(Feedback('evidence', state).memory.access_before)
+                other = f.receive('look', {'revision': 1}, packet(2, None))
+                self.assertNotIn('latest_access_comparison', body(other).get('visual_evidence', {}))
+
+    def test_immediate_access_ignores_a_replaced_camera_at_the_same_revision(self):
+        f = Feedback('evidence', immediate_access_views=True)
+        f.receive('initialize', {}, packet(0, None))
+        f.receive('act', cmd('close', 0), packet(1, None))
+        different = packet(1, None, front=Image.new('RGB', (120, 80), 'white'))
+        reattached = f.receive('initialize', {}, different)
+        self.assertNotIn('latest_access_comparison', body(reattached).get('visual_evidence', {}))
+
     def test_release_and_earlier_close_history_are_independent_on_reconnect(self):
         dark = Image.new('RGB', (120,80), 'black')
         light = Image.new('RGB', (120,80), 'white')

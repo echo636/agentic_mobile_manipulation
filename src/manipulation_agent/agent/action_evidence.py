@@ -138,14 +138,13 @@ def clean_sample(row):
     return {k: v for k, v in row.items() if k not in ('crop','context')}
 
 
-def append_close_views(panel, request):
-    """Append both camera views delivered around an earlier close request."""
+def append_access_views(panel, frames, point, before_label):
+    """Show the selected camera before and after a request, marking only the original point."""
     size, header = 512, 32
-    frames = request['close_views']
     canvas = Image.new('RGB', (2 * size, panel.height + header + size), '#202124')
     canvas.paste(panel, ((canvas.width - panel.width) // 2, 0))
     draw = ImageDraw.Draw(canvas)
-    for index, (label, frame) in enumerate(zip(('Before earlier close request', 'View returned after request'), frames)):
+    for index, (label, frame) in enumerate(zip((before_label, 'View returned after request'), frames)):
         rgb = load_rgb(frame)
         rgb.thumbnail((size, size), Image.Resampling.LANCZOS)
         left = index * size + (size - rgb.width) // 2
@@ -153,21 +152,21 @@ def append_close_views(panel, request):
         canvas.paste(rgb, (left, top))
         draw.text((index * size + 4, panel.height + 6), label + ' | ' + frame['image_ref'], fill='white')
         if index == 0:
-            x = left + round(request['point'][0] * (rgb.width - 1))
-            y = top + round(request['point'][1] * (rgb.height - 1))
+            x = left + round(point[0] * (rgb.width - 1))
+            y = top + round(point[1] * (rgb.height - 1))
             for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 draw.line((x + 4*dx, y + 4*dy, x + 11*dx, y + 11*dy), fill='#ff4050', width=2)
-    description = dict(revision=request['revision'], point=request['point'],
-                       frames=[{k: f[k] for k in ('view','image_ref','sha256')} for f in frames],
-                       interpretation='Earlier close request in the preceding twelve steps. Compare the fixture and viewpoint with the current images.')
-    return canvas, description
+    return canvas, [{k: f[k] for k in ('view','image_ref','sha256')} for f in frames]
 
 
 class EvidenceMemory:
-    def __init__(self, state=None, *, retain_release_selections=False, earlier_close_views=False):
+    def __init__(self, state=None, *, retain_release_selections=False, earlier_close_views=False,
+                 immediate_access_views=False):
         state = state or {}
         self.retain_release_selections = retain_release_selections
         self.earlier_close_views = earlier_close_views
+        self.immediate_access_views = immediate_access_views
+        self.access_before = state.get('access_before') if immediate_access_views else None
         self.grasp = state.get('grasp')
         self.unmeasured_release = state.get('unmeasured_release') if retain_release_selections else None
         if not retain_release_selections and state.get('unmeasured_release'):
@@ -189,6 +188,8 @@ class EvidenceMemory:
                      similar_command=self.similar_command, similar_count=self.similar_count)
         if self.unmeasured_release:
             saved['unmeasured_release'] = self.unmeasured_release
+        if self.access_before:
+            saved['access_before'] = self.access_before
         return saved
 
     def observation(self, hand):
@@ -226,6 +227,7 @@ class EvidenceMemory:
             self.processed.append(row)
         self.revision = revision
         self.last = row
+        self.access_before = None
         if self.earlier_close_views:
             while self.access and revision - self.access[0]['revision'] > 12:
                 self.access.popleft()
@@ -234,6 +236,11 @@ class EvidenceMemory:
             area, _, _ = crop_at(rgb, row['point'], side=256)
             entry = dict(primitive=primitive, view=row['view'], point=row['point'],
                          revision=revision, scene=signature(rgb), area=signature(area), selection=row)
+            if self.immediate_access_views:
+                after = next(f for f in current if f['view'] == src['view'])
+                self.access_before = {
+                    'frame': {k: src[k] for k in ('view', 'image_ref', 'sha256', 'data')},
+                    'returned_ref': after['image_ref'], 'returned_sha256': after['sha256']}
             if self.earlier_close_views and primitive == 'close':
                 after = next(f for f in current if f['view'] == src['view'])
                 entry['close_views'] = [{k: f[k] for k in ('view','image_ref','sha256','data')} for f in (src, after)]
@@ -309,12 +316,28 @@ class EvidenceMemory:
             earlier = next((entry for entry in access if entry.get('close_views')
                             and 0 < self.revision - entry['revision'] <= 12), None)
             if earlier:
-                panel, comparison = append_close_views(panel, earlier)
+                panel, frames = append_access_views(panel, earlier['close_views'], earlier['point'],
+                                                   'Before earlier close request')
+                comparison = dict(revision=earlier['revision'], point=earlier['point'], frames=frames,
+                    interpretation='Earlier close request in the preceding twelve steps. Compare the fixture and viewpoint with the current images.')
+        immediate = None
+        if self.access_before and current_access:
+            request = self.last
+            after = by_view[request['view']]
+            if (after['image_ref'] == self.access_before['returned_ref'] and
+                    after['sha256'] == self.access_before['returned_sha256']):
+                frames = (self.access_before['frame'], after)
+                panel, frames_meta = append_access_views(panel, frames, request['point'],
+                                                        'Before your ' + request['primitive'] + ' request')
+                immediate = dict(revision=request['revision'], primitive=request['primitive'],
+                                 point=request['point'], frames=frames_meta)
         data = png(panel)
         info = dict(rows=descriptors, sha256=digest(data),
                     interpretation='Ticks mark your selected image location. Camera and objects may move. Use current full views for action coordinates.')
         if comparison:
             info['earlier_close_comparison'] = comparison
+        if immediate:
+            info['latest_access_comparison'] = immediate
         if self.unmeasured_release:
             info['unmeasured_release'] = dict(
                 primitive=self.unmeasured_release['primitive'], revision=self.unmeasured_release['revision'],

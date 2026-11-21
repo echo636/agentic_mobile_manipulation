@@ -44,7 +44,7 @@ Use --stable-loaded-surfaces to stage geometry-based release of loaded rigid sup
 Use --clear-inside-descent to prefer room beside existing contents during a container release.
 Use --sync-timed-visuals to refresh a timed food's native appearance before returning RGB.
 Use --access-selection-history to stage the existing RGB history of recent open or close requests.
-Its staged controller accepts --retain-release-selections and --earlier-close-views independently.
+Its controller accepts --retain-release-selections, --earlier-close-views and --immediate-access-views independently.
 Use --placement-history to enable placement-photo support in the staged controller. Its
 --placement-history flag adds photos on inspection. The after-grasp option also returns them after pickup requests.
 Set MAS_PUBLIC_ELAPSED_CLOCK=1 on the motor to publish a stopwatch in both arms.
@@ -198,7 +198,8 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
             updated['timed_visuals'] = 'refresh_after_native_thermal_state_write'
         if access_selection_history:
             updated['access_selection_history'] = 'recent_public_rgb_selections'
-            updated['interaction_history_options'] = ['retain_release_selections', 'earlier_close_views']
+            updated['interaction_history_options'] = ['retain_release_selections', 'earlier_close_views',
+                                                      'immediate_access_views']
         if placement_history:
             updated['placement_history_supported'] = True
         if robot_camera:

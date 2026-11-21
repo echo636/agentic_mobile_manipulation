@@ -148,7 +148,7 @@ def planner_parts(result):
 
 class Feedback:
     def __init__(self, mode, path=None, *, reopen_reference=False, placement_history=False,
-                 retain_release_selections=False, earlier_close_views=False):
+                 retain_release_selections=False, earlier_close_views=False, immediate_access_views=False):
         if mode not in ('sensor_only', 'evidence'):
             raise ValueError('Unknown action feedback mode')
         self.enabled = mode == 'evidence'
@@ -164,6 +164,8 @@ class Feedback:
             self.memory_options['retain_release_selections'] = True
         if self.enabled and earlier_close_views:
             self.memory_options['earlier_close_views'] = True
+        if self.enabled and immediate_access_views:
+            self.memory_options['immediate_access_views'] = True
         self.current = {}
         self.observation = None
         self.elapsed_robot_seconds = None
@@ -379,7 +381,8 @@ async def create_server(session, config):
                 yield Feedback(config['mode'], state, reopen_reference=config.get('reopen_reference', False),
                                placement_history=config.get('placement_history', False),
                                retain_release_selections=config.get('retain_release_selections', False),
-                               earlier_close_views=config.get('earlier_close_views', False))
+                               earlier_close_views=config.get('earlier_close_views', False),
+                               immediate_access_views=config.get('immediate_access_views', False))
 
     def wrap(name):
         async def invoke(**args):
