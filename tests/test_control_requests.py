@@ -85,6 +85,17 @@ class PublicPlannerContracts(unittest.IsolatedAsyncioTestCase):
                 return json.loads((await server.call_tool('update_plan', args))[0].text)
             self.assertTrue((await update())['ok'])
             self.assertEqual(json.loads(path.read_text())[FIELD][0]['selected_work'], 'a')
+            # A fresh advisor plan may change the active node. The unresolved
+            # request still belongs to the originally selected work.
+            def advise(_):
+                return {'output': [{'type': 'message', 'content': [{'type': 'output_text',
+                    'text': json.dumps({'nodes': plan['nodes'], 'next': ['b'], 'memory': []})}]}]}
+            planner.request = advise
+            replanned = json.loads((await server.call_tool('plan_task', {'progress': 'Reschedule'}))[0].text)
+            self.assertEqual(replanned[FIELD][0]['selected_work'], 'a')
+            planner.work_checkpoints = False
+            standalone = await create_server(session, planner)
+            self.assertIn('read_plan', {t.name for t in await standalone.list_tools()})
             note = {'receipt_revision': 5, 'image_ref': 'old', 'observed': 'Door remains closed'}
             saved = path.read_bytes()
             self.assertFalse((await update(control_observations=[note]))['ok'])

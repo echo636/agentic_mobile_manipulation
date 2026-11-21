@@ -14,7 +14,8 @@ def receipt(name, arguments, body, previous_revision, before_seconds, active):
     observation = body.get('observation') or {}
     after = observation.get('revision')
     if (name != 'act' or arguments.get('primitive') not in CONTROLS
-            or type(previous_revision) is not int or arguments.get('revision') != previous_revision
+            or type(previous_revision) is not int or type(arguments.get('revision')) is not int
+            or arguments['revision'] != previous_revision
             or type(after) is not int or after != previous_revision + 1
             or observation.get('observation_mode') != 'rgb_only' or body.get('ok') is not True
             or (body.get('effect') or {}).get('status') != 'request_processed'):

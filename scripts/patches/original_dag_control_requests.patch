@@ -27,30 +27,34 @@
              show_launch_options=args.show_launch_options or args.select_launch, prioritize_launch=args.prioritize_launch,
              select_launch=args.select_launch, return_inspection=args.return_inspection,
              control_placement_photos=args.control_placement_photos, review_control_sequences=args.review_control_sequences,
-@@ -365,6 +369,10 @@
+@@ -365,6 +369,12 @@
                  catalog = [*catalog, PLANNER_TOOL, READ_PLAN_TOOL, work_checkpoints.update_tool(UPDATE_PLAN_TOOL)]
              else:
                  catalog = [*catalog, PLANNER_TOOL, UPDATE_PLAN_TOOL]
 +            if args.track_control_requests:
 +                from manipulation_agent.agent import control_requests
 +                instructions += control_requests.GUIDANCE
++                if not any(spec['name'] == 'read_plan' for spec in catalog):
++                    catalog.append(READ_PLAN_TOOL)
 +                catalog = [control_requests.update_tool(spec) for spec in catalog]
              if args.work_evidence_review:
                  from manipulation_agent.agent import work_evidence
                  instructions += work_evidence.ACTOR_GUIDANCE
 --- a/src/manipulation_agent/planner_server.py
 +++ b/src/manipulation_agent/planner_server.py
-@@ -163,6 +163,9 @@
+@@ -163,6 +163,11 @@
      if planner.work_checkpoints:
          from .agent.work_checkpoints import update_tool
          graph_tools = (PLANNER_TOOL, READ_PLAN_TOOL, update_tool(UPDATE_PLAN_TOOL))
 +    if planner.track_control_requests:
 +        from .agent.control_requests import update_tool
++        if not any(spec['name'] == 'read_plan' for spec in graph_tools):
++            graph_tools = (*graph_tools, READ_PLAN_TOOL)
 +        graph_tools = tuple(update_tool(spec) for spec in graph_tools)
      if work_evidence_review:
          from .agent.work_evidence import REVIEW_TOOL
          graph_tools = (*graph_tools, REVIEW_TOOL)
-@@ -197,6 +200,7 @@
+@@ -197,6 +202,7 @@
                  capabilities=capabilities, actor_authored=actor_authored)
              try:
                  planner.review_edited_work = config.get('review_edited_work', False)
@@ -97,11 +101,10 @@
          if partial is not None and not self.work_checkpoints:
              return {'ok': False, 'error': 'Partial work was not enabled for this episode.'}
          if self.plan is None and not self.actor_authored:
-@@ -262,6 +276,16 @@
+@@ -262,6 +276,14 @@
              except ValueError as exc:
                  return {'ok': False, 'error': str(exc)}
              plan['execution']['partial'] = notes
-+        control_context = {}
 +        if self.track_control_requests:
 +            from . import control_requests
 +            try:
@@ -110,11 +113,10 @@
 +                    [] if control_observations is None else control_observations, self.observation)
 +            except ValueError as exc:
 +                return {'ok': False, 'error': str(exc)}
-+            control_context = control_requests.context(plan)
          revisit_context = {}
          inspection_handoff = {}
          if self.work_revisits:
-@@ -290,10 +314,11 @@
+@@ -290,10 +312,12 @@
              'plan_version': plan['version'], 'changes': changes,
              'previous_active': previous.get('active'), 'active': active,
              'completed': completed, 'progress': progress, 'memory': plan['memory'],
@@ -123,12 +125,12 @@
 +            **({'actor_control_observations': control_observations} if control_observations else {})})
          return {'ok': True, 'version': plan['version'], 'active': active,
                  'remaining': remaining, 'next': plan['next'], 'ready': sorted(ready),
--                'all_work_reported_complete': not remaining, **revisit_context, **inspection_handoff,
-+                'all_work_reported_complete': not remaining, **revisit_context, **inspection_handoff, **control_context,
+                 'all_work_reported_complete': not remaining, **revisit_context, **inspection_handoff,
++                **(control_requests.context(plan) if self.track_control_requests else {}),
                  **({'satisfied_dependencies': saved_edges} if self.retain_work_dependencies and saved_edges else {}),
                  **({'actor_reported_partial': notes} if self.work_checkpoints and notes else {})}
  
-@@ -319,6 +344,9 @@
+@@ -319,6 +343,9 @@
              note = self.plan.get('execution', {}).get('partial', {}).get(active)
              if note:
                  context['actor_reported_partial'] = note
@@ -138,7 +140,7 @@
          if active is None and self.plan['nodes']:
              context['select_work_with'] = 'update_plan'
          return context
-@@ -340,6 +368,10 @@
+@@ -340,6 +367,10 @@
              'recent_action_feedback': list(self.feedback),
              'earlier_feedback_omitted': self.feedback_count - len(self.feedback),
              'actions_since_plan': self.feedback_count, 'action_seconds_since_plan': self.action_seconds}
@@ -149,7 +151,7 @@
          if self.elapsed_robot_seconds is not None:
              context['elapsed_robot_seconds'] = self.elapsed_robot_seconds
          if not any('tool_seconds' in r.get('runtime', {}) for r in self.feedback):
-@@ -392,6 +424,9 @@
+@@ -392,6 +423,9 @@
                  if self.retain_work_dependencies:
                      plan['execution']['satisfied_dependencies'] = carried_dependencies(
                          nodes, execution.get('satisfied_dependencies', {}), plan['execution']['completed'])
@@ -159,7 +161,7 @@
              if self.work_revisits:
                  work_revisits.install(plan, self.plan)
                  if first_plan and self.show_launch_options:
-@@ -409,4 +444,8 @@
+@@ -409,4 +443,8 @@
              return error
          self.feedback.clear()
          self.feedback_count, self.action_seconds = 0, 0.
