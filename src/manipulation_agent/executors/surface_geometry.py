@@ -96,7 +96,7 @@ def bottom_support_points(points, maximum=17):
 def broad_resting_rotation(relative):
     """Level a broad, nearly downward supporting face without turning the load over.
 
-    The convex hull includes support across separate feet. Only a broad coplanar
+    The convex hull includes support across separate feet. Only a broad near-planar
     patch qualifies, so a curved object or the underside of a handle alone does
     not establish an orientation. The shortest rotation preserves the upper side.
     """
@@ -115,20 +115,37 @@ def broad_resting_rotation(relative):
     normals = hull.equations[:, :3]
     down = np.array([0., 0., -1.])
     nearby = np.flatnonzero(normals @ down >= np.cos(np.deg2rad(20)))
-    # Slightly noisy vertices split a flat supporting patch into adjacent facets.
-    # Test the largest facets first, grouping neighbors by the actual support plane.
-    for index in nearby[np.argsort(-areas[nearby])[:12]]:
-        normal = normals[index]
-        coplanar = (normals @ normal > .9998) & (np.max(
-            np.abs(faces @ normal + hull.equations[index, 3]), axis=1) < .001)
-        if sum(areas[coplanar]) < .35 * silhouette_area:
+    # Native decomposition can split a shallow base into beveled pieces. The
+    # patch that could bear the load spans their near-lowest contact points.
+    # Scale the tolerance down on small objects so a sphere's cap stays small.
+    band = min(.002, .006 * np.sqrt(silhouette_area))
+    if not len(nearby):
+        return None
+    average = np.average(normals[nearby], axis=0, weights=areas[nearby])
+    directions = [down, average / np.linalg.norm(average),
+                  *normals[nearby[np.argsort(-areas[nearby])[:12]]]]
+    selected, widest = None, .35 * silhouette_area
+    for normal in directions:
+        distance = vertices @ normal
+        patch = vertices[distance >= distance.max() - band, :2]
+        if len(patch) < 3:
             continue
-        axis = np.cross(normal, down)
-        sine = np.linalg.norm(axis)
-        if sine < 1e-8:
+        try:
+            area = ConvexHull(patch).volume
+        except QhullError:
+            continue
+        if area < widest:
+            continue
+        if normal is down:
             return Rotation.identity()
-        return Rotation.from_rotvec(axis / sine * np.arctan2(sine, normal @ down))
-    return None
+        selected, widest = normal, area
+    if selected is None:
+        return None
+    axis = np.cross(selected, down)
+    sine = np.linalg.norm(axis)
+    if sine < 1e-8:
+        return Rotation.identity()
+    return Rotation.from_rotvec(axis / sine * np.arctan2(sine, selected @ down))
 
 
 def footprint_probes(relative, anchor):
