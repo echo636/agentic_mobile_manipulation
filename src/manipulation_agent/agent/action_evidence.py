@@ -168,6 +168,7 @@ class EvidenceMemory:
         self.immediate_access_views = immediate_access_views
         self.access_before = state.get('access_before') if immediate_access_views else None
         self.grasp = state.get('grasp')
+        self.previous_pickup = state.get('previous_pickup') if retain_release_selections else None
         self.unmeasured_release = state.get('unmeasured_release') if retain_release_selections else None
         if not retain_release_selections and state.get('unmeasured_release'):
             self.grasp = None
@@ -188,6 +189,8 @@ class EvidenceMemory:
                      similar_command=self.similar_command, similar_count=self.similar_count)
         if self.unmeasured_release:
             saved['unmeasured_release'] = self.unmeasured_release
+        if self.previous_pickup:
+            saved['previous_pickup'] = self.previous_pickup
         if self.access_before:
             saved['access_before'] = self.access_before
         return saved
@@ -197,6 +200,7 @@ class EvidenceMemory:
         if hand == 'empty':
             self.grasp = None
             self.unmeasured_release = None
+            self.previous_pickup = None
 
     def action(self, primitive, target, previous, current, revision, hand):
         src = previous.get((target or {}).get('image_ref'))
@@ -214,12 +218,17 @@ class EvidenceMemory:
             self.similar_command, self.similar_count = None, 0
         if (primitive == 'grasp' and row and hand != 'empty' and self.occupancy != 'holding'
                 and (hand == 'holding' or not self.grasp or self.unmeasured_release or not similar)):
-            # Keep the previous selection available when another unmeasured attempt barely changed the images.
+            # A newer selection alone cannot establish that the gripper changed contents.
+            if self.retain_release_selections and hand == 'unavailable' and self.grasp:
+                self.previous_pickup = {'selection': self.grasp, 'release': self.unmeasured_release}
+            else:
+                self.previous_pickup = None
             self.grasp = row
             self.unmeasured_release = None
         if self.grasp and hand == 'unavailable' and primitive in RELEASE:
             if self.retain_release_selections:
                 self.unmeasured_release = dict(primitive=primitive, revision=revision, selection=row)
+                self.previous_pickup = None
             elif not similar:
                 self.grasp = None
         self.observation(hand)
@@ -252,6 +261,12 @@ class EvidenceMemory:
             if row and not any(row['image_ref'] == r['image_ref'] and row['point'] == r['point'] for _, r in rows):
                 rows.append((role, row))
         add('Your inspection point', inspection)
+        between = None
+        if self.previous_pickup and self.occupancy == 'unavailable':
+            add('Previous pickup request', self.previous_pickup['selection'])
+            between = self.previous_pickup['release']
+            if between:
+                add('Release between pickups', between['selection'])
         add('Earlier grasp request' if self.occupancy == 'unavailable' or self.unmeasured_release else 'Grasp selection', self.grasp)
         if self.last and self.last['primitive'] not in PROCESS:
             add('Last ' + self.last['primitive'] + ' selection', self.last)
@@ -338,6 +353,8 @@ class EvidenceMemory:
             info['earlier_close_comparison'] = comparison
         if immediate:
             info['latest_access_comparison'] = immediate
+        if between:
+            info['release_between_pickups'] = {k: between[k] for k in ('primitive', 'revision')}
         if self.unmeasured_release:
             info['unmeasured_release'] = dict(
                 primitive=self.unmeasured_release['primitive'], revision=self.unmeasured_release['revision'],

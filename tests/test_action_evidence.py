@@ -169,7 +169,7 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('unmeasured_release', released['visual_evidence'])
             self.assertIsNone(f.memory.grasp)
 
-    def test_unmeasured_release_survives_motion_and_reconnect_until_new_pickup_or_empty(self):
+    def test_unmeasured_release_keeps_pickup_context_across_retries_and_reconnect(self):
         black = Image.new('RGB', (120, 80), 'black')
         white = Image.new('RGB', (120, 80), 'white')
         with tempfile.TemporaryDirectory() as root:
@@ -190,15 +190,31 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([(r['original']['image_ref'],r['original']['primitive']) for r in info['rows']],
                                  [('front-0','grasp'),('front-1','attach')])
                 self.assertEqual(info['unmeasured_release']['primitive'], 'attach')
-                # A new pickup starts a new pair even when the before/after images are alike.
-                pickup = body(f.receive('act', cmd('grasp', 3), packet(4, None, front=white)))
-                self.assertEqual([r['original']['image_ref'] for r in pickup['visual_evidence']['rows']], ['front-3'])
-                self.assertNotIn('unmeasured_release', pickup['visual_evidence'])
-                bare_release = body(f.receive('act', {'primitive':'release','revision':4}, packet(5,None)))
+                response = packet(4, None, front=white, poison=True)
+                pickup = f.receive('act', cmd('grasp', 3), response)
+                info = body(pickup)['visual_evidence']
+                self.assertEqual([r['original']['image_ref'] for r in info['rows']], ['front-0','front-1','front-3'])
+                self.assertEqual(info['release_between_pickups'], {'primitive':'attach','revision':1})
+                self.assertNotIn('unmeasured_release', info)
+                self.assertNotIn('PRIVATE', pickup.content[0].text)
+                f = Feedback(mode, path, retain_release_selections=True)
+                self.assertEqual(f.receive('act', cmd('grasp', 3), response), pickup)
+                retry = body(f.receive('act', cmd('grasp', 4), packet(5, None, front=white)))
+                self.assertEqual([r['original']['image_ref'] for r in retry['visual_evidence']['rows']],
+                                 ['front-0','front-1','front-3','front-4'])
+                changed = body(f.receive('act', cmd('grasp', 5), packet(6, None, front=black)))
+                self.assertEqual([r['original']['image_ref'] for r in changed['visual_evidence']['rows']],
+                                 ['front-3','front-5'])
+                self.assertNotIn('release_between_pickups', changed['visual_evidence'])
+                bare_release = body(f.receive('act', {'primitive':'release','revision':6}, packet(7,None)))
                 self.assertEqual(bare_release['visual_evidence']['unmeasured_release']['primitive'], 'release')
-                empty = body(f.receive('look', {'revision':5}, packet(6,'empty')))
+                raised = body(f.receive('act', cmd('grasp', 7), packet(8,None)))
+                self.assertEqual(raised['visual_evidence']['release_between_pickups'], {'primitive':'release','revision':6})
+                self.assertEqual([r['original']['image_ref'] for r in raised['visual_evidence']['rows']], ['front-5','front-7'])
+                empty = body(f.receive('look', {'revision':8}, packet(9,'empty')))
                 self.assertNotIn('visual_evidence', empty)
                 self.assertIsNone(f.memory.grasp)
+                self.assertIsNone(f.memory.previous_pickup)
 
     def test_repeated_material_requests_do_not_imply_a_failed_action(self):
         for op in ('cut', 'pour'):
@@ -406,8 +422,8 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
                 f.receive('initialize', {}, packet(0, None))
                 first = f.receive('act', cmd('grasp', 0), packet(1, None))
                 self.assertNotIn('placement_history_photos', body(first))
-                for rev in (1, 2, 3):
-                    placed = f.receive('act', cmd('place_on_top', rev), packet(rev+1, None))
+                for rev, op in enumerate(('place_on_top', 'place_on_top', 'attach'), 1):
+                    placed = f.receive('act', cmd(op, rev), packet(rev+1, None, poison=True))
                     self.assertNotIn('placement_history_photos', body(placed))
                 grasp = f.receive('act', cmd('grasp', 4), packet(5, None, poison=True))
                 receipt = body(grasp)
@@ -417,6 +433,8 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
                 if expected:
                     rows = receipt['placement_history_photos']
                     self.assertEqual([r['request_revision'] for r in rows], [2,3])
+                    self.assertEqual([r['primitive'] for r in rows], ['place_on_top','attach'])
+                    self.assertNotIn('success', rows[-1])
                     motor, extra = planner_parts(grasp)
                     self.assertEqual(sum(part.type == 'image' for part in motor.content), 4)
                     self.assertEqual(sum(part['type'] == 'input_image' for part in extra), 5)

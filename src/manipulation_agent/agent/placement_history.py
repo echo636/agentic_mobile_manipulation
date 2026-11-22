@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw
 
 from .action_evidence import digest, load_rgb, valid_point
 
-PLACEMENTS = {'place_inside', 'place_on_top', 'place_next_to', 'place_under', 'hang'}
+PLACEMENTS = {'place_inside', 'place_on_top', 'place_next_to', 'place_under', 'attach', 'hang'}
 VIEWS = ('front', 'back', 'left', 'right')
 PHOTO_LABEL = 'Earlier placement request. '
 HELP = ('Inspecting a current point or requesting an earlier RGB also shows photos from up to two '
