@@ -26,22 +26,34 @@ class SegmentTests(unittest.TestCase):
         self.assertEqual(advisor_segment.context(plan),
                          {'advisor_continuation': {'after_current_if_completed': 'start'}})
 
-    def test_edits_retire_the_affected_suffix_including_reopened_prerequisites(self):
+    def test_edits_retire_dependents_and_preserve_independent_work(self):
         current = graph()
         current['advisor_segment'] = list(current['next'])
         for edits, removals, expected in [
             ({'pack': current['nodes'][2]}, [], ['setup', 'start', 'pack']),
             ({'extra': {'id': 'extra', 'work': 'Other work', 'after': []}}, [], ['setup', 'start', 'pack']),
-            ({}, ['start'], ['setup']),
-            ({'setup': {'id': 'setup', 'work': 'Changed work', 'after': []}}, [], []),
+            ({}, ['start'], ['setup', 'pack']),
+            ({'setup': {'id': 'setup', 'work': 'Changed work', 'after': []}}, [], ['pack']),
         ]:
             plan = dict(current)
             advisor_segment.revise(plan, current, edits, removals)
             self.assertEqual(plan['advisor_segment'], expected)
-        current['nodes'] = current['nodes'][1:]
+        current['nodes'] = [{**node, 'after': []} for node in current['nodes'][1:]]
         plan = dict(current)
         advisor_segment.revise(plan, current, {'setup': graph()['nodes'][0]}, [])
         self.assertEqual(plan['advisor_segment'], [])
+
+    def test_edit_retires_transitive_dependents_even_in_unordered_node_storage(self):
+        current = graph()
+        current['nodes'].insert(0, {'id': 'inspect', 'work': 'Inspect', 'after': ['start']})
+        current['advisor_segment'] = ['setup', 'start', 'pack', 'inspect']
+        plan = dict(current)
+        advisor_segment.revise(plan, current, {}, ['setup'])
+        self.assertEqual(plan['advisor_segment'], ['pack'])
+        current['advisor_segment'] = ['pack', 'inspect']
+        plan = dict(current)
+        advisor_segment.revise(plan, current, {}, ['setup'])
+        self.assertEqual(plan['advisor_segment'], ['pack'])
 
     @unittest.skipUnless(find_spec('manipulation_agent.agent.planning_subagent'), 'Run on the staged original DAG')
     def test_staged_consult_update_and_restart(self):

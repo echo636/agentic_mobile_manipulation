@@ -1,15 +1,21 @@
 """Carry the advisor's proposed work order through actor selections."""
+from graphlib import TopologicalSorter
 
 
 def revise(plan, current, edits, removals):
     segment = current.get('advisor_segment', [])
     previous = {node['id']: node for node in current['nodes']}
     changed = set(removals) | {key for key, node in edits.items() if previous.get(key) != node}
-    # The advisor chose the suffix assuming the earlier operations still meant the same thing.
-    for index, key in enumerate(segment):
-        if key in changed:
-            plan['advisor_segment'] = segment[:index]
-            break
+    if not segment or not changed:
+        return
+    # Completed prerequisites disappear from the remaining graph. If the actor
+    # reopens one, its old downstream edges can no longer be recovered here.
+    end = next((i for i, key in enumerate(segment) if key in changed and key not in previous), len(segment))
+    parents = {key: node['after'] for key, node in previous.items()}
+    for key in TopologicalSorter(parents).static_order():
+        if changed.intersection(parents[key]):
+            changed.add(key)
+    plan['advisor_segment'] = [key for key in segment[:end] if key not in changed]
 
 
 def context(plan):
