@@ -1,0 +1,36 @@
+--- a/src/manipulation_agent/runtime/vision_harness.py
++++ b/src/manipulation_agent/runtime/vision_harness.py
+@@ -175,3 +177,5 @@
+     def initialize(self, reference_image_ref=None):
+-        """Deliver the ready episode snapshot without reset, physics or rendering."""
++        """Reuse the ready snapshot, or retry readback after a motor invalidated it."""
++        if self.snapshot['revision'] != self.revision:
++            self.refresh()
+         result={'initialized': True, 'observation': copy.deepcopy(self.snapshot)}
+@@ -315,4 +319,8 @@
+         except SkillError as exc:
+-            result={'ok':False,'error':{'code':exc.code,'message':str(exc)}}
+-            result['observation']=self.snapshot
++            if exc.code in {'episode_timeout', 'episode_cancelled'}:
++                result = {'ok': False, 'error': public_execution_error(exc)}
++            else:
++                result = {'ok': False, 'error': {'code': exc.code, 'message': str(exc)}}
++                if self.snapshot['revision'] == self.revision:
++                    result['observation'] = self.snapshot
+             if (self.auxiliary_feedback and name in {'act','look'} and exc.code in NO_WORLD_CHANGE_CODES
+@@ -446,3 +454,4 @@
+         self.deadline.check()
+-        if revision!=self.revision: raise SkillError('stale_observation','Use the latest observation revision')
++        if revision != self.revision or self.snapshot['revision'] != self.revision:
++            raise SkillError('stale_observation','Initialize to obtain the latest observation revision')
+         if self.legacy_limits_active and (
+@@ -470,5 +479,6 @@
+             self.revision+=1
+-            # A timed-out action may have changed the world. Invalidate its RGB,
+-            # but do not spend the expired task budget rendering another capture.
+-            if not self.deadline.expired and not self.deadline.stop_requested: self.refresh()
++            # A stop can arrive after the last physical motion and before capture.
++            # In that case the previous snapshot cannot describe the end of this action.
++            self.deadline.check(changed=True)
++            self.refresh()
+         if error: return {'ok':False,'error':error,'observation':self.snapshot,'actions_used':self.actions}

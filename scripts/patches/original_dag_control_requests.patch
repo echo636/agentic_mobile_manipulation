@@ -101,22 +101,17 @@
          if partial is not None and not self.work_checkpoints:
              return {'ok': False, 'error': 'Partial work was not enabled for this episode.'}
          if self.plan is None and not self.actor_authored:
-@@ -262,6 +276,14 @@
+@@ -262,6 +276,9 @@
              except ValueError as exc:
                  return {'ok': False, 'error': str(exc)}
              plan['execution']['partial'] = notes
 +        if self.track_control_requests:
 +            from . import control_requests
-+            try:
-+                plan.update(control_requests.reconcile(
-+                    current, [] if control_observations is None else control_observations,
-+                    self.observation))
-+            except ValueError as exc:
-+                return {'ok': False, 'error': str(exc)}
++            plan.update(control_requests.reconcile(current, control_observations, self.observation))
          revisit_context = {}
          inspection_handoff = {}
          if self.work_revisits:
-@@ -290,10 +312,12 @@
+@@ -290,10 +307,12 @@
              'plan_version': plan['version'], 'changes': changes,
              'previous_active': previous.get('active'), 'active': active,
              'completed': completed, 'progress': progress, 'memory': plan['memory'],
@@ -130,7 +125,7 @@
                  **({'satisfied_dependencies': saved_edges} if self.retain_work_dependencies and saved_edges else {}),
                  **({'actor_reported_partial': notes} if self.work_checkpoints and notes else {})}
  
-@@ -319,6 +343,9 @@
+@@ -319,6 +338,9 @@
              note = self.plan.get('execution', {}).get('partial', {}).get(active)
              if note:
                  context['actor_reported_partial'] = note
@@ -140,7 +135,7 @@
          if active is None and self.plan['nodes']:
              context['select_work_with'] = 'update_plan'
          return context
-@@ -340,6 +367,10 @@
+@@ -340,6 +362,10 @@
              'recent_action_feedback': list(self.feedback),
              'earlier_feedback_omitted': self.feedback_count - len(self.feedback),
              'actions_since_plan': self.feedback_count, 'action_seconds_since_plan': self.action_seconds}
@@ -151,7 +146,7 @@
          if self.elapsed_robot_seconds is not None:
              context['elapsed_robot_seconds'] = self.elapsed_robot_seconds
          if not any('tool_seconds' in r.get('runtime', {}) for r in self.feedback):
-@@ -392,6 +423,9 @@
+@@ -392,6 +418,9 @@
                  if self.retain_work_dependencies:
                      plan['execution']['satisfied_dependencies'] = carried_dependencies(
                          nodes, execution.get('satisfied_dependencies', {}), plan['execution']['completed'])
@@ -161,7 +156,7 @@
              if self.work_revisits:
                  work_revisits.install(plan, self.plan)
                  if first_plan and self.show_launch_options:
-@@ -409,4 +443,8 @@
+@@ -409,4 +438,8 @@
              return error
          self.feedback.clear()
          self.feedback_count, self.action_seconds = 0, 0.

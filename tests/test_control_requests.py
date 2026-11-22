@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock
 
-from manipulation_agent.agent.control_requests import FIELD, READINGS, context, receipt, reconcile, record_camera_views, resolve
+from manipulation_agent.agent.control_requests import FIELD, READINGS, context, receipt, reconcile
 try:
     from mcp import types
     from manipulation_agent.agent.planning_subagent import PlanningSubagent
@@ -28,28 +28,22 @@ def reply(revision):
 
 
 class ReceiptBoundary(unittest.TestCase):
-    def test_historical_readings_preserve_capture_time_and_require_a_delivered_post_request_view(self):
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / 'control_camera_refs.jsonl'
-            def view(rev, ref):
-                return {'revision':rev, 'images':[{'image_ref':ref, 'hidden_control_state':True}]}
-            record_camera_views(path, view(3, 'before'))
-            record_camera_views(path, view(5, 'after'))
-            record_camera_views(path, view(8, 'later'), {'revision':5, 'image':{'image_ref':'after'}})
-            record_camera_views(path, view(11, 'future'))
-            self.assertNotIn('hidden_control_state', path.read_text())
-            current = view(9, 'now')
-            plan = {FIELD:[receipt('act', command(4), reply(5), 4, 2., 'a')]}
-            report = {'receipt_revision':5, 'image_ref':'later', 'observed':'The door was open in this view.'}
-            changed = reconcile(plan, [report], current, path)
-            self.assertEqual(changed[FIELD], [])
-            self.assertEqual(changed[READINGS][0]['observed_at_revision'], 8)
-            self.assertEqual(changed[READINGS][0]['reported_at_revision'], 9)
-            record_camera_views(path, view(6, 'ambiguous'))
-            record_camera_views(path, view(7, 'ambiguous'))
-            for ref in ('before','unseen','future','ambiguous'):
-                with self.subTest(ref=ref), self.assertRaises(ValueError):
-                    reconcile(plan, [{**report,'image_ref':ref}], current, path)
+    def test_public_notes_with_or_without_a_photo_preserve_older_saved_readings(self):
+        old = {'receipt_revision': 2, 'selected_work': 'a', 'observed_at_revision': 3,
+               'observed_image_ref': 'earlier', 'actor_observed': 'It was open.'}
+        row = receipt('act', command(4), reply(5), 4, 2., 'a')
+        plan = {FIELD: [row], READINGS: [old]}
+        for extra in ({}, {'image_ref': 'any-old-ref'}):
+            with self.subTest(extra=extra):
+                report = {'receipt_revision': 5, 'observed': 'The door closed.', **extra}
+                changed = reconcile(plan, [report], {'revision': 9})
+                self.assertEqual(changed[FIELD], [])
+                saved, note = changed[READINGS]
+                self.assertEqual(saved, old)
+                self.assertEqual(note['actor_observed'], report['observed'])
+                self.assertEqual(note['reported_at_revision'], 9)
+                self.assertEqual(note.get('observed_image_ref'), extra.get('image_ref'))
+                self.assertNotIn('observed_at_revision', note)
 
     def test_clock_revision_and_public_fields_only(self):
         body = {**reply(5), 'private_grounding': {'object': 'hidden'}, 'evaluator': True}
@@ -70,10 +64,9 @@ class ReceiptBoundary(unittest.TestCase):
         self.assertEqual(context(plan)['pending_request_count'], 8)
         self.assertEqual(context(plan)['other_ready_work'], ['b'])
         note = {'receipt_revision': 2, 'image_ref': 'after', 'observed': 'The door is still closed.'}
-        self.assertEqual(len(resolve(rows, [note], reply(8)['observation'])), 7)
-        for notes in ([note, note], [{**note, 'receipt_revision': 12}], [{**note, 'image_ref': 'unknown'}]):
-            with self.assertRaises(ValueError):
-                resolve(rows, notes, reply(8)['observation'])
+        changed = reconcile(plan, [note, note, {**note, 'receipt_revision': 12}], reply(8)['observation'])
+        self.assertEqual(len(changed[FIELD]), 7)
+        self.assertEqual([r['receipt_revision'] for r in changed[READINGS]], [2])
 
     def test_handoff_keeps_access_and_power_for_selected_work(self):
         rows = [receipt('act', {**command(i), 'primitive': primitive}, reply(i+1), i, 1., work)
@@ -93,10 +86,8 @@ class ReceiptBoundary(unittest.TestCase):
                         'observed': 'Door still closed.'}], reply(5)['observation']))
         self.assertEqual([r['receipt_revision'] for r in context(plan)[READINGS]], [1, 2])
         self.assertEqual([r['receipt_revision'] for r in plan[READINGS]], [3, 1, 2])
-        self.assertEqual(plan[READINGS][1], {**rows[0], 'observed_at_revision': 5,
+        self.assertEqual(plan[READINGS][1], {**rows[0], 'reported_at_revision': 5,
                                              'observed_image_ref': 'after', 'actor_observed': 'Door still closed.'})
-        with self.assertRaises(ValueError):
-            reconcile(plan, [{'receipt_revision': 4, 'image_ref': 'stale', 'observed': 'open'}], reply(5)['observation'])
         self.assertEqual(plan[FIELD], rows[-1:])
 
 
@@ -125,7 +116,6 @@ class PublicPlannerContracts(unittest.IsolatedAsyncioTestCase):
                 types.ImageContent(type='image', data='AA==', mimeType='image/jpeg')])
             response = await server.call_tool('act', command(4))
             self.assertEqual(json.loads(response.content[-1].text)['plan_execution'][FIELD][0]['receipt_revision'], 5)
-            self.assertIn('after', (path.parent/'control_camera_refs.jsonl').read_text())
             planner, server = await connect(True)
             planner.observation = reply(5)['observation']
             async def update(**extra):
@@ -144,18 +134,15 @@ class PublicPlannerContracts(unittest.IsolatedAsyncioTestCase):
             planner.work_checkpoints = False
             standalone = await create_server(session, planner)
             self.assertIn('read_plan', {t.name for t in await standalone.list_tools()})
-            note = {'receipt_revision': 5, 'image_ref': 'old', 'observed': 'Door remains closed'}
-            saved = path.read_bytes()
-            self.assertFalse((await update(control_observations=[note]))['ok'])
-            self.assertEqual(path.read_bytes(), saved)
-            self.assertTrue((await update(control_observations=[{**note, 'image_ref': 'after'}]))['ok'])
+            note = {'receipt_revision': 5, 'observed': 'Door remains closed'}
+            self.assertTrue((await update(control_observations=[note]))['ok'])
             stored = json.loads(path.read_text())
             self.assertEqual(stored[FIELD], [])
             self.assertEqual(stored['execution']['completed'], {})
             observation, = stored[READINGS]
             self.assertEqual(observation['selected_work'], 'a')
             self.assertEqual(observation['image_ref'], 'before-4')
-            self.assertEqual(observation['observed_image_ref'], 'after')
+            self.assertNotIn('observed_image_ref', observation)
             self.assertEqual(observation['actor_observed'], 'Door remains closed')
             planner, server = await connect(True)
             planner.request = advise

@@ -37,12 +37,12 @@ Pass --reopen-reference with RGB history and evidence feedback to compare a prio
 camera image when an opening visibly reverses a close in the same view.
 Pass --review-reopened-work with --reopen-reference and --work-revisits to ask the
 advisor to compare that earlier image with the current view at a selected DAG inspection.
-Use --robot-camera when staging a motor for robot-visible feedback. This selects the
-settled RGB camera implementation and hides synthetic switch markers in that package.
+New motors use settled four-view captures. Use --robot-camera to hide synthetic
+switch markers in that package as well.
 Use --cell-route-clock for motors that account for a same-cell move between its actual endpoints.
 Use --stable-loaded-surfaces to stage geometry-based release of loaded rigid supports.
 Use --clear-inside-descent to prefer room beside existing contents during a container release.
-Use --sync-timed-visuals to refresh a timed food's native appearance before returning RGB.
+Motors with timed food processes refresh the food's appearance before returning RGB.
 Use --access-selection-history to stage the existing RGB history of recent open or close requests.
 Its controller accepts --retain-release-selections, --earlier-close-views and --immediate-access-views independently.
 Use --placement-history to enable placement-photo support in the staged controller. Its
@@ -74,7 +74,7 @@ BASE_PLACEMENT_HASHES = {
 
 
 def stage(source, destination, role, *, robot_camera=False, cell_route_clock=False, access_selection_history=False,
-          sync_timed_visuals=False, stable_loaded_surfaces=False, clear_inside_descent=False, placement_history=False):
+          sync_timed_visuals=None, stable_loaded_surfaces=False, clear_inside_descent=False, placement_history=False):
     repo = Path(__file__).resolve().parents[1]
     source = source.resolve(strict=True)
     destination = destination.resolve()
@@ -122,8 +122,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                    'original_dag_control_sequences.patch', 'original_dag_control_placement_photos.patch',
                    'original_dag_pending_start_clock.patch', 'original_dag_initial_launch_assignment.patch',
                    'original_dag_inspection_return.patch', 'original_dag_prerequisite_review.patch',
-                   'original_dag_destination_review.patch', 'original_dag_control_requests.patch',
-                   'original_dag_control_citations.patch']
+                   'original_dag_destination_review.patch', 'original_dag_control_requests.patch']
     if placement_history:
         if role != 'actor':
             raise ValueError('--placement-history applies to the actor feedback wrapper')
@@ -153,16 +152,24 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
         if role != 'motor':
             raise ValueError('--cell-route-clock applies to the simulator motor')
         patches.append('original_dag_cell_route_clock.patch')
+    timed_processes = source / 'src/manipulation_agent/executors/timed_processes.py'
+    if sync_timed_visuals is None:
+        sync_timed_visuals = role == 'motor' and timed_processes.is_file()
     if sync_timed_visuals:
         if role != 'motor':
             raise ValueError('--sync-timed-visuals applies to the simulator motor')
-        patches.append('original_dag_timed_visuals.patch')
-    if robot_camera:
-        if role != 'motor':
-            raise ValueError('--robot-camera applies to the simulator motor')
+        if 'item_obj.update_visuals()' not in timed_processes.read_text():
+            patches.append('original_dag_timed_visuals.patch')
+    if role == 'motor':
+        harness = (source / 'src/manipulation_agent/runtime/vision_harness.py').read_text()
+        if 'if not self.deadline.expired and not self.deadline.stop_requested: self.refresh()' in harness:
+            patches.append('original_dag_interrupted_capture.patch')
         camera = (source / 'src/manipulation_agent/executors/omnigibson_rgb.py').read_text()
         if 'OBSERVATION_RENDER_PASSES = 64' not in camera:
             patches.append('original_dag_robot_camera.patch')
+    if robot_camera:
+        if role != 'motor':
+            raise ValueError('--robot-camera applies to the simulator motor')
         patches.append('original_dag_robot_camera_default.patch')
     # The archived custom-task bundle and its actors advertised a mandatory
     # grasp source. The catalog-task bundle already uses different wording.
@@ -202,14 +209,15 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
                                                       'immediate_access_views']
         if placement_history:
             updated['placement_history_supported'] = True
-        if robot_camera:
+        if role == 'motor':
             camera = (prepared / 'src/manipulation_agent/executors/omnigibson_rgb.py').read_text()
-            if ('self._hide_toggle_markers()' not in camera or
-                    'self._wait_for_rgb_annotations(OBSERVATION_RENDER_PASSES' not in camera):
+            if ('self._wait_for_rgb_annotations(OBSERVATION_RENDER_PASSES' not in camera
+                    or (robot_camera and 'self._hide_toggle_markers()' not in camera)):
                 raise ValueError('The selected motor has an incompatible camera implementation')
-            updated['native_toggle_markers'] = 'hidden'
             updated['camera_script_sha256'] = hashlib.sha256(camera.encode()).hexdigest()
             updated['observation_render_passes'] = 64
+        if robot_camera:
+            updated['native_toggle_markers'] = 'hidden'
         if legacy_hand_docs:
             skill = prepared / 'skills/pick-and-place/SKILL.md'
             updated['pick_and_place_skill_sha256'] = hashlib.sha256(skill.read_bytes()).hexdigest()
@@ -234,8 +242,8 @@ if __name__ == '__main__':
                         help='Stage the loaded rigid surface placement repair')
     parser.add_argument('--clear-inside-descent', action='store_true',
                         help='Prefer a clear descent beside existing contents in a container')
-    parser.add_argument('--sync-timed-visuals', action='store_true',
-                        help='Refresh native food visuals after timed state changes, before RGB capture')
+    parser.add_argument('--sync-timed-visuals', action='store_true', default=None,
+                        help='Refresh timed food visuals before capture (default on motors with timed food)')
     parser.add_argument('--access-selection-history', action='store_true',
                         help='Include recent open or close selections in the RGB evidence wrapper')
     parser.add_argument('--placement-history', action='store_true',
