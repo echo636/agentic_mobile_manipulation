@@ -51,6 +51,8 @@ def _work_descriptions(graph):
 
 def install(plan, previous):
     """Keep the usable DAG even when an optional estimate references missing work."""
+    # A fresh advisor graph supplies its own schedule.
+    plan.pop('prior_check_requests', None)
     nodes = {n['id'] for n in plan['nodes']}
     completed = plan.get('execution', {}).get('completed', {})
     old_anchors = (previous or {}).get('reported_revisit_starts', {})
@@ -156,7 +158,23 @@ def handoff_context(plan, clock):
                         'nodes': [{'id': n['id'], 'work': n['work']} for n in prerequisites or candidates],
                     }
         offers.append(offer)
-    return {'request_handoff': offers} if offers else {}
+    context = {'request_handoff': offers} if offers else {}
+    history = []
+    for previous in plan.get('prior_check_requests', ()):
+        if active not in (previous['start'], previous['edited_check']):
+            continue
+        entry = dict(previous)
+        since = entry['request'].get('reply_robot_s')
+        if _reading(since) and _reading(clock) and clock >= since:
+            entry['seconds_since_request_reply'] = round(clock - since, 1)
+        history.append(entry)
+    if history:
+        context['before_check_edit'] = {
+            'records': history,
+            'basis': "Your earlier command receipt and the advisor's estimate before you edited the check. "
+                     "Use the current view to decide if that estimate still applies.",
+        }
+    return context
 
 
 def launch_options(plan):
@@ -218,6 +236,22 @@ def initial_segment(plan, *, prioritize_launch, select_launch=False):
 def advance(plan, done, edited, clock, revision):
     """Called only on an accepted update. Edits retire obsolete scheduling advice."""
     nodes = {n['id'] for n in plan['nodes']}
+    # An outstanding command remains part of the robot's history even when the
+    # actor rewrites its inspection. Keep it separate from current instructions.
+    historical = [r for r in plan.get('prior_check_requests', ())
+                  if r['edited_check'] in nodes - edited and r['start'] not in edited]
+    for row in plan.get('revisits', ()):
+        if (row.get('handoff_request') and row['check'] in nodes & edited
+                and row['start'] not in edited):
+            historical.append({'start': row['start'], 'edited_check': row['check'],
+                               'request': row['handoff_request'],
+                               'original_first_check_s': row['first_check_s'],
+                               'original_completion_range_s': [row['completion_earliest_s'], row['completion_latest_s']],
+                               'original_inspection_evidence': row['inspection_evidence']})
+    if historical:
+        plan['prior_check_requests'] = historical
+    else:
+        plan.pop('prior_check_requests', None)
     pending = [r for r in plan.get('revisits', []) if r['check'] in nodes
                and r['start'] not in edited and r['check'] not in edited]
     plan['revisits'] = [{**r, 'during': r['during'] if r['during'] in nodes - edited else None}

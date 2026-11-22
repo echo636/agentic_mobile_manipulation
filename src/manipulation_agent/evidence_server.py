@@ -220,7 +220,7 @@ class Feedback:
             info, data = self.memory.panel(self.current, inspection)
             if data:
                 body['visual_evidence'] = info
-                parts.extend((txt(PANEL_LABEL + 'Left: source view. Middle: prior selection. Right: current pixels at those coordinates.'),
+                parts.extend((txt(PANEL_LABEL + 'Left: source view. Middle: selected patch. Right: current full view from that camera.'),
                               types.ImageContent(type='image', mimeType='image/png',
                               data=base64.b64encode(data).decode('ascii'), _meta={'codex/imageDetail': 'original'})))
         if self.placements is not None and placement_revision is not None:

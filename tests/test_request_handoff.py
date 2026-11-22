@@ -21,6 +21,31 @@ def receipt(revision=3, clock=20):
 
 
 class RequestHandoffTests(unittest.TestCase):
+    def test_edit_after_start_separates_the_prior_request_from_active_advice(self):
+        plan = work_revisits.record_handoff(graph(), 'act', {'primitive': 'toggle_on'}, receipt())
+        plan['execution']['active'] = 'check'
+        work_revisits.advance(plan, {}, {'check'}, 25, 4)
+        self.assertEqual(plan['revisits'], [])
+        cue = work_revisits.handoff_context(plan, 27)
+        self.assertNotIn('request_handoff', cue)
+        row, = cue['before_check_edit']['records']
+        self.assertEqual(row['request']['reply_robot_s'], 20)
+        self.assertEqual(row['seconds_since_request_reply'], 7)
+        self.assertEqual(row['original_completion_range_s'], [60, 90])
+        plan['execution']['active'] = 'elsewhere'
+        self.assertEqual(work_revisits.handoff_context(plan, 27), {})
+        plan['nodes'] = [n for n in plan['nodes'] if n['id'] != 'check']
+        work_revisits.advance(plan, {'check'}, set(), 40, 5)
+        self.assertNotIn('prior_check_requests', plan)
+
+    def test_check_edit_without_receipt_or_with_reassigned_start_keeps_no_timer(self):
+        for had_request, changed in ((False, {'check'}), (True, {'start', 'check'})):
+            plan = graph()
+            if had_request:
+                plan = work_revisits.record_handoff(plan, 'act', {'primitive': 'toggle_on'}, receipt())
+            work_revisits.advance(plan, {}, changed, 25, 4)
+            self.assertNotIn('prior_check_requests', plan)
+
     def test_an_option_requires_a_matching_request_and_ready_independent_work(self):
         plan = graph()
         self.assertIsNone(work_revisits.record_handoff(plan, 'act', {'primitive': 'open'}, receipt()))

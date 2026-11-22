@@ -22,7 +22,7 @@ SENSOR_INSTRUCTION = """
 A returned action means the request was processed. Use current RGB to judge which object changed, what was released where, and the resulting material state. The hand signal, when available, reports occupancy.
 """
 EVIDENCE_INSTRUCTION = """
-Selection panels show the source view, its selected patch, and the same image location now. Identify a held tool from its pickup image and the current scene before using it. Use inspect_target on your own candidate before acting when its outline or processing history is uncertain. Camera motion, motion of objects, and tool approach can change which object occupies a pixel. After an irreversible change, keep products apart from remaining work or obtain a view that separates them. After release or switching, check the visible effect at the intended destination or control. When two actions repeatedly restore prior views, identify the missing evidence and change viewpoint or consult the planner if available.
+Selection panels pair your original marked view and selected patch with the current full view from that camera. The robot can reposition during manipulation. Locate the subject again in the current views. Identify a held tool from its pickup image and the current scene before using it. Use inspect_target on your own candidate before acting when its outline or processing history is uncertain. After an irreversible change, keep products apart from remaining work or obtain a view that separates them. After release or switching, check the visible effect at the intended destination or control. When two actions repeatedly restore prior views, identify the missing evidence and change viewpoint or consult the planner if available.
 """
 RELEASE = {'release', 'place_inside', 'place_on_top', 'place_next_to', 'place_under', 'attach', 'hang'}
 PROCESS = {'cut', 'wipe', 'sweep', 'spray', 'spread', 'soak', 'vacuum', 'pour', 'scoop', 'fold'}
@@ -296,10 +296,15 @@ class EvidenceMemory:
         panel = Image.new('RGB', (thumb * 3, (thumb + header) * len(rows)), '#202124')
         draw = ImageDraw.Draw(panel)
         by_view = {frame['view']: frame for frame in current.values()}
+        current_thumbnails = {}
         descriptors = []
         for i, (role, row) in enumerate(rows):
             ref = by_view[row['view']]
-            current_crop, current_pixel, current_box = crop_at(load_rgb(ref), row['point'])
+            if row['view'] not in current_thumbnails:
+                overview = load_rgb(ref)
+                overview.thumbnail((thumb, thumb), Image.Resampling.LANCZOS)
+                current_thumbnails[row['view']] = overview
+            overview = current_thumbnails[row['view']]
             past = Image.open(io.BytesIO(base64.b64decode(row['crop']))).convert('RGB')
             y = i * (thumb + header)
             draw.text((3, y+2), 'Original view', fill='white')
@@ -313,19 +318,16 @@ class EvidenceMemory:
             draw.text((thumb+3, y+2), role, fill='white')
             draw.text((3, y+14), row['image_ref'], fill='white')
             draw.text((thumb+3, y+14), 'Selected patch', fill='white')
-            draw.text((2*thumb+3, y+2), 'Current at same coordinates', fill='white')
+            draw.text((2*thumb+3, y+2), 'Current full view', fill='white')
             draw.text((2*thumb+3, y+14), ref['image_ref'], fill='white')
-            for j, (crop, pos, box) in enumerate(((past, row['pixel'], row['box']),
-                                                   (current_crop, current_pixel, current_box))):
-                panel.paste(crop.resize((thumb, thumb), Image.Resampling.NEAREST), ((j+1)*thumb, y+header))
-                x = (j+1)*thumb + (pos[0]-box[0]+.5) * thumb/crop.width
-                cy = y+header + (pos[1]-box[1]+.5) * thumb/crop.height
-                # Detached ticks leave the selected pixel visible even for tiny targets.
-                for dx, dy in ((0,1), (0,-1), (1,0), (-1,0)):
-                    draw.line((x+dx*8, cy+dy*8, x+dx*13, cy+dy*13), fill='#ff4050', width=2)
+            panel.paste(past.resize((thumb, thumb), Image.Resampling.NEAREST), (thumb, y+header))
+            x = thumb + (row['pixel'][0]-row['box'][0]+.5) * thumb/past.width
+            cy = y+header + (row['pixel'][1]-row['box'][1]+.5) * thumb/past.height
+            for dx, dy in ((0,1), (0,-1), (1,0), (-1,0)):
+                draw.line((x+dx*8, cy+dy*8, x+dx*13, cy+dy*13), fill='#ff4050', width=2)
+            panel.paste(overview, (2*thumb + (thumb-overview.width)//2, y+header + (thumb-overview.height)//2))
             descriptors.append(dict(label=role, original=clean_sample(row),
-                                    current=dict(image_ref=ref['image_ref'], sha256=ref['sha256'],
-                                                 pixel=list(current_pixel), box=list(current_box))))
+                                    current=dict(image_ref=ref['image_ref'], sha256=ref['sha256'], view=ref['view'])))
         comparison = None
         if self.earlier_close_views and (cycling or len(repeated) >= 3):
             earlier = next((entry for entry in access if entry.get('close_views')
@@ -348,7 +350,7 @@ class EvidenceMemory:
                                  point=request['point'], frames=frames_meta)
         data = png(panel)
         info = dict(rows=descriptors, sha256=digest(data),
-                    interpretation='Ticks mark your selected image location. Camera and objects may move. Use current full views for action coordinates.')
+                    interpretation='Marks identify your original selection. The right column shows the current camera view. Choose action coordinates in the current full-size images.')
         if comparison:
             info['earlier_close_comparison'] = comparison
         if immediate:

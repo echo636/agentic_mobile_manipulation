@@ -281,6 +281,25 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(f.inspect(args).isError)
         self.assertIsNone(f.memory.last)
 
+    def test_camera_reposition_shows_the_whole_current_view_without_an_old_marker(self):
+        f = Feedback('evidence')
+        old = Image.new('RGB', (352, 352), 'gray')
+        current = Image.new('RGB', old.size, 'white')
+        current.paste('blue', (20, 12, 334, 85))
+        f.receive('initialize', {}, packet(0, None, front=old))
+        result = f.receive('act', cmd('open', 0, (.35, .62)), packet(1, None, front=current))
+        row, = body(result)['visual_evidence']['rows']
+        self.assertEqual(row['original']['point'], [.35, .62])
+        self.assertEqual(row['current']['image_ref'], 'front-1')
+        self.assertNotIn('point', row['current'])
+        self.assertNotIn('pixel', row['current'])
+        panel = next(x for x in reversed(result.content) if x.type == 'image')
+        returned = Image.open(io.BytesIO(base64.b64decode(panel.data)))
+        thumb = returned.width // 3
+        last_view = returned.crop((thumb * 2, returned.height-thumb, returned.width, returned.height))
+        current.thumbnail((thumb, thumb), Image.Resampling.LANCZOS)
+        self.assertEqual(last_view.tobytes(), current.tobytes())
+
     def test_hashes_and_reference_label(self):
         f=Feedback('evidence');f.receive('initialize',{},packet(0))
         f.receive('act',cmd('cut',0),packet(1))
