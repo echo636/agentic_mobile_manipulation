@@ -1,0 +1,99 @@
+import json
+import tempfile
+import unittest
+from copy import deepcopy
+from pathlib import Path
+
+from manipulation_agent.agent import work_revisits
+from test_dag_work_revisits import example, PlanningSubagent
+
+
+def graph():
+    plan = example()
+    plan['execution'] = {'active': 'start', 'completed': {}}
+    plan['revisits'][0]['handoff_after_request'] = 'toggle_on'
+    return plan
+
+
+def receipt(revision=3, clock=20):
+    return dict(ok=True, effect={'status': 'request_processed'},
+                observation={'revision': revision}, elapsed_robot_seconds=clock)
+
+
+class RequestHandoffTests(unittest.TestCase):
+    def test_an_option_requires_a_matching_request_and_ready_independent_work(self):
+        plan = graph()
+        self.assertIsNone(work_revisits.record_handoff(plan, 'act', {'primitive': 'open'}, receipt()))
+        args = {'primitive': 'toggle_on'}
+        self.assertIsNone(work_revisits.record_handoff(plan, 'act', args, {**receipt(), 'ok': False}))
+        plan['execution']['active'] = 'elsewhere'
+        self.assertIsNone(work_revisits.record_handoff(plan, 'act', args, receipt()))
+        plan['execution']['active'] = 'start'
+        updated = work_revisits.record_handoff(plan, 'act', args, receipt())
+        self.assertNotIn('handoff_request', plan['revisits'][0])
+        self.assertIsNone(work_revisits.record_handoff(updated, 'act', args, receipt(4, 30)))
+        offer, = work_revisits.handoff_context(updated, 32)['request_handoff']
+        self.assertEqual(offer['independent_ready_work']['id'], 'elsewhere')
+        self.assertEqual((offer['seconds_since_request_reply'], offer['estimated_seconds_until_first_look']), (12, 23))
+        updated['nodes'][1]['after'] = ['start']
+        self.assertNotIn('independent_ready_work', work_revisits.handoff_context(updated, None)['request_handoff'][0])
+        self.assertIsNone(work_revisits.record_handoff(example(), 'act', args, receipt()))
+
+    def test_replan_carries_receipt_only_for_equivalent_start_and_check(self):
+        old = work_revisits.record_handoff(graph(), 'act', {'primitive': 'toggle_on'}, receipt())
+        for change, retained in ((None, True), ('start', False), ('check', False)):
+            plan = graph()
+            for node in plan['nodes']:
+                if node['id'] == change:
+                    node['work'] = 'A different operation'
+            plan['revisits'][0]['handoff_request'] = {'primitive': 'invented'}
+            work_revisits.install(plan, old)
+            anchor = plan['revisits'][0].get('handoff_request')
+            self.assertEqual(bool(anchor), retained)
+            if anchor:
+                self.assertEqual(anchor['primitive'], 'toggle_on')
+
+    def test_default_schema_stays_unchanged(self):
+        base = {'properties': {}, 'required': []}
+        old = work_revisits.plan_schema(base)
+        new = work_revisits.plan_schema(base, request_handoff=True)
+        self.assertNotIn('handoff_after_request', old['properties']['revisits']['items']['properties'])
+        self.assertIn('handoff_after_request', new['properties']['revisits']['items']['required'])
+        self.assertEqual(old, work_revisits.plan_schema(base))
+
+
+@unittest.skipUnless(PlanningSubagent, 'Run with the staged original DAG actor')
+class StagedReceiptTests(unittest.TestCase):
+    def test_persist_unconfirmed_handoff_across_selection_and_reconnect(self):
+        from manipulation_agent.evidence_server import Feedback
+        from test_subagent_review import camera
+        with tempfile.TemporaryDirectory() as folder:
+            def connect():
+                planner = PlanningSubagent(instruction='Prepare materials', model=None, effort=None,
+                                          request=None, output=folder, capabilities='')
+                planner.work_revisits = planner.work_checkpoints = planner.request_handoff = True
+                self.addCleanup(planner.events.close)
+                return planner
+            planner = connect()
+            planner.plan = {**graph(), 'version': 1}
+            feedback = Feedback('evidence')
+            planner.observe('initialize', {}, feedback.receive('initialize', {}, camera(0, 60, 'PRIVATE')))
+            args = {'revision': 0, 'primitive': 'toggle_on',
+                    'target': {'image_ref': '0-front', 'point': [.5, .5]}}
+            planner.observe('act', args, feedback.receive('act', args, camera(1, 60, 'PRIVATE')))
+            self.assertEqual(planner.action_context()['request_handoff'][0]['return_to'], 'start')
+            self.assertNotIn('PRIVATE', json.dumps(planner.action_context()))
+            result = planner.update([], 'elsewhere', 'Start remains uncertain',
+                                    partial=[{'id':'start', 'observed':'Request sent', 'remaining':'Inspect the change'}])
+            self.assertEqual(result['active'], 'elsewhere')
+            self.assertNotIn('start', planner.plan['execution']['completed'])
+            saved = deepcopy(result['request_handoff'][0]['request'])
+            planner = connect()
+            self.assertEqual(planner.action_context()['request_handoff'][0]['request'], saved)
+            resumed = planner.update([{'id':'elsewhere','evidence':'Materials staged'}], 'start', 'Inspect')
+            self.assertEqual(resumed['active'], 'start')
+            checked = planner.update([{'id':'start','evidence':'Observed the running state'}], 'check', 'Inspect material')
+            self.assertEqual(checked['request_handoff'][0]['return_to'], 'check')
+            done = planner.update([{'id':'check','evidence':'Observed material ready'}], None, 'Complete')
+            self.assertNotIn('request_handoff', done)
+            self.assertEqual(json.loads((Path(folder)/'plan.json').read_text()), planner.plan)

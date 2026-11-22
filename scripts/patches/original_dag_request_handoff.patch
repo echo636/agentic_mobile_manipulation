@@ -1,0 +1,83 @@
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -135,4 +135,5 @@
+         self.retain_work_dependencies = False
+         self.work_revisits = False
++        self.request_handoff = False
+         self.show_launch_options = False
+         self.prioritize_launch = False
+@@ -186,4 +187,9 @@
+                     self.plan = updated
+                     self.events.append({'at': now(), 'kind': 'control_request_recorded', **row})
++        if self.request_handoff and self.plan is not None:
++            updated = work_revisits.record_handoff(self.plan, name, arguments, body)
++            if updated is not None:
++                write_json(self.output / 'plan.json', updated)
++                self.plan = updated
+         if self.control_placement_memory is not None:
+             self.control_placement_memory.observe(self, name, arguments, body, before)
+@@ -311,4 +317,5 @@
+                 'remaining': remaining, 'next': plan['next'], 'ready': sorted(ready),
+                 'all_work_reported_complete': not remaining, **revisit_context, **inspection_handoff,
++                **(work_revisits.handoff_context(plan, self.elapsed_robot_seconds) if self.request_handoff else {}),
+                 **(control_requests.context(plan) if self.track_control_requests else {}),
+                 **({'satisfied_dependencies': saved_edges} if self.retain_work_dependencies and saved_edges else {}),
+@@ -329,4 +336,6 @@
+                                                  (self.observation or {}).get('revision'), self.revisit_command_clock,
+                                                  self.pending_start_clock))
++        if self.request_handoff:
++            context.update(work_revisits.handoff_context(self.plan, self.elapsed_robot_seconds))
+         if self.active_work_reminder and active is not None:
+             node = next((n for n in self.plan['nodes'] if n['id'] == active), None)
+@@ -379,5 +388,5 @@
+                    'input': [{'role': 'user', 'content': content}],
+                    'text': {'format': {'type': 'json_schema', 'name': 'remaining_work',
+-                                       'strict': True, 'schema': work_revisits.plan_schema(PLAN_SCHEMA) if self.work_revisits else PLAN_SCHEMA}}}
++                                       'strict': True, 'schema': work_revisits.plan_schema(PLAN_SCHEMA, request_handoff=self.request_handoff) if self.work_revisits else PLAN_SCHEMA}}}
+         call_id = str(uuid.uuid4())
+         started = time.monotonic()
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -213,4 +213,5 @@
+                 planner.work_place_recall = config.get('work_place_recall')
+                 planner.work_revisits = config.get('work_revisits', False)
++                planner.request_handoff = config.get('request_handoff', False)
+                 planner.show_launch_options = config.get('show_launch_options', False)
+                 planner.prioritize_launch = config.get('prioritize_launch', False)
+@@ -229,4 +230,7 @@
+                     from .agent.work_revisits import PLANNER_INSTRUCTION
+                     planner.plan_guidance += PLANNER_INSTRUCTION
++                if planner.request_handoff:
++                    from .agent.work_revisits import HANDOFF_PLANNING
++                    planner.plan_guidance += HANDOFF_PLANNING
+                 if config.get('work_checkpoints'):
+                     from .agent.work_checkpoints import PLANNER_INSTRUCTION
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -208,4 +208,6 @@
+     p.add_argument('--navigation-review', action='store_true',
+                    help='Request observation advice after repeated navigation to visually similar views')
++    p.add_argument('--request-handoff', action='store_true',
++                   help='Keep an independent work option and return cue after an unconfirmed process request')
+     p.add_argument('--work-revisits', action='store_true',
+                    help='Keep advisor-estimated revisit windows and independent work visible to the actor')
+@@ -215,4 +217,6 @@
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
++    if args.request_handoff:
++        args.work_revisits = args.work_checkpoints = True
+     if args.placement_history and args.action_feedback != 'evidence':
+         p.error('--placement-history requires RGB evidence feedback')
+@@ -352,4 +356,5 @@
+             control_placement_photos=args.control_placement_photos, review_control_sequences=args.review_control_sequences,
+             review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
++            request_handoff=args.request_handoff,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+@@ -375,4 +380,6 @@
+                 from manipulation_agent.agent import work_revisits
+                 instructions += work_revisits.ACTOR_INSTRUCTION
++                if args.request_handoff:
++                    instructions += work_revisits.HANDOFF_EXECUTION
+                 if args.return_inspection:
+                     instructions += work_revisits.RETURN_GUIDANCE

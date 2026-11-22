@@ -20,8 +20,22 @@ _SCHEMA = {'type': 'array', 'items': {'type': 'object', 'properties': _fields,
                                       'required': list(_fields), 'additionalProperties': False}}
 
 
-def plan_schema(base):
-    return {**base, 'properties': {**base['properties'], 'revisits': _SCHEMA},
+HANDOFF_PLANNING = """
+For a revisit with independent work, put the exact name of the listed robot primitive whose request could start the unattended interval in handoff_after_request. Choose a bounded during node that would still be useful and safe if that request had no effect. Give the observable cue for returning, or a provisional first inspection time if you have a basis. Leave handoff_after_request null when leaving requires positive evidence first. Model the physical prerequisites of during separately from the order in which you recommend doing it.
+"""
+
+HANDOFF_EXECUTION = """
+A request_handoff records your own request and the advisor's next opportunity. If the outcome is unclear, you can save the current work as partial and select the suggested ready node with update_plan. Keep the outstanding outcome for the indicated return. The displayed clock measures time since the request. You choose whether to stay, leave or return based on the cameras and the task.
+"""
+
+
+def plan_schema(base, *, request_handoff=False):
+    revisits = _SCHEMA
+    if request_handoff:
+        item = _SCHEMA['items']
+        fields = {**item['properties'], 'handoff_after_request': {'type': ['string', 'null']}}
+        revisits = {**_SCHEMA, 'items': {**item, 'properties': fields, 'required': list(fields)}}
+    return {**base, 'properties': {**base['properties'], 'revisits': revisits},
             'required': [*base['required'], 'revisits']}
 
 
@@ -29,11 +43,22 @@ def _reading(value):
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
+def _work_descriptions(graph):
+    completed = graph.get('execution', {}).get('completed', {})
+    return {**{key: entry.get('work') for key, entry in completed.items() if isinstance(entry, dict)},
+            **{node['id']: node.get('work') for node in graph.get('nodes', [])}}
+
+
 def install(plan, previous):
     """Keep the usable DAG even when an optional estimate references missing work."""
     nodes = {n['id'] for n in plan['nodes']}
     completed = plan.get('execution', {}).get('completed', {})
     old_anchors = (previous or {}).get('reported_revisit_starts', {})
+    previous = previous or {}
+    old_work = _work_descriptions(previous)
+    new_work = _work_descriptions(plan)
+    attempts = {(r['start'], r['check'], r.get('handoff_after_request')): r['handoff_request']
+                for r in previous.get('revisits', []) if r.get('handoff_request')}
     checked = set()
     usable = []
     for row in plan.get('revisits', []):
@@ -42,6 +67,11 @@ def install(plan, previous):
                 start not in nodes and start not in completed):
             continue
         cleaned = {**row, 'during': during if during in nodes - {start, check} else None}
+        # A receipt comes only from robot feedback. Preserve it across an equivalent replan.
+        cleaned.pop('handoff_request', None)
+        prior = attempts.get((start, check, row.get('handoff_after_request')))
+        if prior and all(old_work.get(key) and old_work[key] == new_work.get(key) for key in (start, check)):
+            cleaned['handoff_request'] = prior
         for name in ('first_check_s', 'completion_earliest_s', 'completion_latest_s'):
             if not _reading(row[name]):
                 cleaned[name] = None
@@ -53,6 +83,54 @@ def install(plan, previous):
     plan['revisits'] = usable
     plan['reported_revisit_starts'] = {r['start']: old_anchors[r['start']] for r in usable
                                        if r['start'] in old_anchors and r['start'] in completed}
+
+
+def record_handoff(plan, name, arguments, body):
+    """Anchor the first matching public request while its start work is selected."""
+    primitive = arguments.get('primitive')
+    if (name != 'act' or not primitive or not body.get('ok')
+            or (body.get('effect') or {}).get('status') != 'request_processed'):
+        return None
+    active = plan.get('execution', {}).get('active')
+    rows = plan.get('revisits', ())
+    matching = [r for r in rows if active == r['start'] and r.get('during')
+                and r.get('handoff_after_request') == primitive and not r.get('handoff_request')]
+    if not matching:
+        return None
+    clock = body.get('elapsed_robot_seconds')
+    observation = body.get('observation') or {}
+    anchor = {'primitive': primitive, 'revision': observation.get('revision'),
+              'reply_robot_s': clock if _reading(clock) else None}
+    return {**plan, 'revisits': [{**row, 'handoff_request': anchor} if row in matching else row
+                                 for row in rows]}
+
+
+def handoff_context(plan, clock):
+    """Expose a ready alternative and keep the outstanding return visible across work switches."""
+    nodes = {n['id']: n for n in plan.get('nodes', ())}
+    active = plan.get('execution', {}).get('active')
+    offers = []
+    for r in plan.get('revisits', ()):
+        anchor = r.get('handoff_request')
+        if not anchor or r['check'] not in nodes:
+            continue
+        start = r['start']
+        resume = nodes[start] if start in nodes else nodes[r['check']]
+        offer = {'start': start, 'request': anchor, 'outstanding_check': r['check'],
+                 'return_to': resume['id'], 'return_ready': not resume['after'],
+                 'look_for': r['inspection_evidence']}
+        since = anchor.get('reply_robot_s')
+        if _reading(clock) and _reading(since) and clock >= since:
+            elapsed = round(clock - since, 1)
+            offer['seconds_since_request_reply'] = elapsed
+            estimate = r.get('first_check_s')
+            if _reading(estimate):
+                offer['estimated_seconds_until_first_look'] = round(estimate - elapsed, 1)
+        during = nodes.get(r['during'])
+        if during and not during['after'] and active in (start, r['check'], None):
+            offer['independent_ready_work'] = {'id': during['id'], 'work': during['work']}
+        offers.append(offer)
+    return {'request_handoff': offers} if offers else {}
 
 
 def launch_options(plan):

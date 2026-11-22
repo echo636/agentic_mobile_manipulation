@@ -20,6 +20,7 @@ Add --review-control-sequences to also consult during sustained control work wit
 Add --control-placement-photos to include the selected pre-release view and four post-release views in that consultation.
 Pass --show-launch-options with --work-revisits to relate ready work to background starts in the first plan.
 Add --prioritize-launch to move a ready launch prerequisite already in the advisor's segment to its front.
+Use --request-handoff to offer independent ready work after the advisor-designated request and retain its return cue.
 Use --return-inspection offer or select with --work-revisits to return to a deferred
 inspection when the intervening work finishes. The actor can revise the selection.
 With --dispatch-advice start or pause the advisor can compare the ready work at that boundary.
@@ -131,6 +132,8 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
         patches.append('original_dag_interaction_history.patch')
     if access_selection_history or placement_history:
         additions.append(Path('src/manipulation_agent/agent/placement_history.py'))
+    if role == 'actor':
+        patches.append('original_dag_request_handoff.patch')
     if stable_loaded_surfaces:
         if role != 'motor':
             raise ValueError('--stable-loaded-surfaces applies to the simulator motor')
