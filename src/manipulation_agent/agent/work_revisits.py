@@ -124,7 +124,8 @@ def _ancestors(node_id, parents):
 def handoff_context(plan, clock):
     """Expose a ready alternative and keep the outstanding return visible across work switches."""
     nodes = {n['id']: n for n in plan.get('nodes', ())}
-    active = plan.get('execution', {}).get('active')
+    execution = plan.get('execution', {})
+    active = execution.get('active')
     offers = []
     for r in plan.get('revisits', ()):
         anchor = r.get('handoff_request')
@@ -133,8 +134,19 @@ def handoff_context(plan, clock):
         start = r['start']
         resume = nodes[start] if start in nodes else nodes[r['check']]
         offer = {'start': start, 'request': anchor, 'outstanding_check': r['check'],
-                 'return_to': resume['id'], 'return_ready': not resume['after'],
                  'look_for': r['inspection_evidence']}
+        note = execution.get('partial', {}).get(start) if start in nodes else None
+        if (note and note.get('remaining') and isinstance(note.get('revision'), int)
+                and isinstance(anchor.get('revision'), int) and note['revision'] >= anchor['revision']):
+            offer['inspect_on_return'] = {
+                'selectable_work': start if not resume['after'] else None,
+                'actor_remaining': note['remaining'],
+                'purpose': 'Inspect the effect of the earlier request. What evidence would justify another command? '
+                           'If the view is inconclusive, consider when another look would be informative '
+                           'and what ready work fits before then.',
+            }
+        else:
+            offer.update(return_to=resume['id'], return_ready=not resume['after'])
         since = anchor.get('reply_robot_s')
         if _reading(clock) and _reading(since) and clock >= since:
             elapsed = round(clock - since, 1)

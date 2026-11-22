@@ -29,6 +29,14 @@
 +            context.update(work_revisits.handoff_context(self.plan, self.elapsed_robot_seconds))
          if self.active_work_reminder and active is not None:
              node = next((n for n in self.plan['nodes'] if n['id'] == active), None)
+@@ -337,4 +346,7 @@
+             if note:
+                 context['actor_reported_partial'] = note
++                if any(offer['start'] == active and 'inspect_on_return' in offer
++                       for offer in context.get('request_handoff', ())):
++                    context.pop('selected_work_description', None)
+         if self.track_control_requests:
+             from . import control_requests
 @@ -379,5 +388,5 @@
                     'input': [{'role': 'user', 'content': content}],
                     'text': {'format': {'type': 'json_schema', 'name': 'remaining_work',
