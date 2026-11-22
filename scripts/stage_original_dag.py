@@ -21,6 +21,7 @@ Add --control-placement-photos to include the selected pre-release view and four
 Pass --show-launch-options with --work-revisits to relate ready work to background starts in the first plan.
 Add --prioritize-launch to move a ready launch prerequisite already in the advisor's segment to its front.
 Use --request-handoff to offer independent ready work after the advisor-designated request and retain its return cue.
+Add --select-request-handoff to select the advisor's named ready work on that receipt. The actor can reselect before moving.
 Use --return-inspection offer or select with --work-revisits to return to a deferred
 inspection when the intervening work finishes. The actor can revise the selection.
 With --dispatch-advice start or pause the advisor can compare the ready work at that boundary.
@@ -136,6 +137,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
     if role == 'actor':
         patches.append('original_dag_request_handoff.patch')
         patches.append('original_dag_inline_partial_work.patch')
+        patches.append('original_dag_select_request_handoff.patch')
     if stable_loaded_surfaces:
         if role != 'motor':
             raise ValueError('--stable-loaded-surfaces applies to the simulator motor')

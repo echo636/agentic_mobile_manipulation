@@ -1,0 +1,109 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -207,6 +207,8 @@
+                    help='Consult after recurrent four-view observations during the same navigation work')
+     p.add_argument('--navigation-review', action='store_true',
+                    help='Request observation advice after repeated navigation to visually similar views')
++    p.add_argument('--select-request-handoff', action='store_true',
++                   help='Select the independent ready work named by the advisor after its matching request')
+     p.add_argument('--request-handoff', action='store_true',
+                    help='Keep an independent work option and return cue after an unconfirmed process request')
+     p.add_argument('--work-revisits', action='store_true',
+@@ -216,6 +218,8 @@
+     p.add_argument('--reopen-reference', action='store_true',
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
++    if args.select_request_handoff:
++        args.request_handoff = True
+     if args.request_handoff:
+         args.work_revisits = args.work_checkpoints = True
+     if args.placement_history and args.action_feedback != 'evidence':
+@@ -355,7 +359,7 @@
+             select_launch=args.select_launch, return_inspection=args.return_inspection,
+             control_placement_photos=args.control_placement_photos, review_control_sequences=args.review_control_sequences,
+             review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
+-            request_handoff=args.request_handoff,
++            request_handoff=args.request_handoff, select_request_handoff=args.select_request_handoff,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+@@ -381,6 +385,8 @@
+                 instructions += work_revisits.ACTOR_INSTRUCTION
+                 if args.request_handoff:
+                     instructions += work_revisits.HANDOFF_EXECUTION
++                    if args.select_request_handoff:
++                        instructions += work_revisits.SELECTION_GUIDANCE
+                 if args.return_inspection:
+                     instructions += work_revisits.RETURN_GUIDANCE
+             if args.inline_work_update:
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -213,6 +213,7 @@
+                 planner.work_place_recall = config.get('work_place_recall')
+                 planner.work_revisits = config.get('work_revisits', False)
+                 planner.request_handoff = config.get('request_handoff', False)
++                planner.select_request_handoff = config.get('select_request_handoff', False)
+                 planner.show_launch_options = config.get('show_launch_options', False)
+                 planner.prioritize_launch = config.get('prioritize_launch', False)
+                 planner.select_launch = config.get('select_launch', False)
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -135,6 +135,7 @@
+         self.retain_work_dependencies = False
+         self.work_revisits = False
+         self.request_handoff = False
++        self.select_request_handoff = False
+         self.show_launch_options = False
+         self.prioritize_launch = False
+         self.select_launch = False
+@@ -186,11 +187,6 @@
+                     write_json(self.output / 'plan.json', updated)
+                     self.plan = updated
+                     self.events.append({'at': now(), 'kind': 'control_request_recorded', **row})
+-        if self.request_handoff and self.plan is not None:
+-            updated = work_revisits.record_handoff(self.plan, name, arguments, body)
+-            if updated is not None:
+-                write_json(self.output / 'plan.json', updated)
+-                self.plan = updated
+         if self.control_placement_memory is not None:
+             self.control_placement_memory.observe(self, name, arguments, body, before)
+         if self.pending_start_clock is not None:
+@@ -217,6 +213,20 @@
+                    if (self.plan or {}).get('execution', {}).get('selection_at_start') else {}),
+                 'tool': name, 'arguments': arguments, 'ok': body.get('ok'), 'error': body.get('error'),
+                 'revision': (self.observation or {}).get('revision')})
++
++        if self.request_handoff and self.plan is not None:
++            updated = work_revisits.record_handoff(self.plan, name, arguments, body)
++            if updated is not None:
++                if self.select_request_handoff:
++                    updated = work_revisits.select_requested_work(self.plan, updated)
++                changed_work = self.plan['execution']['active'] != updated['execution']['active']
++                write_json(self.output / 'plan.json', updated)
++                self.plan = updated
++                if changed_work:
++                    if self.pending_start_clock is not None:
++                        self.pending_start_clock.select(updated)
++                    self.events.append({'at': now(), 'kind': 'advisor_request_handoff',
++                                        'plan_version': updated['version'], **updated['execution']['request_selection']})
+
+     def update(self, completed, active, progress, changes=None, memory=None, partial=None, *, inline_motor=False, control_observations=None):
+         if control_observations is not None and not self.track_control_requests:
+@@ -327,6 +337,8 @@
+             return None
+         active = self.plan.get('execution', {}).get('active')
+         context = {'actor_selected_work': active, 'plan_version': self.plan.get('version')}
++        if selection := self.plan.get('execution', {}).get('request_selection'):
++            context.update(selection_source='advisor_request_handoff', request_selection=selection)
+         if self.plan.get('execution', {}).get('selection_source') == 'deferred_inspection':
+             context['selection_source'] = 'deferred_inspection'
+         if selection := self.plan.get('execution', {}).get('selection_at_start'):
+@@ -426,6 +438,8 @@
+                     'completed': {key: value for key, value in execution['completed'].items() if key not in nodes}}
+                 if active != execution.get('active'):
+                     plan['execution'].pop('selection_at_start', None)
++                    if plan['execution'].pop('request_selection', None):
++                        plan['execution'].pop('selection_source', None)
+                 if self.retain_work_dependencies:
+                     plan['execution']['satisfied_dependencies'] = carried_dependencies(
+                         nodes, execution.get('satisfied_dependencies', {}), plan['execution']['completed'])

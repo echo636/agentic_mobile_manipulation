@@ -21,6 +21,29 @@ def receipt(revision=3, clock=20):
 
 
 class RequestHandoffTests(unittest.TestCase):
+    def test_request_selection_requires_an_unambiguous_ready_nomination_with_time_to_leave(self):
+        for case in ('ready', 'blocked', 'immediate', 'conflict'):
+            with self.subTest(case=case):
+                plan = {**graph(), 'version': 4}
+                plan['nodes'].append({'id':'tidy', 'work':'Tidy the table', 'after':[]})
+                if case == 'blocked':
+                    plan['nodes'][1]['after'] = ['tidy']
+                elif case == 'immediate':
+                    plan['revisits'][0]['first_check_s'] = 0
+                elif case == 'conflict':
+                    plan['nodes'].append({'id':'check2', 'work':'Inspect again', 'after':['start']})
+                    plan['revisits'].append({**plan['revisits'][0], 'check':'check2','during':'tidy'})
+                updated = work_revisits.record_handoff(plan, 'act', {'primitive':'toggle_on'}, receipt())
+                selected = work_revisits.select_requested_work(plan, updated)
+                if case == 'ready':
+                    self.assertEqual(selected['next'], ['elsewhere'])
+                    self.assertEqual(selected['version'], 5)
+                    self.assertEqual(selected['execution']['completed'], {})
+                    self.assertEqual(selected['nodes'], plan['nodes'])
+                    self.assertIs(work_revisits.select_requested_work(selected, selected), selected)
+                else:
+                    self.assertIs(selected, updated)
+
     def test_return_uses_the_saved_note_only_on_a_new_matching_control_receipt(self):
         plan = work_revisits.record_handoff(graph(), 'act', {'primitive': 'toggle_on'}, receipt())
         note = {'observed': 'I sent a request', 'remaining': 'Compare the display', 'revision': 2}
@@ -140,6 +163,31 @@ class RequestHandoffTests(unittest.TestCase):
 
 @unittest.skipUnless(PlanningSubagent, 'Run with the staged original DAG actor')
 class StagedReceiptTests(unittest.TestCase):
+    def test_optional_selection_is_saved_after_attributing_the_trigger_action(self):
+        from manipulation_agent.evidence_server import Feedback
+        from test_subagent_review import camera
+        with tempfile.TemporaryDirectory() as folder:
+            planner = PlanningSubagent(instruction='Prepare materials', model=None, effort=None,
+                                      request=None, output=folder, capabilities='')
+            self.addCleanup(planner.events.close)
+            planner.work_revisits = planner.request_handoff = planner.select_request_handoff = True
+            planner.plan = {**graph(), 'version':4}
+            fb = Feedback('evidence')
+            planner.observe('initialize', {}, fb.receive('initialize', {}, camera(0, 50, 'PRIVATE')))
+            args = {'primitive':'toggle_on','revision':0,'target':{'image_ref':'0-front','point':[.5,.5]}}
+            planner.observe('act', args, fb.receive('act', args, camera(1, 55, 'PRIVATE')))
+            self.assertEqual(planner.feedback[-1]['actor_selected_work'], 'start')
+            self.assertEqual(planner.action_context()['actor_selected_work'], 'elsewhere')
+            self.assertEqual(planner.action_context()['selection_source'], 'advisor_request_handoff')
+            self.assertEqual(planner.action_context()['request_selection']['receipt_revision'], 1)
+            self.assertNotIn('PRIVATE', json.dumps(planner.action_context()))
+            self.assertEqual(json.loads((Path(folder)/'plan.json').read_text()), planner.plan)
+            planner.update([], 'start', 'Inspect before leaving')
+            again = {**args, 'revision':1,'target':{'image_ref':'1-front','point':[.5,.5]}}
+            planner.observe('act', again, fb.receive('act', again, camera(2, 60, 'PRIVATE')))
+            self.assertEqual(planner.action_context()['actor_selected_work'], 'start')
+            self.assertNotIn('request_selection', planner.action_context())
+
     def test_persist_unconfirmed_handoff_across_selection_and_reconnect(self):
         from manipulation_agent.evidence_server import Feedback
         from test_subagent_review import camera

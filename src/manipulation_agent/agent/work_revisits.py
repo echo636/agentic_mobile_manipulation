@@ -28,6 +28,10 @@ HANDOFF_EXECUTION = """
 A request_handoff records your own request and the advisor's next opportunity. If the outcome is unclear, you can save the current work as partial and select the suggested ready node with update_plan. Keep the outstanding outcome for the indicated return. The displayed clock measures time since the request. You choose whether to stay, leave or return based on the cameras and the task.
 """
 
+SELECTION_GUIDANCE = """
+When the advisor explicitly scheduled independent work after a request, the reply may select that ready node for your next action. Your previous work and its inspection stay open. Read the selected work and the current images. You can select another node immediately if the observation, travel or timing calls for it.
+"""
+
 
 def plan_schema(base, *, request_handoff=False):
     revisits = _SCHEMA
@@ -108,6 +112,26 @@ def record_handoff(plan, name, arguments, body):
               'reply_robot_s': clock if _reading(clock) else None}
     return {**plan, 'revisits': [{**row, 'handoff_request': anchor} if row in matching else row
                                  for row in rows]}
+
+
+def select_requested_work(previous, updated):
+    """Select a single advisor-nominated ready node at its first matching public request."""
+    anchored = {row['check'] for row in previous['revisits'] if row.get('handoff_request')}
+    new = [row for row in updated['revisits'] if row.get('handoff_request') and row['check'] not in anchored]
+    choices = {row['during'] for row in new}
+    if len(choices) != 1 or any(row.get('first_check_s') == 0 for row in new):
+        return updated
+    selected = choices.pop()
+    if not any(n['id'] == selected and not n['after'] for n in updated['nodes']):
+        return updated
+    old = updated['execution']
+    selection = {'previous_work': old['active'], 'selected': selected,
+                 'receipt_revision': new[0]['handoff_request']['revision'],
+                 'outstanding_checks': [row['check'] for row in new]}
+    execution = {**old, 'active': selected, 'selection_source': 'advisor_request_handoff',
+                 'request_selection': selection}
+    execution.pop('selection_at_start', None)
+    return {**updated, 'version': updated['version'] + 1, 'execution': execution, 'next': [selected]}
 
 
 def _ancestors(node_id, parents):
