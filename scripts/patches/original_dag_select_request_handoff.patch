@@ -9,15 +9,13 @@
      p.add_argument('--request-handoff', action='store_true',
                     help='Keep an independent work option and return cue after an unconfirmed process request')
      p.add_argument('--work-revisits', action='store_true',
-@@ -216,6 +218,8 @@
-     p.add_argument('--reopen-reference', action='store_true',
-                    help='Compare an earlier camera frame when an opening visibly reverses a close')
-     args = p.parse_args(argv)
+@@ -219,2 +221,4 @@
+-    if args.request_handoff:
+-        args.work_revisits = args.work_checkpoints = True
 +    if args.select_request_handoff:
 +        args.request_handoff = True
-     if args.request_handoff:
-         args.work_revisits = args.work_checkpoints = True
-     if args.placement_history and args.action_feedback != 'evidence':
++    if args.request_handoff:
++        args.work_revisits = args.work_checkpoints = True
 @@ -355,7 +359,7 @@
              select_launch=args.select_launch, return_inspection=args.return_inspection,
              control_placement_photos=args.control_placement_photos, review_control_sequences=args.review_control_sequences,

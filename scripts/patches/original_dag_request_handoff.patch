@@ -70,13 +70,11 @@
 +                   help='Keep an independent work option and return cue after an unconfirmed process request')
      p.add_argument('--work-revisits', action='store_true',
                     help='Keep advisor-estimated revisit windows and independent work visible to the actor')
-@@ -215,4 +217,6 @@
-                    help='Compare an earlier camera frame when an opening visibly reverses a close')
-     args = p.parse_args(argv)
+@@ -216 +218,3 @@
+-    args = p.parse_args(argv)
++    args = p.parse_args(argv)
 +    if args.request_handoff:
 +        args.work_revisits = args.work_checkpoints = True
-     if args.placement_history and args.action_feedback != 'evidence':
-         p.error('--placement-history requires RGB evidence feedback')
 @@ -352,4 +356,5 @@
              control_placement_photos=args.control_placement_photos, review_control_sequences=args.review_control_sequences,
              review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
