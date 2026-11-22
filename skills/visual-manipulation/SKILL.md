@@ -6,6 +6,8 @@ description: Choose manipulation skills and verify progress from RGB and action 
 
 Initialize and inspect the four returned views. When the intended object is visible, request the operation directly; the robot can approach it if needed. Use navigation for exploration, travel or a different approach after failure. Check the other current views before moving to find an object cropped out of one view.
 
+When crossing between areas, check which side of the passage you are on after the move. If the same frame or threshold is still ahead after a processed move, the floor beyond it may be behind glass. Select exposed floor on your current side to move sideways for another view before trying to cross again.
+
 Read each relevant resource once; reread only if its instructions are no longer available in context:
 
 - `visual-exploration`: finding objects and traveling between areas.

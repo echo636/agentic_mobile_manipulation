@@ -6,7 +6,7 @@ description: Find objects, inspect storage and travel using visible landmarks an
 
 Inspect all four current views; they already cover front, back, left and right. `look` turns the robot and returns new views. Reselect targets from the latest images after moving. Pixels on mirrors or screens select that surface, not depicted objects; move to a direct view of a reflected object before targeting it.
 
-For `navigate_to`, a visible floor pixel requests that floor location, with bounded projection if occupied and no viewing standoff. An elevated object pixel requests a nearby approach position. Select floor beyond a visible opening for travel through it. A point near your feet may produce no movement; a point beside a small object can put it below the cameras. The executor follows the pixel, not a named destination.
+For `navigate_to`, the selected pixel determines the destination. An exposed floor pixel requests that floor location, with bounded projection if occupied and no viewing standoff. An elevated object pixel requests a nearby approach position. At a doorway, trace exposed floor through the gap between the frame and the door edge. A transparent panel can show the floor on the far side while your selection lands on the panel. If the gap is unclear, move to exposed floor on your side for an oblique view. A point near your feet may produce no movement; a point beside a small object can put it below the cameras.
 
 Break travel into visible stages. Remember return landmarks, inspected places and unchecked openings. Stop navigating when the intended manipulation target becomes selectable. If a route fails, inspect the new views and choose a materially different approach.
 
