@@ -1,0 +1,80 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -208,4 +208,6 @@
+     p.add_argument('--navigation-review', action='store_true',
+                    help='Request observation advice after repeated navigation to visually similar views')
++    p.add_argument('--advisor-continuation', action='store_true',
++                   help="Keep the advisor's proposed next work available after actor selections")
+     p.add_argument('--select-request-handoff', action='store_true',
+                    help='Select the independent ready work named by the advisor after its matching request')
+@@ -219,4 +221,6 @@
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
++    if args.advisor_continuation and not args.planner_model:
++        p.error('--advisor-continuation requires --planner-model')
+     if args.select_request_handoff:
+         args.request_handoff = True
+@@ -361,4 +365,5 @@
+             review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
+             request_handoff=args.request_handoff, select_request_handoff=args.select_request_handoff,
++            advisor_continuation=args.advisor_continuation,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+@@ -381,4 +386,7 @@
+             else:
+                 instructions += ACTOR_INSTRUCTION
++            if args.advisor_continuation:
++                instructions += ("\nOn work and action replies, advisor_continuation recalls the advisor's next "
++                                 "suggestion. Choose your next work using the current observations.\n")
+             if args.work_revisits:
+                 from manipulation_agent.agent import work_revisits
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -215,4 +215,5 @@
+                 planner.request_handoff = config.get('request_handoff', False)
+                 planner.select_request_handoff = config.get('select_request_handoff', False)
++                planner.advisor_continuation = config.get('advisor_continuation', False)
+                 planner.show_launch_options = config.get('show_launch_options', False)
+                 planner.prioritize_launch = config.get('prioritize_launch', False)
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -10,5 +10,5 @@
+ import uuid
+ 
+-from . import work_revisits
++from . import advisor_segment, work_revisits
+ from .dag_dependencies import carried_dependencies, remaining_dependencies
+ from ..observations.boundary import labeled_rgb_images
+@@ -137,4 +137,5 @@
+         self.request_handoff = False
+         self.select_request_handoff = False
++        self.advisor_continuation = False
+         self.show_launch_options = False
+         self.prioritize_launch = False
+@@ -284,4 +285,6 @@
+         if self.retain_work_dependencies:
+             plan['execution']['satisfied_dependencies'] = saved_edges
++        if self.advisor_continuation:
++            advisor_segment.revise(plan, current, edited, changes['remove'])
+         if self.work_checkpoints:
+             from .work_checkpoints import pending_notes
+@@ -327,4 +330,5 @@
+                 'remaining': remaining, 'next': plan['next'], 'ready': sorted(ready),
+                 'all_work_reported_complete': not remaining, **revisit_context, **inspection_handoff,
++                **(advisor_segment.context(plan) if self.advisor_continuation else {}),
+                 **(work_revisits.handoff_context(plan, self.elapsed_robot_seconds, revision) if self.request_handoff else {}),
+                 **(control_requests.context(plan) if self.track_control_requests else {}),
+@@ -338,4 +342,6 @@
+         active = self.plan.get('execution', {}).get('active')
+         context = {'actor_selected_work': active, 'plan_version': self.plan.get('version')}
++        if self.advisor_continuation:
++            context.update(advisor_segment.context(self.plan))
+         if selection := self.plan.get('execution', {}).get('request_selection'):
+             context.update(selection_source='advisor_request_handoff', request_selection=selection)
+@@ -420,4 +426,6 @@
+                 'status': response.get('status'), 'client_call': response.get('client_call'), 'output': public})
+             plan = parse_plan(response)
++            if self.advisor_continuation:
++                plan['advisor_segment'] = list(plan['next'])
+             plan['version'] = (self.plan or {}).get('version', 0) + 1
+             execution = (self.plan or {}).get('execution')

@@ -9,6 +9,7 @@ Pass --plan-transfer-cost to compare the handling and travel of candidate move o
 Pass --work-checkpoints to retain actor-reported partial work across node switches.
 Pass --work-evidence-review to let the actor request a second reading of a completion claim.
 Pass --active-work-reminder to repeat the selected node's description alongside each action reply.
+Pass --advisor-continuation to retain the advisor's proposed order across actor selections.
 Pass --retain-work-dependencies to restore declared prerequisites after the actor reopens work.
 Pass --navigation-review to request advisor feedback on repeated visually similar navigation.
 Pass --navigation-review-history to compare up to eight successive navigation views under the same work.
@@ -98,6 +99,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
     if role == 'actor':
         additions.append(Path('src/manipulation_agent/agent/subagent_review.py'))
         additions.append(Path('src/manipulation_agent/agent/work_checkpoints.py'))
+        additions.append(Path('src/manipulation_agent/agent/advisor_segment.py'))
         additions.append(Path('src/manipulation_agent/agent/work_evidence.py'))
         additions.append(Path('src/manipulation_agent/agent/dag_dependencies.py'))
         additions.append(Path('src/manipulation_agent/agent/work_handoff.py'))
@@ -139,6 +141,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
         patches.append('original_dag_request_handoff.patch')
         patches.append('original_dag_inline_partial_work.patch')
         patches.append('original_dag_select_request_handoff.patch')
+        patches.append('original_dag_advisor_segment.patch')
     if stable_loaded_surfaces:
         if role != 'motor':
             raise ValueError('--stable-loaded-surfaces applies to the simulator motor')
