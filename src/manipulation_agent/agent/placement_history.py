@@ -15,7 +15,9 @@ PLACEMENTS = {'place_inside', 'place_on_top', 'place_next_to', 'place_under', 'a
 VIEWS = ('front', 'back', 'left', 'right')
 PHOTO_LABEL = 'Earlier placement request. '
 HELP = ('Inspecting a current point or requesting an earlier RGB also shows photos from up to two '
-        'placement requests preceding that view. These photos record your requests and camera observations.')
+        'placement requests preceding that view. On a grasp reply, earlier_placement_views lists all '
+        'four camera references after each placement, oldest request first. If the base moved, the '
+        'destination may be in another camera.')
 GRASP_HELP = 'The same placement photos accompany a grasp reply when available.'
 
 

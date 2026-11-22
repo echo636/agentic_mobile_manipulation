@@ -337,9 +337,9 @@ class Feedback:
         if self.placements is not None and body['ok'] and current_receipt == self.placement_grasp_receipt:
             earlier = self.placements.preceding(rev)
             if earlier:
+                # Auto-approach can bring the destination into a different camera.
                 body['earlier_placement_views'] = [
-                    next(f['image_ref'] for f in r['returned'] if f['view'] == r['source']['view'])
-                    for r in earlier]
+                    frame['image_ref'] for record in earlier for frame in record['returned']]
                 if self.show_placements_after_grasp:
                     placement_revision = rev
         body['observation'] = obs

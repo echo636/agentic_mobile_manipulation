@@ -427,7 +427,9 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
             motor, _ = planner_parts(reviewed)
             self.assertEqual(sum(p.type == 'image' for p in motor.content), 5)
             grasped = f.receive('act', cmd('grasp', 3), packet(4, None))
-            self.assertEqual(body(grasped)['earlier_placement_views'], ['front-2','front-3'])
+            self.assertEqual(body(grasped)['earlier_placement_views'],
+                             [f'{view}-{rev}' for rev in (2, 3)
+                              for view in ('front', 'back', 'left', 'right')])
             self.assertNotIn('placement_history_photos', body(grasped))
             f.clear_observation()
             self.assertEqual(f.placements.records, [])
