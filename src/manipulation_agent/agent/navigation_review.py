@@ -12,7 +12,7 @@ from .subagent_review import AccessReview
 
 
 VIEWS = ('front', 'right', 'back', 'left')
-GUIDANCE = """Review the actor's recent navigation attempts against its selected work. The four camera views have remained similar across several requests. Compare the earlier and current images. Explain a visible cue that distinguishes plausible interpretations and propose a feasible observation or action that would test one. Say how the result would change the next decision. Treat the actor's description of its location and intended destination as hypotheses. You have the same robot observations as the actor and cannot move it or edit its plan."""
+GUIDANCE = """Review the actor's recent navigation attempts against its selected work. The four camera views have remained similar across several requests. Compare the earlier and current images. Consider all four current views for an intermediate viewpoint that would reveal a different approach to the work. If you suggest moving the base, give one current image_ref and a normalized [x,y] on visibly exposed floor, and describe what should become visible from there. If the images do not support such a target, suggest an observation that would resolve the uncertainty. Treat the actor's description of its location and intended destination as hypotheses. You have the same robot observations as the actor and cannot move it or edit its plan."""
 HISTORY_GUIDANCE = GUIDANCE.replace('have remained similar across several requests',
                                     'resemble earlier views during the same work')
 
