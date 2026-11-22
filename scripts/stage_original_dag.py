@@ -39,7 +39,8 @@ With --work-checkpoints that handoff can save an unfinished node's observed and 
 Pass --reopen-reference with RGB history and evidence feedback to compare a prior
 camera image when an opening visibly reverses a close in the same view.
 Pass --review-reopened-work with --reopen-reference and --work-revisits to ask the
-advisor to compare that earlier image with the current view at a selected DAG inspection.
+advisor to compare that earlier image at a selected inspection or while its start is
+still pending and the matched photos span the advisor-designated command receipt.
 New motors use settled four-view captures. Use --robot-camera to hide synthetic
 switch markers in that package as well.
 Use --cell-route-clock for motors that account for a same-cell move between its actual endpoints.

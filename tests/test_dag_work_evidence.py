@@ -88,6 +88,41 @@ class WorkEvidenceReview(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(review_reopened_work(planner, 'act', args, body))
         self.request.assert_called_once()
 
+    async def test_matched_reopen_before_start_is_reported_reviews_the_pending_check(self):
+        from test_action_evidence import cmd, packet
+        from test_reopen_reference import MIDDLE, scene
+        from manipulation_agent.agent.work_evidence import review_reopened_work
+        self.graph['nodes'].append({'id': 'setup', 'work': 'Start the process', 'after': []})
+        self.graph['nodes'][0]['after'] = ['setup']
+        self.graph['execution']['active'] = 'setup'
+        revisit = {'start': 'setup', 'check': 'deliver', 'inspection_evidence': 'Compare both materials.',
+                   'handoff_request': {'revision': 2}}
+        self.graph['revisits'] = [revisit]
+        (self.folder / 'plan.json').write_text(json.dumps(self.graph))
+        planner, server = await self.connect(False, review_reopened_work=True)
+        feedback = Feedback('evidence', reopen_reference=True)
+        feedback.receive('initialize', {}, packet(0, front=scene(MIDDLE)))
+        feedback.receive('act', cmd('close', 0), packet(1, front=scene()))
+        feedback.receive('act', cmd('toggle_on', 1), packet(2, front=scene()))
+        args = cmd('open', 2)
+        original = feedback.receive('act', args, packet(3, front=scene(MIDDLE)))
+        self.motor.call_tool.return_value = original
+        result = await server.call_tool('act', args)
+        self.assertEqual(result.content[:len(original.content)], original.content)
+        reply = json.loads(result.content[-1].text)['planner_revisit_opinion']
+        self.assertEqual(reply['node'], 'deliver')
+        self.assertEqual(planner.plan, self.graph)
+        packet_text = json.loads(self.request.call_args.args[0]['input'][0]['content'][0]['text'])
+        self.assertEqual(packet_text['comparison']['unconfirmed_start_request_revision'], 2)
+        body = json.loads(original.content[0].text)
+        for stamp in (None, 0, 3, 4):
+            planner.plan['revisits'] = [{**revisit, 'handoff_request': {'revision': stamp}}]
+            self.assertIsNone(review_reopened_work(planner, 'act', args, body))
+        planner.plan['revisits'] = [revisit, {**revisit, 'check': 'another_check'}]
+        self.assertIsNone(review_reopened_work(planner, 'act', args, body))
+        self.request.assert_called_once()
+        self.motor.call_tool.assert_awaited_once()
+
     async def test_review_is_optional_and_reuses_an_identical_public_packet(self):
         planner, baseline = await self.connect(False)
         self.assertNotIn('review_work', [tool.name for tool in await baseline.list_tools()])

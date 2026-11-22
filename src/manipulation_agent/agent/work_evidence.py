@@ -56,7 +56,7 @@ def review_work(planner, id, revision, evidence):
 
 
 def review_reopened_work(planner, name, arguments, body):
-    """Review a selected DAG inspection only when a matched earlier photo was delivered."""
+    """Review a matched earlier photo when the actor inspects scheduled work."""
     if (name != 'act' or arguments.get('primitive') != 'open' or body.get('ok') is not True
             or not body.get('reference_context') or not body.get('evidence_id')):
         return None
@@ -74,13 +74,24 @@ def review_reopened_work(planner, name, arguments, body):
     plan = planner.plan or {}
     execution = plan.get('execution', {})
     active = execution.get('active')
-    revisit = next((row for row in plan.get('revisits', [])
+    revisits = plan.get('revisits', [])
+    revisit = next((row for row in revisits
                     if row['check'] == active and row['start'] in execution.get('completed', {})), None)
+    comparison = {'before_close_revision': earlier, 'after_open_revision': revision}
     if revisit is None:
-        return None
-    comparison = {'before_close_revision': earlier, 'after_open_revision': revision,
-                  'planned_observation': revisit['inspection_evidence']}
-    result = _review(planner, active, revision, 'The requested state change has occurred.', comparison)
+        # The actor can inspect before it reports the start complete. Associate the photo
+        # pair with an intervening public request in that work, without inferring its effect.
+        pending = []
+        for row in revisits:
+            request_revision = (row.get('handoff_request') or {}).get('revision')
+            if row['start'] == active and type(request_revision) is int and earlier < request_revision < revision:
+                pending.append(row)
+        if len(pending) != 1:
+            return None
+        revisit, = pending
+        comparison['unconfirmed_start_request_revision'] = revisit['handoff_request']['revision']
+    comparison['planned_observation'] = revisit['inspection_evidence']
+    result = _review(planner, revisit['check'], revision, 'The requested state change has occurred.', comparison)
     if result['ok']:
         return {**result, 'before_close_revision': earlier}
     return None
