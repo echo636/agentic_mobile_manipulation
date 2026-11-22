@@ -60,6 +60,22 @@ def body(result):
 
 @unittest.skipIf(types is None, 'requires MCP and Pillow')
 class EvidenceTests(unittest.IsolatedAsyncioTestCase):
+    def test_base_turn_range_is_visible_in_tool_text_and_rejected_request(self):
+        spec = next(tool for tool in tool_specs('basic-skills') if tool['name'] == 'look')
+        yaw = spec['inputSchema']['properties']['yaw_degrees']
+        bounds = f"{yaw['minimum']} to {yaw['maximum']:+}"
+        self.assertIn(bounds, spec['description'])
+        feedback = Feedback('evidence')
+        feedback.receive('initialize', {}, packet(0))
+        rejected = packet(0)
+        rejected.content[0] = txt({**body(rejected), 'ok': False,
+                                   'error': {'code': 'invalid_arguments', 'message': 'PRIVATE'}})
+        result = body(feedback.receive('look', {'revision': 0, 'yaw_degrees': 135}, rejected))
+        self.assertEqual(result['observation']['revision'], 0)
+        self.assertEqual(result['error']['code'], 'invalid_arguments')
+        self.assertIn(bounds, result['error']['message'])
+        self.assertNotIn('PRIVATE', result['error']['message'])
+
     def test_interrupted_or_unrefreshed_motor_cannot_publish_or_reinspect_its_pre_action_rgb(self):
         for code in ('episode_cancelled', 'episode_timeout', None):
             for mode in ('sensor_only', 'evidence'):

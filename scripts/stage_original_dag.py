@@ -185,6 +185,12 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
     legacy_hand_docs = 'Replies report hand.state (empty/holding) and hand.grasp_source' in (source / action_tool).read_text()
     if legacy_hand_docs:
         patches.append('original_dag_hand_description.patch')
+    observation_tools = source / 'src/manipulation_agent/tools/observation.py'
+    if 'Positive yaw turns left; negative yaw turns right.' in observation_tools.read_text():
+        patches.append('original_dag_look_range.patch')
+    if role == 'actor' and not (access_selection_history or placement_history):
+        # Actors with the RGB history overlay already receive the current feedback module.
+        patches.append('original_dag_look_argument_feedback.patch')
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as scratch:
         prepared = Path(scratch) / 'source'

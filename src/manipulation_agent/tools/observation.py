@@ -17,7 +17,7 @@ def initialize(ctx, reference_image_ref=None):
 def observe(ctx):
     return {"observation": ctx.refresh()}
 
-@register("look", "Turn the robot in place and return new front/back/left/right RGB views. Positive yaw turns left; negative yaw turns right.", object_schema({
+@register("look", "Turn the robot base in place by -90 to +90 degrees per call and return new front/back/left/right RGB views. Positive yaw turns left and negative yaw turns right.", object_schema({
     "yaw_degrees": {"type": "number", "minimum": -90, "maximum": 90}, "revision": INT}))
 def look(ctx, yaw_degrees, revision):
     return ctx.perform("look", None, revision, yaw_degrees=yaw_degrees)

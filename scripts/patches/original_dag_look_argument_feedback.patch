@@ -1,0 +1,8 @@
+--- a/src/manipulation_agent/evidence_server.py
++++ b/src/manipulation_agent/evidence_server.py
+@@ -64 +64,4 @@
+-            return {'ok': False, 'error': {'code': code, 'message': 'Check the request and the current revision.'}}
++            message = 'Check the request and the current revision.'
++            if name == 'look' and code == 'invalid_arguments':
++                message = 'Use the current revision and a yaw_degrees value from -90 to +90.'
++            return {'ok': False, 'error': {'code': code, 'message': message}}

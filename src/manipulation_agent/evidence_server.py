@@ -61,7 +61,10 @@ def public_result(name, args, raw):
     if name == 'act' or name == 'look':
         code = (raw.get('error') or {}).get('code')
         if code in PROTOCOL_ERRORS:
-            return {'ok': False, 'error': {'code': code, 'message': 'Check the request and the current revision.'}}
+            message = 'Check the request and the current revision.'
+            if name == 'look' and code == 'invalid_arguments':
+                message = 'Use the current revision and a yaw_degrees value from -90 to +90.'
+            return {'ok': False, 'error': {'code': code, 'message': message}}
         return {'ok': True, 'effect': {'primitive': args.get('primitive', name),
             'status': 'request_processed', 'verification': 'inspect_returned_rgb'},
             'hand': {'state': public_hand(raw)}}
