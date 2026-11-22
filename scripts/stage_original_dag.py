@@ -34,6 +34,7 @@ with the current cameras and describe visual landmarks before the actor chooses 
 Pass --track-control-requests to retain unconfirmed public control receipts across work switches.
 Pass --start-work-clock with --work-revisits to retain the public request times preceding a start report.
 Pass --inline-work-update to select the next ready node with its first act or look call.
+With --work-checkpoints that handoff can save an unfinished node's observed and remaining work.
 Pass --reopen-reference with RGB history and evidence feedback to compare a prior
 camera image when an opening visibly reverses a close in the same view.
 Pass --review-reopened-work with --reopen-reference and --work-revisits to ask the
@@ -134,6 +135,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
         additions.append(Path('src/manipulation_agent/agent/placement_history.py'))
     if role == 'actor':
         patches.append('original_dag_request_handoff.patch')
+        patches.append('original_dag_inline_partial_work.patch')
     if stable_loaded_surfaces:
         if role != 'motor':
             raise ValueError('--stable-loaded-surfaces applies to the simulator motor')

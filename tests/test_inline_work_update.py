@@ -69,6 +69,29 @@ class InlineWorkUpdate(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.path/'plan.json').exists())
         self.upstream.call_tool.assert_not_awaited()
 
+    async def test_first_motor_on_other_ready_work_keeps_a_partial_note(self):
+        self.planner.work_checkpoints = True
+        self.planner.plan['execution'] = {'active':'prepare','completed':{}}
+        self.planner.plan['nodes'].append({'id':'independent','work':'Other work','after':[]})
+        server = await self.create_server(self.upstream, self.planner, inline_work_update=True)
+        schemas = {t.name: t.inputSchema for t in await server.list_tools()}
+        partial = schemas['look']['properties']['work_update']['properties']['partial']
+        self.assertEqual(partial, schemas['update_plan']['properties']['partial'])
+        entry = {'id':'prepare','observed':'Request sent','remaining':'Inspect result'}
+        handoff = {**self.handoff, 'active':'independent', 'partial':[entry]}
+        bad = await self.call(server, {**handoff, 'partial':[{**entry, 'id':'unknown'}]})
+        self.assertTrue(bad.isError)
+        self.upstream.call_tool.assert_not_awaited()
+        self.assertEqual(self.planner.plan['version'], 1)
+        self.upstream.call_tool.return_value = self.rgb_result(1)
+        result = await self.call(server, handoff)
+        self.assertFalse(result.isError)
+        self.upstream.call_tool.assert_awaited_once_with('look', self.args)
+        execution = self.planner.plan['execution']
+        self.assertEqual(execution['active'], 'independent')
+        self.assertEqual(execution['completed'], {})
+        self.assertEqual(execution['partial']['prepare'], {'observed':'Request sent','remaining':'Inspect result','revision':0})
+
     async def test_lost_motor_reply_preserves_work_and_invalidates_observation(self):
         server = await self.create_server(self.upstream, self.planner, inline_work_update=True)
         self.upstream.call_tool.side_effect = TimeoutError('upstream transport')
