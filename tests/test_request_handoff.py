@@ -53,6 +53,33 @@ class RequestHandoffTests(unittest.TestCase):
             if anchor:
                 self.assertEqual(anchor['primitive'], 'toggle_on')
 
+    def test_prior_suggestion_finished_before_start_request(self):
+        plan = graph()
+        plan['nodes'] = [node for node in plan['nodes'] if node['id'] != 'elsewhere']
+        plan['nodes'].append({'id': 'stage', 'work': 'Stage supplies', 'after': []})
+        work_revisits.advance(plan, {'elsewhere'}, set(), 10, 2)
+        updated = work_revisits.record_handoff(plan, 'act', {'primitive': 'toggle_on'}, receipt())
+        cue, = work_revisits.handoff_context(updated, 20)['request_handoff']
+        self.assertNotIn('independent_ready_work', cue)
+        self.assertEqual(cue['other_ready_work']['nodes'], [{'id': 'stage', 'work': 'Stage supplies'}])
+        updated['execution']['active'] = 'stage'
+        self.assertNotIn('other_ready_work', work_revisits.handoff_context(updated, 20)['request_handoff'][0])
+        plan['nodes'].pop()
+        self.assertIsNone(work_revisits.record_handoff(plan, 'act', {'primitive': 'toggle_on'}, receipt()))
+
+    def test_ready_prerequisite_of_blocked_suggestion_and_declined_handoff(self):
+        plan = graph()
+        plan['nodes'][1]['after'] = ['prepare']
+        plan['nodes'].extend([{'id': 'prepare', 'work': 'Prepare materials', 'after': ['fetch']},
+                              {'id': 'fetch', 'work': 'Get materials', 'after': []},
+                              {'id': 'tidy', 'work': 'Put tools away', 'after': []}])
+        updated = work_revisits.record_handoff(plan, 'act', {'primitive': 'toggle_on'}, receipt())
+        cue, = work_revisits.handoff_context(updated, 20)['request_handoff']
+        self.assertEqual(cue['other_ready_work']['nodes'], [{'id': 'fetch', 'work': 'Get materials'}])
+        plan['revisits'][0]['during'] = None
+        work_revisits.install(plan, None)
+        self.assertIsNone(work_revisits.record_handoff(plan, 'act', {'primitive': 'toggle_on'}, receipt()))
+
     def test_default_schema_stays_unchanged(self):
         base = {'properties': {}, 'required': []}
         old = work_revisits.plan_schema(base)

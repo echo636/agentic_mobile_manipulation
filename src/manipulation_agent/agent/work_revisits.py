@@ -67,6 +67,8 @@ def install(plan, previous):
                 start not in nodes and start not in completed):
             continue
         cleaned = {**row, 'during': during if during in nodes - {start, check} else None}
+        if not cleaned['during'] and 'handoff_after_request' in cleaned:
+            cleaned['handoff_after_request'] = None
         # A receipt comes only from robot feedback. Preserve it across an equivalent replan.
         cleaned.pop('handoff_request', None)
         prior = attempts.get((start, check, row.get('handoff_after_request')))
@@ -93,8 +95,9 @@ def record_handoff(plan, name, arguments, body):
         return None
     active = plan.get('execution', {}).get('active')
     rows = plan.get('revisits', ())
-    matching = [r for r in rows if active == r['start'] and r.get('during')
-                and r.get('handoff_after_request') == primitive and not r.get('handoff_request')]
+    ready = {node['id'] for node in plan.get('nodes', ()) if not node['after']}
+    matching = [r for r in rows if active == r['start'] and r.get('handoff_after_request') == primitive
+                and not r.get('handoff_request') and (r.get('during') or ready - {active, r['check']})]
     if not matching:
         return None
     clock = body.get('elapsed_robot_seconds')
@@ -103,6 +106,17 @@ def record_handoff(plan, name, arguments, body):
               'reply_robot_s': clock if _reading(clock) else None}
     return {**plan, 'revisits': [{**row, 'handoff_request': anchor} if row in matching else row
                                  for row in rows]}
+
+
+def _ancestors(node_id, parents):
+    found = set()
+    pending = [node_id]
+    while pending:
+        current = pending.pop()
+        if current not in found:
+            found.add(current)
+            pending.extend(parents[current])
+    return found
 
 
 def handoff_context(plan, clock):
@@ -127,8 +141,20 @@ def handoff_context(plan, clock):
             if _reading(estimate):
                 offer['estimated_seconds_until_first_look'] = round(estimate - elapsed, 1)
         during = nodes.get(r['during'])
-        if during and not during['after'] and active in (start, r['check'], None):
-            offer['independent_ready_work'] = {'id': during['id'], 'work': during['work']}
+        if active in (start, r['check'], None):
+            if during and not during['after']:
+                offer['independent_ready_work'] = {'id': during['id'], 'work': during['work']}
+            else:
+                candidates = [n for n in nodes.values() if not n['after'] and n['id'] not in (start, r['check'])]
+                parents = {key: n['after'] for key, n in nodes.items()}
+                upstream = _ancestors(during['id'], parents) if during else set()
+                prerequisites = [n for n in candidates if n['id'] in upstream]
+                if candidates:
+                    offer['other_ready_work'] = {
+                        'basis': 'Ready prerequisites of the suggested work.' if prerequisites
+                                 else 'Ready in the remaining DAG. Estimate travel and return time before choosing.',
+                        'nodes': [{'id': n['id'], 'work': n['work']} for n in prerequisites or candidates],
+                    }
         offers.append(offer)
     return {'request_handoff': offers} if offers else {}
 
@@ -147,13 +173,7 @@ def launch_options(plan):
         start = revisit['start']
         if start not in parents:
             continue
-        ancestors = set()
-        pending = [start]
-        while pending:
-            node = pending.pop()
-            if node not in ancestors:
-                ancestors.add(node)
-                pending.extend(parents[node])
+        ancestors = _ancestors(start, parents)
         roots = [node for node in ready if node in ancestors]
         if not roots:
             continue
