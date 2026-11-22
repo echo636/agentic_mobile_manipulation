@@ -21,19 +21,28 @@ def receipt(revision=3, clock=20):
 
 
 class RequestHandoffTests(unittest.TestCase):
-    def test_return_uses_the_actors_unfinished_work_only_after_the_request(self):
+    def test_return_uses_the_saved_note_only_on_a_new_matching_control_receipt(self):
         plan = work_revisits.record_handoff(graph(), 'act', {'primitive': 'toggle_on'}, receipt())
         note = {'observed': 'I sent a request', 'remaining': 'Compare the display', 'revision': 2}
-        plan['execution'].update(active='elsewhere', partial={'start': note})
-        def offer():
-            return work_revisits.handoff_context(plan, 60)['request_handoff'][0]
+        plan['execution']['partial'] = {'start': note}
+        latest = {'selected_work':'start', 'primitive':'toggle_on', 'receipt_revision':5}
+        plan['pending_control_requests'] = [latest]
+        def offer(revision=5):
+            return work_revisits.handoff_context(plan, 60, revision)['request_handoff'][0]
         self.assertEqual(offer()['return_to'], 'start')
         note['revision'] = 3
+        self.assertNotIn('inspect_on_return', offer(4))
+        self.assertNotIn('inspect_on_return', offer(6))
         self.assertNotIn('return_to', offer())
         self.assertEqual(offer()['inspect_on_return']['actor_remaining'], note['remaining'])
-        self.assertEqual(offer()['inspect_on_return']['selectable_work'], 'start')
-        plan['nodes'][0]['after'] = ['elsewhere']
-        self.assertIsNone(offer()['inspect_on_return']['selectable_work'])
+        self.assertEqual(offer()['inspect_on_return']['latest_request_revision'], 5)
+        plan['execution']['active'] = 'elsewhere'
+        self.assertNotIn('inspect_on_return', offer())
+        plan['execution']['active'] = 'start'
+        latest['primitive'] = 'open'
+        self.assertNotIn('inspect_on_return', offer())
+        latest.update(primitive='toggle_on', selected_work='elsewhere')
+        self.assertNotIn('inspect_on_return', offer())
         self.assertEqual(plan['execution']['completed'], {})
 
     def test_edit_after_start_separates_the_prior_request_from_active_advice(self):
@@ -139,6 +148,7 @@ class StagedReceiptTests(unittest.TestCase):
                 planner = PlanningSubagent(instruction='Prepare materials', model=None, effort=None,
                                           request=None, output=folder, capabilities='')
                 planner.work_revisits = planner.work_checkpoints = planner.request_handoff = True
+                planner.track_control_requests = True
                 self.addCleanup(planner.events.close)
                 return planner
             planner = connect()
@@ -157,11 +167,18 @@ class StagedReceiptTests(unittest.TestCase):
             saved = deepcopy(result['request_handoff'][0]['request'])
             planner = connect()
             self.assertEqual(planner.action_context()['request_handoff'][0]['request'], saved)
+            planner.observe('initialize', {}, feedback.receive('initialize', {}, camera(1, 60, 'PRIVATE')))
             planner.active_work_reminder = True
             self.assertEqual(planner.action_context()['selected_work_description'], 'Move materials')
             resumed = planner.update([{'id':'elsewhere','evidence':'Materials staged'}], 'start', 'Inspect')
             self.assertEqual(resumed['active'], 'start')
-            self.assertEqual(resumed['request_handoff'][0]['inspect_on_return']['actor_remaining'], 'Inspect the change')
+            self.assertNotIn('inspect_on_return', resumed['request_handoff'][0])
+            self.assertEqual(planner.action_context()['selected_work_description'], 'Set up')
+            again = {**args, 'revision': 1, 'target': {'image_ref': '1-front', 'point': [.55,.5]}}
+            planner.observe('act', again, feedback.receive('act', again, camera(2, 60, 'PRIVATE')))
+            cue = planner.action_context()['request_handoff'][0]['inspect_on_return']
+            self.assertEqual(cue['actor_remaining'], 'Inspect the change')
+            self.assertEqual(cue['latest_request_revision'], 2)
             self.assertNotIn('selected_work_description', planner.action_context())
             self.assertEqual(planner.action_context()['actor_reported_partial']['observed'], 'Request sent')
             checked = planner.update([{'id':'start','evidence':'Observed the running state'}], 'check', 'Inspect material')

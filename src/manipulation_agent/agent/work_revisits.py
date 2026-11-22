@@ -121,11 +121,13 @@ def _ancestors(node_id, parents):
     return found
 
 
-def handoff_context(plan, clock):
+def handoff_context(plan, clock, revision=None):
     """Expose a ready alternative and keep the outstanding return visible across work switches."""
     nodes = {n['id']: n for n in plan.get('nodes', ())}
     execution = plan.get('execution', {})
     active = execution.get('active')
+    requests = plan.get('pending_control_requests', ())
+    latest = requests[-1] if requests else {}
     offers = []
     for r in plan.get('revisits', ()):
         anchor = r.get('handoff_request')
@@ -136,14 +138,17 @@ def handoff_context(plan, clock):
         offer = {'start': start, 'request': anchor, 'outstanding_check': r['check'],
                  'look_for': r['inspection_evidence']}
         note = execution.get('partial', {}).get(start) if start in nodes else None
-        if (note and note.get('remaining') and isinstance(note.get('revision'), int)
-                and isinstance(anchor.get('revision'), int) and note['revision'] >= anchor['revision']):
+        if (active == start and note and note.get('remaining') and type(revision) is int
+                and latest.get('receipt_revision') == revision and latest.get('selected_work') == start
+                and latest.get('primitive') == anchor['primitive'] and type(note.get('revision')) is int
+                and type(anchor.get('revision')) is int and anchor['revision'] <= note['revision'] < revision):
             offer['inspect_on_return'] = {
                 'selectable_work': start if not resume['after'] else None,
                 'actor_remaining': note['remaining'],
-                'purpose': 'Inspect the effect of the earlier request. What evidence would justify another command? '
-                           'If the view is inconclusive, consider when another look would be informative '
-                           'and what ready work fits before then.',
+                'latest_request_revision': revision,
+                'purpose': 'You issued the same command during this work again after saving that note. '
+                           'Compare the selections and the current images. If the effect is unclear, '
+                           'consider an informative observation or independent ready work.',
             }
         else:
             offer.update(return_to=resume['id'], return_ready=not resume['after'])

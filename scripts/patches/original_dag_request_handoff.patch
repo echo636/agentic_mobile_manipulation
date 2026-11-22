@@ -19,17 +19,18 @@
 @@ -311,4 +317,5 @@
                  'remaining': remaining, 'next': plan['next'], 'ready': sorted(ready),
                  'all_work_reported_complete': not remaining, **revisit_context, **inspection_handoff,
-+                **(work_revisits.handoff_context(plan, self.elapsed_robot_seconds) if self.request_handoff else {}),
++                **(work_revisits.handoff_context(plan, self.elapsed_robot_seconds, revision) if self.request_handoff else {}),
                  **(control_requests.context(plan) if self.track_control_requests else {}),
                  **({'satisfied_dependencies': saved_edges} if self.retain_work_dependencies and saved_edges else {}),
-@@ -329,4 +336,6 @@
+@@ -329,4 +336,7 @@
                                                   (self.observation or {}).get('revision'), self.revisit_command_clock,
                                                   self.pending_start_clock))
 +        if self.request_handoff:
-+            context.update(work_revisits.handoff_context(self.plan, self.elapsed_robot_seconds))
++            context.update(work_revisits.handoff_context(self.plan, self.elapsed_robot_seconds,
++                                                         (self.observation or {}).get('revision')))
          if self.active_work_reminder and active is not None:
              node = next((n for n in self.plan['nodes'] if n['id'] == active), None)
-@@ -337,4 +346,7 @@
+@@ -337,4 +347,7 @@
              if note:
                  context['actor_reported_partial'] = note
 +                if any(offer['start'] == active and 'inspect_on_return' in offer
