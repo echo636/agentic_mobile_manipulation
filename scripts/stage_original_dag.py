@@ -42,6 +42,9 @@ camera image when an opening visibly reverses a close in the same view.
 Pass --review-reopened-work with --reopen-reference and --work-revisits to ask the
 advisor to compare that earlier image at a selected inspection or while its start is
 still pending and the matched photos span the advisor-designated command receipt.
+Use --revisit-close-photo photo or review to recall the robot's close-request camera
+from preparation at the first opening for a scheduled check, including across viewpoints.
+The review mode also asks the advisor to compare the two observations.
 New motors use settled four-view captures. Use --robot-camera to hide synthetic
 switch markers in that package as well.
 Use --cell-route-clock for motors that account for a same-cell move between its actual endpoints.
@@ -101,6 +104,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
         additions.append(Path('src/manipulation_agent/agent/work_checkpoints.py'))
         additions.append(Path('src/manipulation_agent/agent/advisor_segment.py'))
         additions.append(Path('src/manipulation_agent/agent/work_evidence.py'))
+        additions.append(Path('src/manipulation_agent/agent/revisit_photos.py'))
         additions.append(Path('src/manipulation_agent/agent/dag_dependencies.py'))
         additions.append(Path('src/manipulation_agent/agent/work_handoff.py'))
         additions.append(Path('src/manipulation_agent/agent/reopen_reference.py'))
@@ -142,6 +146,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
         patches.append('original_dag_inline_partial_work.patch')
         patches.append('original_dag_select_request_handoff.patch')
         patches.append('original_dag_advisor_segment.patch')
+        patches.append('original_dag_revisit_photos.patch')
     if stable_loaded_surfaces:
         if role != 'motor':
             raise ValueError('--stable-loaded-surfaces applies to the simulator motor')

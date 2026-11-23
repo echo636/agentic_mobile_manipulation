@@ -97,7 +97,7 @@ def review_reopened_work(planner, name, arguments, body):
     return None
 
 
-def _review(planner, id, revision, evidence, comparison=None):
+def _review(planner, id, revision, evidence, comparison=None, *, earlier_photo=None):
     observation = planner.observation
     if type(revision) is not int or not observation or revision != observation.get('revision') or not planner.images:
         return {'ok': False, 'error': 'A current RGB revision is required.'}
@@ -118,10 +118,18 @@ def _review(planner, id, revision, evidence, comparison=None):
     if comparison:
         packet['comparison'] = comparison
     content = [{'type': 'input_text', 'text': json.dumps(packet, ensure_ascii=False)}]
-    for (_, label), frame in zip(planner.labeled_frames, planner.images, strict=True):
+    frames = zip(planner.labeled_frames, planner.images, strict=True)
+    for index, ((_, label), frame) in enumerate(frames):
+        if earlier_photo and index >= len(observation.get('images', ())):
+            break
         content.extend([{'type': 'input_text', 'text': label}, {'type': 'input_image',
                         'image_url': f'data:{frame.mimeType};base64,{frame.data}', 'detail': 'original'}])
-    content.extend(planner.selection_context)
+    if earlier_photo:
+        content.extend([{'type': 'input_text', 'text': json.dumps(comparison['earlier_close_view'])},
+                        {'type': 'input_image', 'detail': 'original',
+                         'image_url': 'data:' + earlier_photo['image']['mime_type'] + ';base64,' + earlier_photo['data']}])
+    else:
+        content.extend(planner.selection_context)
     payload = {'model': planner.model, 'reasoning': {'effort': planner.effort}, 'store': False,
                'instructions': REVISIT_INSTRUCTION if comparison else REVIEW_INSTRUCTION,
                'input': [{'role': 'user', 'content': content}],
