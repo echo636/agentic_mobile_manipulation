@@ -61,14 +61,14 @@
 @@ -327,4 +330,5 @@
                  'remaining': remaining, 'next': plan['next'], 'ready': sorted(ready),
                  'all_work_reported_complete': not remaining, **revisit_context, **inspection_handoff,
-+                **(advisor_segment.context(plan) if self.advisor_continuation else {}),
++                **(advisor_segment.context(plan, request_handoff=self.request_handoff) if self.advisor_continuation else {}),
                  **(work_revisits.handoff_context(plan, self.elapsed_robot_seconds, revision) if self.request_handoff else {}),
                  **(control_requests.context(plan) if self.track_control_requests else {}),
 @@ -338,4 +342,6 @@
          active = self.plan.get('execution', {}).get('active')
          context = {'actor_selected_work': active, 'plan_version': self.plan.get('version')}
 +        if self.advisor_continuation:
-+            context.update(advisor_segment.context(self.plan))
++            context.update(advisor_segment.context(self.plan, request_handoff=self.request_handoff))
          if selection := self.plan.get('execution', {}).get('request_selection'):
              context.update(selection_source='advisor_request_handoff', request_selection=selection)
 @@ -420,4 +426,6 @@

@@ -56,6 +56,38 @@ class SegmentTests(unittest.TestCase):
         self.assertEqual(plan['advisor_segment'], ['pack'])
 
     @unittest.skipUnless(find_spec('manipulation_agent.agent.planning_subagent'), 'Run on the staged original DAG')
+    def test_pending_start_is_returned_once_on_updates_and_motor_replies(self):
+        from manipulation_agent.agent.planning_subagent import PlanningSubagent
+        from manipulation_agent.agent.work_revisits import record_handoff
+        from test_request_handoff import graph as revisit_graph, receipt
+
+        with TemporaryDirectory() as directory:
+            planner = PlanningSubagent(instruction='Prepare materials', model=None, effort=None,
+                                       request=None, output=directory, capabilities='RGB')
+            self.addCleanup(planner.events.close)
+            planner.advisor_continuation = planner.request_handoff = planner.work_revisits = True
+            plan = dict(revisit_graph(), advisor_segment=['start', 'elsewhere'], version=1)
+            self.assertIsNone(record_handoff(plan, 'act', {'primitive': 'toggle_on'}, {'ok': False}))
+            planner.plan = plan
+            before = planner.update([], 'elsewhere', 'Work nearby')
+            unissued = {'after_current_if_completed': 'start'}
+            self.assertEqual(before['advisor_continuation'], unissued)
+            planner.update([], 'start', 'Request start')
+            planner.plan = record_handoff(planner.plan, 'act', {'primitive': 'toggle_on'}, receipt())
+            update = planner.update([], 'elsewhere', 'Work nearby while start is unresolved')
+            for reply in (update, planner.action_context()):
+                self.assertNotIn('advisor_continuation', reply)
+                offer, = reply['request_handoff']
+                self.assertEqual((offer['return_to'], offer['outstanding_check']), ('start', 'check'))
+                self.assertEqual(offer['request']['revision'], 3)
+            self.assertEqual(planner.plan['execution']['completed'], {})
+            planner.request_handoff = False
+            self.assertEqual(planner.action_context()['advisor_continuation'], unissued)
+            planner.request_handoff = True
+            planner.plan['nodes'] = [n for n in planner.plan['nodes'] if n['id'] != 'check']
+            self.assertEqual(planner.action_context()['advisor_continuation'], unissued)
+
+    @unittest.skipUnless(find_spec('manipulation_agent.agent.planning_subagent'), 'Run on the staged original DAG')
     def test_staged_consult_update_and_restart(self):
         from manipulation_agent.agent.planning_subagent import PlanningSubagent
         from test_planning_subagent import response, rgb_result
