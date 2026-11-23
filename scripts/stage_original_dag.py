@@ -23,6 +23,7 @@ Pass --show-launch-options with --work-revisits to relate ready work to backgrou
 Add --prioritize-launch to move a ready launch prerequisite already in the advisor's segment to its front.
 Use --request-handoff to offer independent ready work after the advisor-designated request and retain its return cue.
 Add --select-request-handoff to select the advisor's named ready work on that receipt. The actor can reselect before moving.
+Use --focused-handoff for a compact action reply and an outstanding inspection tied to the next work boundary.
 Use --return-inspection offer or select with --work-revisits to return to a deferred
 inspection when the intervening work finishes. The actor can revise the selection.
 With --dispatch-advice start or pause the advisor can compare the ready work at that boundary.
@@ -111,6 +112,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
         additions.append(Path('src/manipulation_agent/agent/work_handoff.py'))
         additions.append(Path('src/manipulation_agent/agent/reopen_reference.py'))
         additions.append(Path('src/manipulation_agent/agent/work_revisits.py'))
+        additions.append(Path('src/manipulation_agent/agent/focused_handoff.py'))
         additions.append(Path('src/manipulation_agent/agent/dispatch_advice.py'))
         additions.append(Path('src/manipulation_agent/agent/edited_work.py'))
         additions.append(Path('src/manipulation_agent/agent/control_review.py'))
@@ -149,6 +151,7 @@ def stage(source, destination, role, *, robot_camera=False, cell_route_clock=Fal
         patches.append('original_dag_select_request_handoff.patch')
         patches.append('original_dag_advisor_segment.patch')
         patches.append('original_dag_revisit_photos.patch')
+        patches.append('original_dag_focused_handoff.patch')
     if stable_loaded_surfaces:
         if role != 'motor':
             raise ValueError('--stable-loaded-surfaces applies to the simulator motor')

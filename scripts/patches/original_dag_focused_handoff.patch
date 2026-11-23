@@ -1,0 +1,92 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -212,4 +212,6 @@
+     p.add_argument('--advisor-continuation', action='store_true',
+                    help="Keep the advisor's proposed next work available after actor selections")
++    p.add_argument('--focused-handoff', action='store_true',
++                   help='Show the selected work and its next inspection boundary together on action replies')
+     p.add_argument('--select-request-handoff', action='store_true',
+                    help='Select the independent ready work named by the advisor after its matching request')
+@@ -225,4 +227,6 @@
+     if args.advisor_continuation and not args.planner_model:
+         p.error('--advisor-continuation requires --planner-model')
++    if args.focused_handoff:
++        args.select_request_handoff = True
+     if args.select_request_handoff or args.revisit_close_photo:
+         args.request_handoff = True
+@@ -368,4 +372,5 @@
+             request_handoff=args.request_handoff, select_request_handoff=args.select_request_handoff,
+             advisor_continuation=args.advisor_continuation, revisit_close_photo=args.revisit_close_photo,
++            focused_handoff=args.focused_handoff,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+@@ -393,9 +398,13 @@
+             if args.work_revisits:
+                 from manipulation_agent.agent import work_revisits
+-                instructions += work_revisits.ACTOR_INSTRUCTION
+-                if args.request_handoff:
+-                    instructions += work_revisits.HANDOFF_EXECUTION
+-                    if args.select_request_handoff:
+-                        instructions += work_revisits.SELECTION_GUIDANCE
++                if args.focused_handoff:
++                    from manipulation_agent.agent.focused_handoff import GUIDANCE
++                    instructions += GUIDANCE
++                else:
++                    instructions += work_revisits.ACTOR_INSTRUCTION
++                    if args.request_handoff:
++                        instructions += work_revisits.HANDOFF_EXECUTION
++                        if args.select_request_handoff:
++                            instructions += work_revisits.SELECTION_GUIDANCE
+                 if args.return_inspection:
+                     instructions += work_revisits.RETURN_GUIDANCE
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -42,4 +42,10 @@
+             opinion = await asyncio.to_thread(advise, planner, dispatch_advice, result, update, previous, previous_nodes)
+             return apply_opinion(planner, dispatch_advice, result, opinion)
++        return result
++
++    def public_reply(result):
++        if planner.focused_handoff and planner.plan and result.get('request_handoff'):
++            from .agent.focused_handoff import public_reply as focus
++            return focus(planner.plan, result, (planner.observation or {}).get('revision'))
+         return result
+
+@@ -62,4 +68,5 @@
+                     result = planner.update(**arguments)
+                     result = await dispatch(result, arguments, previous_active, previous_plan.get('nodes', ()))
++                    result = public_reply(result)
+                     return [types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
+                 applied = None
+@@ -110,5 +117,5 @@
+                     # action feedback, structured content and error flags.
+                     result = result.model_copy(update={'content': [*result.content,
+-                        types.TextContent(type='text', text=json.dumps({'plan_execution': context}))]})
++                        types.TextContent(type='text', text=json.dumps({'plan_execution': public_reply(context)}))]})
+                 if planner.review_edited_work and name == 'act':
+                     from .agent.edited_work import review as review_method
+@@ -223,4 +230,5 @@
+                 planner.request_handoff = config.get('request_handoff', False)
+                 planner.select_request_handoff = config.get('select_request_handoff', False)
++                planner.focused_handoff = config.get('focused_handoff', False)
+                 planner.advisor_continuation = config.get('advisor_continuation', False)
+                 planner.revisit_close_photo = config.get('revisit_close_photo')
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -137,4 +137,5 @@
+         self.request_handoff = False
+         self.select_request_handoff = False
++        self.focused_handoff = False
+         self.advisor_continuation = False
+         self.revisit_close_photo = None
+@@ -311,4 +312,10 @@
+                     current, plan, done, changed_ids, ready, self.return_inspection, inline_motor=inline_motor)
+                 active = plan['execution']['active']
++            if self.focused_handoff:
++                from .focused_handoff import update_returns
++                boundary = update_returns(current, plan, partial or (), changed_ids, inline_motor=inline_motor,
++                                          mode=self.return_inspection or 'select')
++                inspection_handoff = {**boundary, **inspection_handoff}
++                active = plan['execution']['active']
+             if self.start_work_clock:
+                 from .start_work_clock import bind_reports
