@@ -3,7 +3,7 @@
 @@ -208,4 +208,6 @@
      p.add_argument('--navigation-review', action='store_true',
                     help='Request observation advice after repeated navigation to visually similar views')
-+    p.add_argument('--revisit-close-photo', choices=('photo', 'review'),
++    p.add_argument('--revisit-close-photo', choices=('photo', 'review', 'review-followup'),
 +                   help='Recall the earlier close-request camera at a scheduled inspection, optionally with an advisor opinion')
      p.add_argument('--advisor-continuation', action='store_true',
                     help="Keep the advisor's proposed next work available after actor selections")
@@ -47,21 +47,22 @@
              self.control_placement_memory.observe(self, name, arguments, body, before)
 --- a/src/manipulation_agent/planner_server.py
 +++ b/src/manipulation_agent/planner_server.py
-@@ -130,5 +130,12 @@
+@@ -130,5 +130,13 @@
                              result = result.model_copy(update={'content': [*result.content, types.TextContent(
                                  type='text', text=json.dumps({'planner_observation_advice': advice}))]})
 -                if review_reopened_work and name == 'act' and arguments.get('primitive') == 'open':
 +                scheduled_photo = []
-+                if planner.revisit_close_photo and name == 'act' and arguments.get('primitive') == 'open':
++                photo_zoom = name == 'inspect_target' and planner.revisit_close_photo == 'review-followup'
++                if planner.revisit_close_photo and (photo_zoom or name == 'act' and arguments.get('primitive') == 'open'):
 +                    from .agent.revisit_photos import inspection
 +                    body = json.loads(result.content[0].text)
-+                    scheduled_photo = await asyncio.to_thread(inspection, planner, arguments, body, planner.revisit_close_photo)
++                    scheduled_photo = await asyncio.to_thread(inspection, planner, arguments, body, planner.revisit_close_photo, tool=name)
 +                    if scheduled_photo:
 +                        result = result.model_copy(update={'content': [*result.content, *scheduled_photo]})
 +                if review_reopened_work and not scheduled_photo and name == 'act' and arguments.get('primitive') == 'open':
                      from .agent.work_evidence import review_reopened_work as compare_revisit
                      body = json.loads(result.content[0].text)
-@@ -216,4 +223,5 @@
+@@ -216,4 +224,5 @@
                  planner.select_request_handoff = config.get('select_request_handoff', False)
                  planner.advisor_continuation = config.get('advisor_continuation', False)
 +                planner.revisit_close_photo = config.get('revisit_close_photo')

@@ -45,6 +45,8 @@ still pending and the matched photos span the advisor-designated command receipt
 Use --revisit-close-photo photo or review to recall the robot's close-request camera
 from preparation at the first opening for a scheduled check, including across viewpoints.
 The review mode also asks the advisor to compare the two observations.
+With review-followup, later point inspections and open requests during the same pending
+check also return the preparation photo. The advisor is consulted at the first opening.
 New motors use settled four-view captures. Use --robot-camera to hide synthetic
 switch markers in that package as well.
 Use --cell-route-clock for motors that account for a same-cell move between its actual endpoints.

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 try:
     from mcp import types
+    from manipulation_agent.agent.action_evidence import INSPECT_TOOL
     from manipulation_agent.agent.planning_subagent import PlanningSubagent
     from manipulation_agent.evidence_server import Feedback
     from manipulation_agent.planner_server import create_server
@@ -19,7 +20,7 @@ except ModuleNotFoundError:
 @unittest.skipUnless(PlanningSubagent, 'Run against the staged original DAG')
 class RevisitPhotos(unittest.IsolatedAsyncioTestCase):
     async def test_cross_camera_scheduled_record_uses_exact_previous_rgb_and_survives_reconnect(self):
-        for mode in (None, 'photo', 'review'):
+        for mode in (None, 'photo', 'review', 'review-followup'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 folder = Path(directory)
                 stages = [('load', []), ('start', ['load']), ('check', ['start']), ('side', [])]
@@ -31,7 +32,7 @@ class RevisitPhotos(unittest.IsolatedAsyncioTestCase):
                 answer = dict(decision='unresolved', cue='The subjects are partly obscured.', next_observation='Inspect the surface.')
                 request = Mock(return_value={'output': [dict(type='message', content=[dict(type='output_text', text=json.dumps(answer))])]})
                 motor = AsyncMock()
-                motor.list_tools.return_value.tools = [types.Tool(**s) for s in tool_specs('basic-skills')]
+                motor.list_tools.return_value.tools = [types.Tool(**s) for s in [*tool_specs('basic-skills'), INSPECT_TOOL]]
                 feedback = Feedback('evidence')
                 async def connect():
                     planner = PlanningSubagent(instruction='Prepare the requested object.', model='advisor', effort='low',
@@ -65,16 +66,40 @@ class RevisitPhotos(unittest.IsolatedAsyncioTestCase):
                 notes = [json.loads(p.text) for p in reopened.content if p.type == 'text' and p.text.startswith('{')]
                 labels = [v['earlier_close_view'] for v in notes if 'earlier_close_view' in v]
                 self.assertEqual([v['image_ref'] for v in labels], ['back-0'] if mode else [])
-                self.assertEqual(request.call_count, int(mode == 'review'))
+                reviewed = mode in ('review', 'review-followup')
+                self.assertEqual(request.call_count, int(reviewed))
                 if mode:
                     self.assertEqual(data[-1], first.content[2].data)
-                if mode == 'review':
+                if reviewed:
                     self.assertEqual(notes[-1]['planner_revisit_opinion']['advisor_opinion'], answer)
                     sent = [p['image_url'].partition(',')[2] for p in request.call_args.args[0]['input'][0]['content']
                             if p['type'] == 'input_image']
                     self.assertEqual(sent, [p.data for p in packet(4).content[1:]] + [first.content[2].data])
                     self.assertEqual(planner.plan['execution']['active'], 'check')
                 again = await action('act', cmd('open', 4), packet(5))
-                self.assertFalse(any('earlier_close_view' in getattr(p, 'text', '') for p in again.content))
-                self.assertEqual(request.call_count, int(mode == 'review'))
-                self.assertEqual(motor.call_tool.await_count, 6)
+                async def inspect():
+                    args = dict(revision=5, image_ref='front-5', point=[0.4, 0.5])
+                    motor.call_tool.return_value = feedback.inspect(args)
+                    return await server.call_tool('inspect_target', args)
+                zoom = await inspect()
+                for response in (again, zoom):
+                    self.assertEqual(any('earlier_close_view' in getattr(p, 'text', '') for p in response.content),
+                                     mode == 'review-followup')
+                    if mode == 'review-followup':
+                        self.assertEqual(response.content[-1].data, first.content[2].data)
+                await select('side', ['check'])
+                done = await inspect()
+                self.assertFalse(any('earlier_close_view' in getattr(p, 'text', '') for p in done.content))
+                self.assertEqual(request.call_count, int(reviewed))
+                self.assertEqual(motor.call_tool.await_count, 8)
+
+    def test_close_after_a_reported_start_without_a_command_anchor(self):
+        from manipulation_agent.agent.revisit_photos import remember_close
+
+        previous = packet(2)
+        obs = json.loads(previous.content[0].text)['observation']
+        planner = Mock(plan=dict(nodes=[dict(id='check', after=[], work='Inspect')],
+                                 revisits=[dict(start='start', check='check')],
+                                 execution=dict(active='check', completed={'start': {'work': 'Start'}})))
+        body = dict(ok=True, observation={'revision': 3}, effect={'status': 'request_processed'})
+        remember_close(planner, cmd('close', 2), body, (obs, previous.content[1:]))

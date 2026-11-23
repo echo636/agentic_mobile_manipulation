@@ -34,7 +34,7 @@ def remember_close(planner, arguments, body, before):
     parents = {node['id']: node['after'] for node in plan['nodes']}
     meta, part = image
     for row in plan['revisits']:
-        if row.get('handoff_request') or active not in _ancestors(row['start'], parents):
+        if row.get('handoff_request') or row['start'] not in parents or active not in _ancestors(row['start'], parents):
             continue
         path = _path(planner, row)
         try:
@@ -47,8 +47,8 @@ def remember_close(planner, arguments, body, before):
             logging.getLogger(__name__).warning('Earlier close-request RGB could not be saved')
 
 
-def inspection(planner, arguments, body, mode):
-    """Offer the recorded photo at the first open in the corresponding start or check work."""
+def inspection(planner, arguments, body, mode, *, tool='act'):
+    """Recall the preparation view at an opening and, optionally, during follow-up inspection."""
     from mcp import types
     from ..evidence_server import txt
     from .work_evidence import _review
@@ -56,8 +56,12 @@ def inspection(planner, arguments, body, mode):
     plan = planner.plan or {}
     active = plan.get('execution', {}).get('active')
     revision = (body.get('observation') or {}).get('revision')
-    if (body.get('ok') is not True or type(revision) is not int or arguments.get('revision') != revision - 1
-            or (body.get('effect') or {}).get('status') != 'request_processed'):
+    if body.get('ok') is not True or type(revision) is not int:
+        return []
+    opened = (tool == 'act' and arguments.get('primitive') == 'open' and arguments.get('revision') == revision - 1
+              and (body.get('effect') or {}).get('status') == 'request_processed')
+    inspected = tool == 'inspect_target' and mode == 'review-followup' and arguments.get('revision') == revision
+    if not (opened or inspected):
         return []
     rows = [row for row in plan.get('revisits', ()) if active in (row['start'], row['check'])
             and row.get('handoff_request')]
@@ -76,11 +80,15 @@ def inspection(planner, arguments, body, mode):
                 return []
             first = photo.get('first_open')
             current = {'request': start, 'revision': revision}
-            if first and first != current:
-                return []
             if not first:
+                if not opened:
+                    return []
+                first = current
                 photo['first_open'] = current
                 write_json(path, photo)
+            if first != current and (mode != 'review-followup' or first['request'] != start
+                                     or revision < first['revision']):
+                return []
     except OSError:
         logging.getLogger(__name__).warning('Earlier close-request RGB is unavailable')
         return []
@@ -92,7 +100,7 @@ def inspection(planner, arguments, body, mode):
     if attached.get('sha256') != image['sha256']:
         parts.append(types.ImageContent(type='image', mimeType=image['mime_type'], data=photo['data'],
                                        _meta={'codex/imageDetail': 'original'}))
-    if mode == 'review':
+    if opened and first == current and mode in ('review', 'review-followup'):
         comparison = dict(before_close_revision=photo['revision'], after_open_revision=revision,
                           earlier_close_view=label, start_request=row['handoff_request'],
                           planned_observation=row['inspection_evidence'])
