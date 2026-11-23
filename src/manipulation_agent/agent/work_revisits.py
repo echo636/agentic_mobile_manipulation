@@ -63,8 +63,9 @@ def install(plan, previous):
     previous = previous or {}
     old_work = _work_descriptions(previous)
     new_work = _work_descriptions(plan)
-    attempts = {(r['start'], r['check'], r.get('handoff_after_request')): r
+    attempts = {(r['start'], r['check']): r
                 for r in previous.get('revisits', []) if r.get('handoff_request')}
+    previously_completed = previous.get('execution', {}).get('completed', {})
     checked = set()
     usable = []
     for row in plan.get('revisits', []):
@@ -78,7 +79,17 @@ def install(plan, previous):
         # A receipt comes only from robot feedback. Preserve it across an equivalent replan.
         cleaned.pop('handoff_request', None)
         cleaned.pop('recheck', None)
-        prior = attempts.get((start, check, row.get('handoff_after_request')))
+        prior = attempts.get((start, check))
+        if prior and 'recheck' in prior:
+            # After the intervening work is done the advisor can omit its launch command.
+            # The actor's outstanding inspection still belongs to the original request.
+            primitive = row.get('handoff_after_request')
+            compatible = (primitive == prior['handoff_request']['primitive'] or
+                          (primitive is None and cleaned['during'] is None))
+            if not compatible or (start in previously_completed and start in nodes):
+                prior = None
+        elif prior and row.get('handoff_after_request') != prior.get('handoff_after_request'):
+            prior = None
         if prior and all(old_work.get(key) and old_work[key] == new_work.get(key) for key in (start, check)):
             cleaned['handoff_request'] = prior['handoff_request']
             if 'recheck' in prior:

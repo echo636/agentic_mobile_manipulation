@@ -38,6 +38,30 @@ class InspectionBoundaryTests(unittest.TestCase):
         self.assertNotIn('recheck', new_plan['revisits'][0])
         self.assertNotIn('handoff_request', new_plan['revisits'][0])
 
+    def test_replan_after_intervening_work_preserves_only_the_original_inspection(self):
+        old = work_revisits.record_handoff(graph(), 'act', {'primitive': 'toggle_on'}, receipt())
+        old['execution'] = {'active': 'check', 'completed': {
+            n['id']: {'work': n['work']} for n in old['nodes'] if n['id'] != 'check'}}
+        old['nodes'] = [dict(old['nodes'][-1], after=[])]
+        old['revisits'][0]['recheck'] = {'due': True}
+        for primitive, reopen, keep in ((None, False, True), ('toggle_off', False, False),
+                                        (None, True, False), ('toggle_on', True, False)):
+            with self.subTest(primitive=primitive, reopen=reopen):
+                revised = deepcopy(old)
+                row = revised['revisits'][0]
+                row.update(during=None, handoff_after_request=primitive)
+                del row['handoff_request'], row['recheck']
+                if reopen:
+                    start = revised['execution']['completed'].pop('start')
+                    revised['nodes'].append({**start, 'id': 'start', 'after': []})
+                work_revisits.install(revised, old)
+                retained = revised['revisits'][0]
+                self.assertEqual('handoff_request' in retained, keep)
+                self.assertEqual('recheck' in retained, keep)
+                if keep:
+                    self.assertEqual(retained['handoff_request'], old['revisits'][0]['handoff_request'])
+                    self.assertEqual(retained['recheck'], {'due': True})
+
     def test_only_an_unambiguous_completed_boundary_selects_the_due_inspection(self):
         for mode, inline, selected, competing, expected in (
                 ('select', False, 'carry', False, 'check'), ('offer', False, 'carry', False, 'carry'),
