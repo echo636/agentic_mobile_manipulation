@@ -21,6 +21,19 @@ def receipt(revision=3, clock=20):
 
 
 class RequestHandoffTests(unittest.TestCase):
+    def test_start_receipt_survives_finishing_the_independent_work_early(self):
+        plan = graph()
+        plan['nodes'] = [node for node in plan['nodes'] if node['id'] != 'elsewhere']
+        work_revisits.advance(plan, {'elsewhere'}, set(), 12, 2)
+        self.assertIsNone(plan['revisits'][0]['during'])
+        updated = work_revisits.record_handoff(plan, 'act', {'primitive': 'toggle_on'}, receipt())
+        self.assertIs(work_revisits.select_requested_work(plan, updated), updated)
+        self.assertEqual(updated['execution']['active'], 'start')
+        offer, = work_revisits.handoff_context(updated, 30)['request_handoff']
+        self.assertEqual(offer['seconds_since_request_reply'], 10)
+        self.assertNotIn('independent_ready_work', offer)
+        self.assertNotIn('other_ready_work', offer)
+
     def test_request_selection_requires_an_unambiguous_ready_nomination_with_time_to_leave(self):
         for case in ('ready', 'blocked', 'immediate', 'conflict'):
             with self.subTest(case=case):

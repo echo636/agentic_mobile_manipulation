@@ -101,9 +101,8 @@ def record_handoff(plan, name, arguments, body):
         return None
     active = plan.get('execution', {}).get('active')
     rows = plan.get('revisits', ())
-    ready = {node['id'] for node in plan.get('nodes', ()) if not node['after']}
     matching = [r for r in rows if active == r['start'] and r.get('handoff_after_request') == primitive
-                and not r.get('handoff_request') and (r.get('during') or ready - {active, r['check']})]
+                and not r.get('handoff_request')]
     if not matching:
         return None
     clock = body.get('elapsed_robot_seconds')
