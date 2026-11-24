@@ -30,7 +30,7 @@ def main():
                    help='Astra defaults to the whole R1 Pro. Use left-arm for the single-arm comparison.')
     p.add_argument('--astra-joints-only', action='store_true',
                    help='Use direct joint positions for both arms and grippers, with planar base control.')
-    p.add_argument('--astra-wrist-cameras', action='store_true', help='Attach left and right stock wrist RGB to whole-body Astra motor observations.')
+    p.add_argument('--astra-wrist-cameras', action='store_true', help='Compatibility flag. Astra always uses head and both wrist RGB.')
     p.add_argument('--astra-roboharness', action='store_true', help='Enable RoboHarness V2 RGB-D tracking and stock-arm grasp planning for Astra.')
     p.add_argument('--policy',choices=['serve','responses'],default='serve')
     p.add_argument('--task',default='turning_on_radio');p.add_argument('--instance',type=int,default=301)
@@ -75,8 +75,8 @@ def main():
         a.astra_control_scope = 'whole-body'
     if a.astra_joints_only and (a.arm_executor != 'astra' or a.astra_control_scope != 'whole-body'):
         p.error('--astra-joints-only requires the whole-body Astra motor')
-    if a.astra_wrist_cameras and (a.backend != 'omnigibson' or a.astra_control_scope != 'whole-body'):
-        p.error('--astra-wrist-cameras requires the OmniGibson whole-body Astra motor')
+    if a.astra_wrist_cameras and a.arm_executor != 'astra':
+        p.error('--astra-wrist-cameras requires the Astra motor')
     if a.astra_roboharness and (a.arm_executor != 'astra' or a.astra_control_scope != 'whole-body' or a.astra_joints_only):
         p.error('--astra-roboharness requires whole-body Astra with geometry enabled')
     if a.max_agent_steps is not None:
@@ -110,7 +110,9 @@ def main():
         LoopConfig(max_turns=a.model_max_turns, max_tokens=a.model_max_tokens,
                    image_history_captures=a.image_history_captures)
         policy.max_turns, policy.max_tokens = a.model_max_turns, a.model_max_tokens
+    from .observations.motor_cameras import MOTOR_CAMERA_PATHS
     config=vars(a).copy();config['output']=str(a.output.resolve());config['observation_mode']='rgb_only'
+    config['motor_rgb_views'] = list(MOTOR_CAMERA_PATHS) if a.arm_executor == 'astra' else []
     config['custom_task']=str(a.custom_task.resolve()) if a.custom_task else None
     config['catalog_task']=str(a.catalog_task.resolve()) if a.catalog_task else None
     config['validation_level']='cpu_rgb_contract_only' if a.backend=='mock' else 'rgb_simulator_requires_controller_image_evidence'

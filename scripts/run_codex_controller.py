@@ -20,6 +20,7 @@ _SRC_ROOT = str(Path(__file__).resolve().parents[1] / 'src')
 if _SRC_ROOT not in sys.path:
     sys.path.insert(0, _SRC_ROOT)
 
+from manipulation_agent.observations.motor_cameras import MOTOR_CAMERA_PATHS
 from manipulation_agent.task_objective import with_scoring_objective
 from manipulation_agent.clients import ClientConfig, get_adapter
 from manipulation_agent.clients.events import rate_limit_error, write_derived_events
@@ -246,7 +247,7 @@ def main(argv=None, *, allow_client=False):
     p.add_argument('--rgb-reference-review', action='store_true', help='Enable the episode RGB comparison tool parameter.')
     p.add_argument('--arm-executor', choices=['ideal', 'astra'], default='ideal',
                    help='Match the manipulation executor of the served episode.')
-    p.add_argument('--astra-wrist-cameras', action='store_true', help='Record wrist RGB enabled on the simulator motor.')
+    p.add_argument('--astra-wrist-cameras', action='store_true', help='Compatibility flag. Astra always uses head and both wrist RGB.')
     p.add_argument('--astra-roboharness', action='store_true', help='Record the RoboHarness RGB-D motor interface.')
     p.add_argument('--astra-joints-only', action='store_true', help='Record the simulator’s direct-joint motor interface.')
     p.add_argument('--astra-control-scope', choices=['whole-body', 'left-arm'],
@@ -303,8 +304,8 @@ def main(argv=None, *, allow_client=False):
         args.astra_control_scope = 'whole-body'
     if args.astra_joints_only and (args.arm_executor != 'astra' or args.astra_control_scope != 'whole-body'):
         p.error('--astra-joints-only requires the whole-body Astra motor')
-    if args.astra_wrist_cameras and (args.arm_executor != 'astra' or args.astra_control_scope != 'whole-body'):
-        p.error('--astra-wrist-cameras requires the whole-body Astra motor')
+    if args.astra_wrist_cameras and args.arm_executor != 'astra':
+        p.error('--astra-wrist-cameras requires the Astra motor')
     if args.astra_roboharness and (args.arm_executor != 'astra' or args.astra_control_scope != 'whole-body' or args.astra_joints_only):
         p.error('--astra-roboharness requires whole-body Astra with geometry enabled')
     if args.rolling_handoff_steps < 0:
@@ -402,7 +403,7 @@ def main(argv=None, *, allow_client=False):
                 "episode_deadline_unix":deadline.unix,"requested_timeout_seconds":args.timeout,
                 "agent_profile": args.agent_profile, "goal_skill": args.goal_skill,
                 "arm_executor": args.arm_executor, "astra_control_scope": args.astra_control_scope,
-                "astra_wrist_cameras": args.astra_wrist_cameras, "astra_joints_only": args.astra_joints_only, "astra_roboharness": args.astra_roboharness,
+                "motor_rgb_views": list(MOTOR_CAMERA_PATHS) if args.arm_executor == "astra" else [], "astra_joints_only": args.astra_joints_only, "astra_roboharness": args.astra_roboharness,
                 "rgb_reference_review": args.rgb_reference_review,
                 "require_tool_intent": args.require_tool_intent, "mcp_tool_exposure": args.mcp_tool_exposure,
                 "codex_context": args.codex_context,

@@ -19,6 +19,7 @@ from pathlib import Path
 from ..contracts import SkillError
 from ..runtime.deadline import DEADLINE_STEP_SENTINEL, EpisodeDeadline
 from ..records import write_json
+from ..observations.motor_cameras import MOTOR_CAMERA_PATHS
 from ..batch.startup_progress import startup_stage, instrument_startup_calls
 from ..tasks.goal_grounding import efficient_grounding, evaluate_once_per_literal
 from ..tasks.task_bindings import audit_wildcard_bindings, validate_runtime_bindings
@@ -143,15 +144,12 @@ def restore_static_floor_geometry(data, full):
     return added
 
 
-WRIST_CAMERA_PATHS = {f"{side}_wrist": f"/{side}_realsense_link/Camera" for side in ("left", "right")}
-
-
-def configure_wrist_sensors(robot_cfg, image_size):
-    robot_cfg['include_sensor_names'] = list(WRIST_CAMERA_PATHS.values())
+def configure_motor_sensors(robot_cfg, image_size):
+    robot_cfg['include_sensor_names'] = list(MOTOR_CAMERA_PATHS.values())
     robot_cfg.pop('exclude_sensor_names', None)
     robot_cfg['obs_modalities'] = ['rgb', 'depth_linear', 'proprio']
     sensors = robot_cfg.setdefault('sensor_config', {})
-    for path in WRIST_CAMERA_PATHS.values():
+    for path in MOTOR_CAMERA_PATHS.values():
         link = path.split('/')[1]
         # OG prefers a link-specific config over the VisionSensor class default.
         entry = sensors.setdefault(f'{link}:Camera:0', copy.deepcopy(sensors.get('VisionSensor', {})))
@@ -160,7 +158,7 @@ def configure_wrist_sensors(robot_cfg, image_size):
 
 
 def configure_research_robot(robot_cfg, *, fixed_surround=False, image_size=256, contact_grasp=False,
-                             whole_body=False, wrist_cameras=False):
+                             whole_body=False, motor_cameras=False):
     """Use the same absolute-joint motor interface for native and imported scenes."""
     robot_cfg = copy.deepcopy(robot_cfg)
     robot_cfg.pop('eval', None)
@@ -170,8 +168,8 @@ def configure_research_robot(robot_cfg, *, fixed_surround=False, image_size=256,
         robot_cfg.pop('exclude_sensor_names', None)
     robot_cfg['sensor_config']['VisionSensor']['sensor_kwargs'].update(
         image_height=image_size, image_width=image_size)
-    if wrist_cameras:
-        configure_wrist_sensors(robot_cfg, image_size)
+    if motor_cameras:
+        configure_motor_sensors(robot_cfg, image_size)
     configure_joint_controllers(robot_cfg, contact_grasp=contact_grasp, whole_body=whole_body)
     return robot_cfg
 
@@ -454,7 +452,7 @@ class OmniGibsonBackend:
         image_size = getattr(self, "image_size", 256)
         robot_cfg = configure_research_robot(robot_cfg,
             fixed_surround=getattr(self, 'fixed_surround_rgb', False), image_size=image_size,
-            wrist_cameras=getattr(self, 'astra_wrist_cameras', False),
+            motor_cameras=getattr(self, 'arm_executor', 'ideal') == 'astra',
             contact_grasp=getattr(self, 'arm_executor', 'ideal') == 'astra',
             whole_body=getattr(self, 'astra_control_scope', None) == 'whole-body')
         scene = task_cfg["scene_model"]

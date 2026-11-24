@@ -17,11 +17,12 @@ from uuid import UUID
 from .codex import CodexAdapter
 from .events import rate_limit_error
 from .types import ClientConfig
+from ..observations.motor_cameras import MOTOR_CAMERA_PATHS
 
 
 MODEL = "gpt-6.2-astra"
-INSTRUCTIONS = """Control one simulated robot arm for the assigned operation. In the first
-four labeled RGB views the parent identifies the target by image_ref and normalized pixel.
+INSTRUCTIONS = """Control one simulated robot arm for the assigned operation. The attached RGB views are head, left_wrist and right_wrist.
+A parent click gives a bearing in the starting robot base and, when available, a matching motor-view pixel.
 Track that target as the arm moves. Read measured joints and the end-effector pose in the
 robot base frame (+X forward, +Y left, +Z up). Issue absolute joint position targets by
 name, including finger joints for opening and closing. Untargeted joints hold their last
@@ -33,7 +34,9 @@ Return one motor command matching the schema. Only this arm operation is delegat
 
 _WHOLE_BODY_CONTROL = """Control the R1 Pro for the one manipulation selected by the parent.
 The public task_goal gives the context and constraints for your assigned operation.
-An image target identifies a normalized pixel in the first four labeled RGB views.
+The only RGB views are head, left_wrist and right_wrist. A parent click gives target_bearing in
+the initial robot base. When the selected surface is visible and range matching is available,
+operation.target is its normalized pixel in a motor view. The current cameras move with the robot.
 When operation.target_reference is held_item, act on the item in the occupied gripper.
 The first observation includes robot calibration: named controller groups, native joint
 limits and units, URDF kinematics and inertials, and the optical calibration of these cameras.
@@ -69,7 +72,8 @@ _WHOLE_BODY_EFFECT = """You own hand choice, intermediate grasps and contact thr
 the operation. Use one hand or coordinate both as the observed geometry and requested effect
 require. A hand can maintain a supporting grip across moves while the other makes contact.
 For release, identify the selected held item in RGB and let it go while retaining other items.
-A null release target means release all held items. Use done when the requested
+For a release with target_bearing, release only the selected item even if its pixel is unavailable.
+A release with neither a pixel nor a bearing releases all held items. Use done when the requested
 effect is visible or verified by hand feedback, and blocked when unable to complete it."""
 WHOLE_BODY_INSTRUCTIONS = "\n".join((_WHOLE_BODY_CONTROL, _CARTESIAN_CONTROL.rstrip(), _WHOLE_BODY_EFFECT,
     "Terminal decisions take empty targets and hand_targets, null base_delta and zero ticks."))
@@ -248,6 +252,8 @@ class ArmThread:
     def _request_command(self, observation, images):
         self.deadline.check()
         self.pid = self.usage = None
+        if [label.partition(" ")[0] for label, _, _ in images] != list(MOTOR_CAMERA_PATHS):
+            raise ArmClientError("Expected head, left_wrist and right_wrist RGB in order")
         prompt = json.dumps({**observation, "attached_rgb_in_order": [label for label, _, _ in images]},
                             allow_nan=False)
         project = (self.adapter.prepare_resume(self.project, self.thread_id, prompt)

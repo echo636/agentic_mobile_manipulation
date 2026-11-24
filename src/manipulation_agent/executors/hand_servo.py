@@ -153,6 +153,9 @@ class HandServo:
                 reference = target.get("relative_to_hand")
                 if reference == key[0]:
                     raise SkillError("arm_target_unavailable", "Use the opposite gripper as reference or select a fixed point")
+                if getattr(self.backend, "stock_motor_cameras", False) and target["image_ref"] not in {
+                        image["image_ref"] for image in self.backend.arm_images}:
+                    raise SkillError("stale_image_ref", "Select a pixel from the current motor cameras")
                 pixel = {"image_ref": target["image_ref"], "point": target["point"]}
                 _, point, _ = self.backend._ground(pixel, require_object=False)
             goal = point.to(base_rotation) + base_rotation @ base_rotation.new_tensor(entry["offset_m"])

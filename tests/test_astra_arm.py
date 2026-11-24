@@ -14,6 +14,7 @@ from manipulation_agent.clients.types import PreparedProject
 from manipulation_agent.contracts import Budget
 from manipulation_agent.executors import arm_control
 from manipulation_agent.executors.omnigibson_rgb import RGBBackend
+from manipulation_agent.observations.motor_cameras import MOTOR_CAMERA_PATHS, transfer_click
 from manipulation_agent.observations.mock_rgb import MockRGBBackend
 from manipulation_agent.records import Recorder
 from manipulation_agent.runtime.deadline import EpisodeDeadline
@@ -39,6 +40,7 @@ def test_atomic_command_validation(command):
 
 
 class MotorFixture(MockRGBBackend):
+    stock_motor_cameras = True
     arm_executor = "astra"
     astra_control_scope = "left-arm"
 
@@ -52,7 +54,22 @@ class MotorFixture(MockRGBBackend):
 
     def observe(self):
         obs = super().observe()
-        self.arm_images = obs["images"]
+        import numpy as np
+        self.arm_images = []
+        self.motor_cameras = {}
+        self.current_frames = {}
+        calibration = {"origin_base_m": [0, 0, 0], "size_px": [96, 64],
+                       "K_px": [[60, 0, 48], [0, 60, 32], [0, 0, 1]],
+                       "optical_to_base_rotation": np.eye(3).tolist()}
+        depth = np.ones((64, 96))
+        for image in obs["images"]:
+            self.current_frames[image["image_ref"]] = {"calibration": calibration, "depth_linear": depth}
+        for view in MOTOR_CAMERA_PATHS:
+            ref = f"motor-{self.capture}-{view}"
+            self.arm_images.append(dict(obs["images"][0], image_ref=ref, view=view))
+            self.images[ref] = self.images[obs["images"][0]["image_ref"]]
+            self.motor_cameras[view] = dict(calibration, image_ref=ref)
+            self.current_frames[ref] = {"depth_linear": depth}
         return obs
 
     def move(self, command):
@@ -132,8 +149,9 @@ def test_motor_assigns_both_hands_within_one_parent_action(tmp_path, monkeypatch
     assert result["ok"] and h.backend.on and result["robot"]["hands_holding"] == {"left": True, "right": False}
     (turns,) = sessions
     assert len(turns) == 3
-    assert turns[0][0]["operation"] == {"primitive": "toggle_on", "target": {
-        "image_ref": initial_ref, "point": [.5, .5]}}
+    op = turns[0][0]["operation"]
+    assert op["primitive"] == "toggle_on" and op["target"]["image_ref"].endswith("-head")
+    assert "target_bearing" in op and initial_ref not in json.dumps(turns[0][0])
     assert [obs["robot"]["hands"]["left"]["holding"] for obs, _ in turns] == [False, True, True]
     assert len({images[0][0] for _, images in turns}) == 3
     h.backend._ground.assert_not_called()
@@ -152,9 +170,9 @@ def test_public_two_hand_grasp_and_selective_release(tmp_path, monkeypatch):
     assert rejected["error"]["code"] == "invalid_arguments" and not sessions
     assert visual_action(h, "grasp", "pick")["robot"]["hands_holding"] == {"left": True, "right": True}
     first, feedback = sessions[0]
-    assert "hand" not in first[0]["operation"] and first[0]["robot_model"] == {"model": "r1pro"}
+    assert "hand" not in first[0]["operation"] and first[0]["robot_model"]["model"] == "r1pro"
     assert not first[0]["robot"]["hands"]["right"]["holding"] and feedback[0]["robot"]["hands"]["right"]["holding"]
-    assert "robot_model" not in feedback[0] and len(feedback[1]) == 4
+    assert "robot_model" not in feedback[0] and len(feedback[1]) == 3
     placed = visual_action(h, "release", "drop-one")
     assert placed["ok"] and placed["robot"]["hands_holding"] == {"left": True, "right": False}
     assert visual_action(h, "grasp", "already-held")["error"]["code"] == "arm_unconfirmed"
@@ -301,9 +319,9 @@ def test_public_act_fresh_session_feedback_and_idempotency(tmp_path, monkeypatch
     assert not h.call("act", args, "stale")["ok"]
     assert len(sessions) == 1
     a, b = sessions[0]
-    assert a[0]["operation"]["target"] == target and "operation" not in b[0]
+    assert a[0]["operation"]["target"] is None and "target_bearing" in a[0]["operation"] and "operation" not in b[0]
     assert a[0]["robot"]["elbow"] == 0 and b[0]["robot"]["elbow"] == .2
-    assert len(a[1]) == len(b[1]) == 4 and a[1][0][0] != b[1][0][0]
+    assert len(a[1]) == len(b[1]) == 3 and a[1][0][0] != b[1][0][0]
     assert all(data.startswith(b"\x89PNG") for _, data, _ in a[1])
     assert h.call("act", {"primitive": "release", "target": None, "revision": h.revision}, "second")["ok"]
     assert sessions[1][0][0]["operation"] == {"primitive": "release", "target": None}
@@ -819,32 +837,57 @@ def test_wrist_constraint_couples_support_and_follower_angular_rows(monkeypatch)
     assert .04 < q[0] < .09 and abs(q[1]-q[0]) < .01
 
 
-def test_wrist_views_are_attached_to_each_motor_turn_without_reaching_parent(tmp_path, monkeypatch):
-    class WithWrists(TwoHandFixture):
-        astra_wrist_cameras = True
-
-        def observe(self):
-            obs = super().observe()
-            self.arm_images = list(obs["images"])
-            for side in ("left", "right"):
-                view = side + "_wrist"
-                self.arm_images.append(dict(obs["images"][0], view=view, image_ref=f"wrist-{self.steps}-{view}"))
-            return obs
-
-        def image_bytes(self, ref):
-            if ref.startswith("wrist-"):
-                ref = self.arm_images[0]["image_ref"]
-            return super().image_bytes(ref)
-
-    h = harness(tmp_path, WithWrists)
-    assert len(h.snapshot["images"]) == 4
+def test_only_native_views_reach_each_motor_turn(tmp_path, monkeypatch):
+    h = harness(tmp_path, TwoHandFixture)
+    parent_views = ["front", "back", "left", "right"]
+    assert [f["view"] for f in h.snapshot["images"]] == parent_views
+    parent_ref = h.snapshot["images"][0]["image_ref"]
     sessions = scripted_agents(monkeypatch, [[whole_body_move(right_wrist=1), {**DONE, "base_delta": None}]])
     assert visual_action(h, "toggle_on", "wrist")["ok"]
-    turns = sessions[0]
-    assert len(turns) == 2
-    assert "wrist_cameras" in turns[0][0]["camera_views"]
-    for _, images in turns:
-        assert [label.split()[0] for label, _, _ in images][-2:] == ["left_wrist", "right_wrist"]
-        assert len(images) == 6
-    assert turns[0][1][-1][0] != turns[1][1][-1][0]
-    assert len(h.snapshot["images"]) == 4
+    first, second = sessions[0]
+    for obs, images in (first, second):
+        assert [label.split()[0] for label, _, _ in images] == list(MOTOR_CAMERA_PATHS)
+        assert parent_ref not in json.dumps(obs)
+    assert set(first[0]["robot_model"]["cameras"]) == set(MOTOR_CAMERA_PATHS)
+    assert all(a[0] != b[0] for a, b in zip(first[1], second[1], strict=True))
+    assert [f["view"] for f in h.snapshot["images"]] == parent_views
+
+
+def test_click_transfer_parallax_occlusion_and_direct_control():
+    import numpy as np
+    calibration = dict(size_px=[5, 5], K_px=[[4, 0, 2.5], [0, 4, 2.5], [0, 0, 1]],
+                       optical_to_base_rotation=np.eye(3), origin_base_m=[0, 0, 0])
+    target = {"image_ref": "parent", "point": [.5, .5]}
+    frames = {"parent": {"calibration": calibration}}
+    pixel, bearing = transfer_click(target, frames, {}, allow_depth=False)
+    assert pixel is None and bearing == {"unit_direction_base": [0, 0, 1], "origin_base_m": [0, 0, 0]}
+    frames["parent"]["depth_linear"] = np.full((5, 5), 2.)
+    cameras = {}
+    for name, offset, depth in (("head", 0, .4), ("left_wrist", 2, 2), ("right_wrist", .5, 2)):
+        cameras[name] = dict(calibration, origin_base_m=[offset, 0, 0], image_ref=name)
+        frames[name] = {"depth_linear": np.full((5, 5), depth)}
+    assert transfer_click(target, frames, cameras, allow_depth=True) == (
+        {"image_ref": "right_wrist", "point": [.25, .5]}, bearing)
+    frames["right_wrist"]["depth_linear"][2, 1] = .5
+    assert transfer_click(target, frames, cameras, allow_depth=True) == (None, bearing)
+
+
+def test_selective_release_without_a_projected_motor_pixel(tmp_path, monkeypatch):
+    h = harness(tmp_path, TwoHandFixture)
+    h.backend.items["right"] = "second"
+    h.backend.astra_joints_only = True
+    sessions = scripted_agents(monkeypatch, [[whole_body_move(right=0), {**DONE, "base_delta": None}]])
+    assert visual_action(h, "release", "release-one")["ok"]
+    op = sessions[0][0][0]["operation"]
+    assert op["target"] is None and "target_bearing" in op
+    assert h.backend.items == {"left": "first", "right": None}
+
+
+@pytest.mark.parametrize("views", [("front", "back", "left", "right"),
+                                   ("head", "left_wrist"), ("head", "right_wrist", "left_wrist"),
+                                   ("head", "left_wrist", "right_wrist", "front")])
+def test_motor_client_rejects_an_incorrect_camera_set_before_request(views):
+    session = object.__new__(astra_arm.ArmThread)
+    session.deadline = EpisodeDeadline()
+    with pytest.raises(ArmClientError, match="Expected head"):
+        session.decide({}, [(view + " ref", b"", "image/jpeg") for view in views])

@@ -7,8 +7,6 @@ import math
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from ..observations.rig import camera_mount
-from .omnigibson_backend import WRIST_CAMERA_PATHS
 from .hand_servo import damped_inverse, point_jacobian
 
 
@@ -137,21 +135,12 @@ class RobotParameters:
             }
             if name not in base_axes:
                 joints[name]["reset_position"] = float(robot.reset_joint_pos[i])
-        cameras = {}
         b = self.backend
-        for frame in b.arm_images:
-            view = frame["view"]
-            if view in WRIST_CAMERA_PATHS:
-                continue
-            offset, usd = camera_mount(view, b.rig_height, b.rig_radius, b.rig_pitch_degrees)
-            cameras[view] = {"size_px": [frame["width"], frame["height"]],
-                             "K_px": b._sensor_intrinsics[view].tolist(), "origin_base_m": offset,
-                             "optical_to_base_rotation": [[r[0], -r[1], -r[2]] for r in usd]}
         return {"model": robot.model, "control_tick_seconds": b.og.sim.get_sim_step_dt(),
                 "physics_tick_seconds": b.og.sim.get_physics_dt(), "groups": self.groups, "base_odometry_axes": base_axes,
                 "axes": "+X forward, +Y left, +Z up; camera optical +X right, +Y down, +Z forward",
                 "gripper_closes_toward": robot._grasping_direction + "_joint_limits",
-                "joints": joints, "urdf": urdf_description(robot.urdf_path), "cameras": cameras,
+                "joints": joints, "urdf": urdf_description(robot.urdf_path),
                 "eef_links": dict(robot.eef_link_names), "finger_links": dict(robot.finger_link_names)}
 
     def measure(self, indices, setpoints):
@@ -161,20 +150,7 @@ class RobotParameters:
         pos, quat = robot.get_position_orientation()
         odom_pos, odom_quat = T.relative_pose_transform(pos, quat, *self.odom_origin)
         to_base = T.quat2mat(quat).T
-        wrist_cameras = {}
-        if getattr(self.backend, 'astra_wrist_cameras', False):
-            for image in self.backend.arm_images:
-                view = image['view']
-                if view in WRIST_CAMERA_PATHS:
-                    frame = self.backend.current_frames[image['image_ref']]
-                    usd = to_base @ T.quat2mat(frame['orientation']).to(to_base)
-                    optical = usd * usd.new_tensor([1, -1, -1])
-                    wrist_cameras[view] = {
-                        'image_ref': image['image_ref'], 'size_px': [frame['width'], frame['height']],
-                        'K_px': frame['intrinsic'].tolist(), 'origin_base_m': (to_base @ (frame['position'].to(pos) - pos)).tolist(),
-                        'optical_to_base_rotation': optical.tolist(),
-                    }
-        cameras = {**self.calibration['cameras'], **wrist_cameras}
+        cameras = self.backend.motor_cameras
         jac = robot.get_relative_jacobian()
         col_offset = jac.shape[-1] - len(q)
         hands = {}
@@ -221,8 +197,7 @@ class RobotParameters:
                 "base": base,
                 "hands": hands, "gripper_holding": any(hand["holding"] for hand in hands.values()),
                 "control_tick_seconds": self.backend.og.sim.get_sim_step_dt()}
-        if wrist_cameras:
-            result["wrist_cameras"] = wrist_cameras
+        result["cameras"] = cameras
         if getattr(self.backend, "astra_joints_only", False):
             base["tilt_from_upright_rad"] = math.acos(max(-1., min(1., float(to_base[2, 2]))))
             result["external_contact_links"] = sorted(self._contact_names(self.link_paths, current_only=True))

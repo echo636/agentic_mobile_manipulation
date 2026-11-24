@@ -13,6 +13,7 @@ from ..records import now
 from ..runtime.robot_clock import BASE_SPEED_M_S, TURN_RATE_RAD_S, angle, clock_of
 from .carry import transport_grasps
 from .hand_servo import HandServo
+from ..observations.motor_cameras import transfer_click
 from .robot_parameters import RobotParameters, base_joint_goal
 
 
@@ -281,9 +282,13 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
     whole_body = getattr(backend, "astra_control_scope", "left-arm") == "whole-body"
     joints_only = getattr(backend, "astra_joints_only", False)
     frames = backend.arm_images
-    if target is not None and target["image_ref"] not in {frame["image_ref"] for frame in frames}:
-        raise SkillError("stale_image_ref", "Use a current RGB target")
-    operation = {"primitive": primitive, "target": target, **options}
+    motor_target = bearing = None
+    if target is not None:
+        motor_target, bearing = transfer_click(target, backend.current_frames, backend.motor_cameras,
+                                        allow_depth=whole_body and not joints_only)
+    operation = {"primitive": primitive, "target": motor_target, **options}
+    if bearing is not None:
+        operation["target_bearing"] = bearing
     if whole_body and getattr(backend, "motor_task_goal", None):
         operation["task_goal"] = backend.motor_task_goal
     start_step = backend.steps
@@ -310,9 +315,9 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
             geometry = backend.roboharness_motor
             geometry.plan = None
             geometry.forget("target")
-            if target is not None:
+            if motor_target is not None:
                 try:
-                    geometry.mark("target", target["image_ref"], target["point"])
+                    geometry.mark("target", motor_target["image_ref"], motor_target["point"])
                 except ValueError as exc:
                     initial_feedback = {"tracker_error": str(exc)}
             thread_options["roboharness"] = True
@@ -325,6 +330,8 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                 state = arm.measure()
                 images = [(f'{f["view"]} {f["image_ref"]}', *backend.image_bytes(f["image_ref"])) for f in frames]
                 observation = {"robot": state, "sim_step": backend.steps}
+                if not whole_body:
+                    observation["cameras"] = backend.motor_cameras
                 if geometry is not None:
                     observation["visual_points"] = geometry.points()
                 if feedback:
@@ -332,13 +339,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                 if first:
                     observation["operation"] = operation
                     if whole_body:
-                        observation["robot_model"] = arm.parameters.calibration
-                        if getattr(backend, 'astra_wrist_cameras', False):
-                            observation["camera_views"] = (
-                                "The four surround views and left_wrist and right_wrist RGB share the same capture. "
-                                "Wrist cameras move with the grippers. robot.wrist_cameras describes their current "
-                                "optical frames. Image references use the labeled views and normalized pixels."
-                            )
+                        observation["robot_model"] = dict(arm.parameters.calibration, cameras=backend.motor_cameras)
                         record("robot_model", calibration=observation["robot_model"])
                     first = False
                 record("observation", images=[f["image_ref"] for f in frames], robot=state,

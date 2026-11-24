@@ -84,12 +84,13 @@ also receives the public task instruction so its assigned movement can respect t
 `--astra-control-scope whole-body`. A frozen manifest can select `"astra_control_scope": "whole-body"`
 or `"left-arm"`. The left-arm comparison exposes the original seven arm and two finger axes.
 
-Pass `--astra-wrist-cameras` to the simulator and controller (batch key
-`astra_wrist_cameras`) to include the R1 Pro's stock left and right wrist RGB
-in each whole-body motor turn. The parent planner still receives the four surround
-views. The motor can select pixels in any of its six synchronized images. It
-receives the calibrated wrist-to-base optical transforms for each capture and
-the projected finger pads; depth used for clicked targets stays inside the executor.
+Every Astra motor turn receives three synchronized R1 Pro RGB images in order: head,
+left wrist, right wrist. The planner receives front, back, left and right surround views.
+A planner click gives the motor a bearing in the initial base frame. Whole-body Cartesian
+control also receives the matching motor-view pixel when the surface passes a private
+depth visibility check. Direct joint control receives the bearing alone. Camera calibration
+is updated with each capture as the robot moves. Existing manifests with
+`astra_wrist_cameras` use the same three-camera interface.
 
 The R1 Pro exposes 25 command axes in whole-body mode. Velocity, effort and calibration
 are feedback. The actuator commands use position control.
@@ -108,7 +109,7 @@ latest measured move and grasp-plan residuals when available, including on motor
 
 For a direct-joint experiment, pass `--astra-joints-only` to the simulator and native
 controller, or set `"astra_joints_only": true` with `"arm_executor": "astra"` in a batch.
-The motor receives four RGB views, joint measurements, calibrated distal pad projections
+The motor receives the three native RGB views, joint measurements, calibrated distal pad projections
 and their translational Jacobians. For each pad it also receives estimated increments
 of its seven arm joints for a 1 cm displacement along each base axis at the current pose.
 Direct-joint observations include base tilt from vertical (radians) and the robot links
@@ -123,7 +124,7 @@ their existing setpoints.
 | Data | Interface |
 | --- | --- |
 | Calibration on the first turn of each action | Model, controller groups, native joint axes and anchor frames, position limits, maximum speeds and efforts, drive gains, nominal URDF link inertials and kinematics, camera intrinsics and camera-to-base extrinsics. |
-| Feedback after each move | Four RGB views, joint positions, setpoints, speeds and measured efforts, episode-relative base odometry and twist, both end-effector poses, velocities, finger link positions, grasp feedback and the two end-effector Jacobians. Jacobian rows are linear XYZ followed by angular XYZ, expressed in the current base frame. |
+| Feedback after each move | Head and both wrist RGBs, current camera extrinsics, joint positions, setpoints, speeds and measured efforts, episode-relative base odometry and twist, both end-effector poses, velocities, finger link positions, grasp feedback and the two end-effector Jacobians. Jacobian rows are linear XYZ followed by angular XYZ, expressed in the current base frame. |
 | Absolute position targets | Four torso joints, seven joints per arm (radians), and two independently commanded fingers per hand (meters). Unspecified joints hold the previous target across parent actions. |
 | Planar base control | `base_delta` requests `forward_m`, `left_m` and `yaw_rad` from the heading at the beginning of the move. A speed- and acceleration-limited reference drives the base for the requested ticks. The receipt reports remaining translation and yaw. |
 | Optional Cartesian control | Each `hand_targets` entry selects a hand, a grasp center or distal finger pad, and a target. A current RGB click uses the camera range sample at that pixel inside the executor. `current` applies a relative move and `previous` continues from the last goal for that site in this motor thread. `offset_m` uses the initial base axes of this move. Both arms can run closed-loop IK in the same physics steps while the model commands grippers, trunk and base. Named arm axes keep their targets while the remaining axes track the hand site. |

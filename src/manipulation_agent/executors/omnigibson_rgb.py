@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 from ..contracts import SkillError
 from ..runtime.deadline import EpisodeDeadline
-from .omnigibson_backend import OmniGibsonBackend, WRIST_CAMERA_PATHS
+from .omnigibson_backend import OmniGibsonBackend
+from ..observations.motor_cameras import MOTOR_CAMERA_PATHS, optical_camera
 from ..observations.rig import DIRECTIONS, camera_mount, robot_head_mount_height, look_at_orientation
 from ..records import JsonlAppend, now
 from ..runtime.robot_clock import charge_base_motion, clocked_action, clocked_leaf, robot_clock_record
@@ -71,9 +72,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             raise ValueError('Joints-only control requires the whole-body Astra motor')
         if astra_roboharness and (self.astra_control_scope != 'whole-body' or astra_joints_only):
             raise ValueError('RoboHarness requires whole-body Astra with geometry enabled')
-        if astra_wrist_cameras and self.astra_control_scope != 'whole-body':
-            raise ValueError('Wrist cameras require the whole-body Astra motor')
-        self.astra_wrist_cameras = astra_wrist_cameras
+        if astra_wrist_cameras and arm_executor != 'astra':
+            raise ValueError('Motor cameras require the Astra arm executor')
+        self.stock_motor_cameras = arm_executor == 'astra'
         self.astra_roboharness = astra_roboharness
         self.roboharness_motor = None
         self.astra_joints_only = astra_joints_only
@@ -159,13 +160,13 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             'source':'https://docs.isaacsim.omniverse.nvidia.com/5.1.0/overview/known_issues.html',
             'purpose':'synchronous Replicator capture; not a proven native crash fix'},indent=2)+'\n')
         cameras = {sensor.prim_path: sensor for name, sensor in self.robot.sensors.items() if ':Camera:' in name}
-        wrist_sensors = {}
-        if self.astra_wrist_cameras:
-            for view, path in WRIST_CAMERA_PATHS.items():
+        motor_sensors = {}
+        if self.stock_motor_cameras:
+            for view, path in MOTOR_CAMERA_PATHS.items():
                 prim = self.robot.prim_path + path
                 if prim not in cameras:
-                    raise RuntimeError(f'Stock wrist camera missing from restored robot: {prim}')
-                wrist_sensors[view] = cameras.pop(prim)
+                    raise RuntimeError(f'Stock motor camera missing from restored robot: {prim}')
+                motor_sensors[view] = cameras.pop(prim)
         if cameras:
             raise RuntimeError('Unexpected stock robot cameras: '+', '.join(cameras))
         from omnigibson.sensors import VisionSensor
@@ -179,9 +180,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             from .arm_control import JointArm
             self.joint_arm = JointArm(self, whole_body=self.astra_control_scope == 'whole-body')
         with self._startup_stage('surround_camera_setup_and_warmup'):
-            for direction in [*DIRECTIONS, *wrist_sensors]:
-                if direction in wrist_sensors:
-                    sensor = wrist_sensors[direction]
+            for direction in [*DIRECTIONS, *motor_sensors]:
+                if direction in motor_sensors:
+                    sensor = motor_sensors[direction]
                 else:
                     sensor = self._preloaded_rgb_sensor('mas_rgb_'+direction)
                 if sensor is None:
@@ -250,8 +251,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         base_pos, base_quat = self.robot.get_position_orientation()
         rotation = T.quat2mat(base_quat)
         for direction, sensor in self.rig.items():
-            if direction in WRIST_CAMERA_PATHS:
-                continue  # Stock cameras follow their physical wrist links.
+            if direction in MOTOR_CAMERA_PATHS:
+                continue  # Stock cameras follow their physical robot links.
             offset, basis = camera_mount(direction, self.rig_height, radius=self.rig_radius,
                                          pitch_degrees=self.rig_pitch_degrees)
             offset = self.torch.tensor(offset, device=base_pos.device)
@@ -377,7 +378,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         import numpy as np
         self._position_rig()
         sensors = {view: sensor for view, sensor in self.rig.items()
-                   if require_calibration or view not in WRIST_CAMERA_PATHS}
+                   if require_calibration or view not in MOTOR_CAMERA_PATHS}
         if include_spectator: sensors['spectator'] = self.spectator
         # Flush render-product latency after camera poses change, with physics frozen.
         for _ in range(flushes - 1):
@@ -595,6 +596,10 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                                           require_calibration=True)
         self.capture_index+=1
         self.current_frames={}
+        stock_motor = getattr(self, 'stock_motor_cameras', False)
+        if stock_motor:
+            import omnigibson.utils.transform_utils as T
+            world_to_base = T.quat2mat(before_quat).T
         folder=self.output/'frames';folder.mkdir(exist_ok=True)
         private_folder=self.output/'executor_frames';private_folder.mkdir(exist_ok=True)
         images=[];audit=[]
@@ -609,6 +614,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             position,orientation=sensor.get_position_orientation()
             frame={'sensor':sensor,'position':position.clone(),'orientation':orientation.clone(),
                    'intrinsic':self._sensor_intrinsics[view],'width':pixels.shape[1],'height':pixels.shape[0]}
+            if stock_motor:
+                frame['calibration'] = optical_camera(frame, before_pos, world_to_base, T.quat2mat(orientation))
             data,info=self._sensor_packets[view]
             if getattr(self, 'astra_roboharness', False):
                 frame['rgb'] = pixels.copy()
@@ -643,10 +650,14 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         if not unchanged: raise RuntimeError('Read-only camera capture changed robot state')
         self._video_frame('observation_boundary', rendered=rendered)
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
-            self.arm_images = images
+            self.arm_images = [image for image in images if image['view'] in MOTOR_CAMERA_PATHS]
+            self.motor_cameras = {
+                image['view']: dict(self.current_frames[image['image_ref']]['calibration'], image_ref=image['image_ref'])
+                for image in self.arm_images
+            }
         if getattr(self, 'roboharness_motor', None) is not None:
-            self.roboharness_motor.update(images)
-        parent_images = [image for image in images if image['view'] not in WRIST_CAMERA_PATHS]
+            self.roboharness_motor.update(self.arm_images)
+        parent_images = [image for image in images if image['view'] not in MOTOR_CAMERA_PATHS]
         return {'images':parent_images,'observation_mode':self.mode,'capture':capture}
 
     def image_bytes(self,ref):
@@ -1117,12 +1128,12 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         result=super().evaluate()
         result['protocol']='rgb_agent_ideal_executor_v9_shared_episode_clock'
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
-            result['protocol'] = ('rgb_agent_astra_whole_body_v5' if self.astra_control_scope == 'whole-body'
-                                  else 'rgb_agent_astra_joint_arm_v1')
+            result['protocol'] = ('rgb_agent_astra_whole_body_v6' if self.astra_control_scope == 'whole-body'
+                                  else 'rgb_agent_astra_joint_arm_v2')
             if getattr(self, 'astra_joints_only', False):
-                result['protocol'] = 'rgb_agent_astra_whole_body_joints_v1'
+                result['protocol'] = 'rgb_agent_astra_whole_body_joints_v2'
             if getattr(self, 'astra_roboharness', False):
-                result['protocol'] = 'astra_roboharness_rgbd_v1'
+                result['protocol'] = 'astra_roboharness_rgbd_v2'
         result['observation_mode']=self.mode
         result['demo_motion']=getattr(self,'demo_motion',False)
         result.update(robot_clock_record(self))
@@ -1199,7 +1210,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         result['camera_rig'] = {'horizontal_fov_degrees':90,'pitch_down_degrees':self.rig_pitch_degrees,
             'mount_radius_m':self.rig_radius,'mount_height_m':self.rig_height,'views':list(DIRECTIONS),
             'height_policy':'initial_visual_head_and_body_excluding_arms_and_hands_with_5cm_clearance',
-            'stock_wrist_cameras_enabled':getattr(self,'astra_wrist_cameras',False)}
+            'stock_motor_camera_views':list(MOTOR_CAMERA_PATHS) if getattr(self,'stock_motor_cameras',False) else []}
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
             from ..clients.astra_arm import MODEL
             whole_body = self.astra_control_scope == 'whole-body'
@@ -1208,8 +1219,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                              'scope': self.astra_control_scope,
                              'command': ('joint_positions_planar_displacement_and_cartesian_hand_sites'
                                          if whole_body else 'absolute_joint_positions'),
-                             'feedback': ('four_rgb_proprioception_anonymous_touch_and_tracking_residual'
-                                          if whole_body else 'four_rgb_and_proprioception')},
+                             'feedback': ('head_and_wrists_rgb_proprioception_anonymous_touch_and_tracking_residual'
+                                          if whole_body else 'head_and_wrists_rgb_and_proprioception')},
                 grounding=('selected_visible_surface_for_pixel_servo_and_navigation' if whole_body else
                            'depth_backprojection_for_navigation_only'),
                 private_grounding_provider=('selected_pixel_depth_only' if whole_body else 'navigation_selected_pixel_depth_only'),
@@ -1220,19 +1231,17 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 placement={'mode': 'joint_motion_and_finger_release', 'verification': 'motor_agent_report'})
             if getattr(self, 'astra_joints_only', False):
                 result['arm_control']['command'] = 'absolute_named_joint_positions_and_planar_displacement'
-                result['arm_control']['feedback'] = 'four_rgb_proprioception_and_anonymous_touch'
+                result['arm_control']['feedback'] = 'head_and_wrists_rgb_proprioception_and_anonymous_touch'
                 result['grounding'] = result['private_grounding_provider'] = 'navigation_selected_pixel_depth_only'
                 result['grounding_protocol']['manipulation'] = 'rgb_and_robot_proprioception'
             if getattr(self, 'astra_roboharness', False):
                 result['arm_control'].update(command='joint_hand_site_and_roboharness_geometry_tools',
-                    feedback='four_rgb_proprioception_anonymous_touch_and_sensor_rgbd_tracks',
+                    feedback='head_and_wrists_rgb_proprioception_anonymous_touch_and_sensor_rgbd_tracks',
                     roboharness_commit='69b811646beaf6409194fc505ee70fb45e12da44')
                 result['grounding_protocol']['manipulation'] = 'registered_rgbd_points_and_stock_arm_grasp_plans'
 
-        if getattr(self, 'astra_wrist_cameras', False):
-            control = result['arm_control']
-            control['rgb_views'] = [*DIRECTIONS, *WRIST_CAMERA_PATHS]
-            control['feedback'] = control['feedback'].replace('four_rgb', 'six_rgb')
+        if getattr(self, 'stock_motor_cameras', False):
+            result['arm_control']['rgb_views'] = list(MOTOR_CAMERA_PATHS)
         return result
 
     def close(self):
