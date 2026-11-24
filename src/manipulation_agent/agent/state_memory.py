@@ -207,9 +207,66 @@ def _is_image_part(node: Any) -> bool:
 
 
 
-def _placed_by_robot(info):
+LABEL_MAX = 40
+STATE_MEMORY_LABEL_KEYS = ('item_label', 'target_label')
+STATE_MEMORY_LABEL_TEXT = (
+    ' Optional item_label and target_label (short text up to 40 characters, or null) attach your own '
+    'readable names for the item or target container/surface in state_memory.'
+)
+
+
+def state_memory_catalog(catalog, *, enabled: bool = False):
+    """Proxy-side catalog transform for --state-memory on: expose optional item_label / target_label on act."""
+    if not enabled:
+        return catalog
+    out = []
+    for spec in catalog:
+        spec = copy.deepcopy(spec)
+        if spec.get('name') == 'act':
+            props = spec.get('inputSchema', {}).get('properties', {})
+            if 'item_label' not in props:
+                props['item_label'] = {
+                    'type': ['string', 'null'],
+                    'maxLength': LABEL_MAX,
+                    'description': 'Optional short label you choose for the manipulated item in state_memory (or null).',
+                }
+            if 'target_label' not in props:
+                props['target_label'] = {
+                    'type': ['string', 'null'],
+                    'maxLength': LABEL_MAX,
+                    'description': 'Optional short label you choose for the target container, surface, or unit in state_memory (or null).',
+                }
+            if STATE_MEMORY_LABEL_TEXT not in spec.get('description', ''):
+                spec['description'] = spec.get('description', '') + STATE_MEMORY_LABEL_TEXT
+        out.append(spec)
+    return out
+
+
+def _is_anonymous_id(value: Any, prefix: str) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(rf'{prefix}_\d+', value))
+
+
+def _format_entity_id(entity_id: str, info: dict[str, Any] | None) -> str:
+    label = (info or {}).get('label')
+    if isinstance(label, str) and label and label != entity_id:
+        return f'{entity_id}({label})'
+    return entity_id
+
+
+def _placed_by_robot(info, object_states: dict[str, dict[str, Any]] | None = None):
     """Memory only counts items the robot itself placed inside; it never observes other contents."""
-    n = len(info.get('items_inside') or [])
+    items = info.get('items_inside') or []
+    n = len(items)
+    named = []
+    for oid in items:
+        obj = (object_states or {}).get(oid) if isinstance(object_states, dict) else None
+        lbl = (obj or {}).get('label')
+        if isinstance(lbl, str) and lbl:
+            named.append(lbl)
+        elif not _is_anonymous_id(oid, 'item'):
+            named.append(str(oid))
+    if named:
+        return f"robot placed {n} item(s) inside ({', '.join(named[:4])}); other contents not tracked"
     return f"robot placed {n} item(s) inside; other contents not tracked"
 
 class StateMemory:
@@ -576,6 +633,15 @@ class StateMemory:
                 entry['hint'] = hint
         self.current_location = loc_id
 
+    def has_custom_labels(self) -> bool:
+        for oid, info in self.object_states.items():
+            if info.get('label') or not _is_anonymous_id(oid, 'item'):
+                return True
+        for cid, info in self.container_states.items():
+            if info.get('label') or not _is_anonymous_id(cid, 'container'):
+                return True
+        return False
+
     def _match_or_create_container(
         self,
         arguments: dict[str, Any],
@@ -587,40 +653,39 @@ class StateMemory:
         create_if_missing: bool = True,
     ) -> str | None:
         explicit = _clean_short(arguments.get('container_label') or arguments.get('target_label'), 40)
+        heading = getattr(self, '_click_heading', None)
+        stance = getattr(self, '_click_stance', None)
+        ray = ({'xy': [round(stance[0], 3), round(stance[1], 3)], 'heading': round(heading, 1),
+                'y': None if not point else point[1]} if heading is not None and stance is not None else None)
+
+        def take(cid):
+            if ray is not None:
+                rays = self.container_states[cid].setdefault('rays', [])
+                if ray not in rays:
+                    rays.append(dict(ray))
+            if explicit and not self.container_states[cid].get('label'):
+                self.container_states[cid]['label'] = explicit
+            return cid
+
         if explicit:
-            if explicit not in self.container_states and create_if_missing:
-                self.container_states[explicit] = {
-                    'id': explicit,
-                    'location': self.current_location,
-                    'state': 'unknown',
-                    'verified_closed': False,
-                    'items_inside': [],
-                    'partial_opening': False,
-                    'needs_reinspection': False,
-                    'opened_at_step': None,
-                    'closed_at_step': None,
-                    'last_step': self.steps_observed,
-                    'last_revision': self.last_revision,
-                    'view': view,
-                    'point': point,
-                    'hint': hint,
-                }
-            return explicit if explicit in self.container_states else None
+            if explicit in self.container_states:
+                return take(explicit)
+            norm_explicit = _norm_key(explicit)
+            if norm_explicit:
+                for info in reversed(list(self.container_states.values())):
+                    if (_norm_key(info.get('label')) == norm_explicit
+                            or _norm_key(info.get('id')) == norm_explicit):
+                        return take(info['id'])
 
         candidates_here = [
             info for info in self.container_states.values()
             if info.get('location') == self.current_location
         ]
         norm_hint = _norm_key(hint)
-        if norm_hint:
+        if norm_hint and not explicit:
             for info in reversed(candidates_here):
                 if _norm_key(info.get('hint')) == norm_hint:
-                    return info['id']
-
-        heading = getattr(self, '_click_heading', None)
-        stance = getattr(self, '_click_stance', None)
-        ray = ({'xy': [round(stance[0], 3), round(stance[1], 3)], 'heading': round(heading, 1),
-                'y': None if not point else point[1]} if heading is not None and stance is not None else None)
+                    return take(info['id'])
 
         def state_ok(info):
             return not expected_current_state or info.get('state') in {expected_current_state, 'unknown'}
@@ -636,13 +701,6 @@ class StateMemory:
                 if sc is not None and (best is None or sc < best):
                     best = sc
             return best
-
-        def take(cid):
-            if ray is not None:
-                rays = self.container_states[cid].setdefault('rays', [])
-                if ray not in rays:
-                    rays.append(dict(ray))
-            return cid
 
         # Main rule. With a line of sight (odometry stance + heading): any of the record's lines of sight agrees
         # (same stance: heading within SAME_CONTAINER_HEADING_DEG and |dy| <= 0.25; different stances: the two
@@ -690,13 +748,16 @@ class StateMemory:
             # No click at all (old compatibility events): the one container here in that state.
             matching_state = [info for info in candidates_here if info.get('state') == expected_current_state]
             if len(matching_state) == 1:
-                return matching_state[0]['id']
+                return take(matching_state[0]['id'])
 
         if not create_if_missing:
             return None
-        self._container_seq += 1
-        cid = f'container_{self._container_seq}'
-        self.container_states[cid] = {
+        if explicit:
+            cid = explicit
+        else:
+            self._container_seq += 1
+            cid = f'container_{self._container_seq}'
+        entry = {
             'id': cid,
             'location': self.current_location,
             'state': 'unknown',
@@ -713,6 +774,9 @@ class StateMemory:
             'hint': hint,
             'rays': [] if ray is None else [dict(ray)],
         }
+        if explicit:
+            entry['label'] = explicit
+        self.container_states[cid] = entry
         return cid
 
     def _observe_notes(self, name: str, arguments: dict[str, Any], result: dict[str, Any]) -> None:
@@ -963,17 +1027,28 @@ class StateMemory:
             explicit_item = _clean_short(
                 args.get('item_label') or args.get('object_label') or args.get('target_label'), 40
             )
+            regrasped = self._regrasped_unverified_item()
             if explicit_item:
+                if regrasped is not None and _is_anonymous_id(regrasped, 'item'):
+                    self.object_states.pop(regrasped, None)
                 item_id = explicit_item
+                existing = self.object_states.get(item_id)
+                if (existing is not None and existing.get('status') not in {'held', 'unverified_after_release'}
+                        and existing.get('area') != self.current_location):
+                    suffix = 2
+                    while f'{explicit_item}#{suffix}' in self.object_states:
+                        suffix += 1
+                    item_id = f'{explicit_item}#{suffix}'
             else:
-                item_id = self._regrasped_unverified_item()
+                item_id = regrasped
                 if item_id is None:
                     self._item_seq += 1
                     item_id = f'item_{self._item_seq}'
 
             # If grasping from a currently open container in the same view/proximity, remove one matching item if tracked
+            container_lookup_args = {k: v for k, v in args.items() if k != 'target_label'}
             src_cid = self._match_or_create_container(
-                args, view=view, point=point, hint=None, expected_current_state='open', create_if_missing=False
+                container_lookup_args, view=view, point=point, hint=None, expected_current_state='open', create_if_missing=False
             )
             if src_cid and self.container_states[src_cid]['items_inside']:
                 inside_list = self.container_states[src_cid]['items_inside']
@@ -987,8 +1062,10 @@ class StateMemory:
                 'from_location': self.current_location,
                 'hint': hint,
             }
+            if explicit_item:
+                self.hand_holding['label'] = explicit_item
             prev_obj = self.object_states.get(item_id, {})
-            self.object_states[item_id] = {
+            obj_entry = {
                 **prev_obj,
                 'id': item_id,
                 'location': 'in_hand',
@@ -1000,6 +1077,9 @@ class StateMemory:
                 'last_revision': self.last_revision,
                 'hint': hint or prev_obj.get('hint'),
             }
+            if explicit_item:
+                obj_entry['label'] = explicit_item
+            self.object_states[item_id] = obj_entry
 
         elif primitive in HAND_RELEASING_PRIMITIVES:
             held_id = self.hand_holding.get('item')
@@ -1007,6 +1087,7 @@ class StateMemory:
                 self._item_seq += 1
                 held_id = f'item_{self._item_seq}'
             held_hint = self.hand_holding.get('hint')
+            place_item_label = _clean_short(args.get('item_label') or args.get('object_label'), 40)
             status_label = PLACEMENT_STATUS_MAP.get(primitive, 'placed')
             dest_str = f'at:{self.current_location}'
             cid_used = None
@@ -1026,7 +1107,7 @@ class StateMemory:
                         last_step=step,
                         last_revision=self.last_revision,
                     )
-                    dest_str = f'inside:{cid_used}'
+                    dest_str = f'inside:{_format_entity_id(cid_used, cinfo)}'
             elif primitive == 'place_on_top':
                 surf_label = _clean_short(args.get('surface_label') or args.get('target_label'), 40)
                 if not surf_label:
@@ -1034,10 +1115,11 @@ class StateMemory:
                     surf_label = f'surface@{self.current_location}'
                 dest_str = f'on_top:{surf_label}'
             else:
-                dest_str = f'{status_label}:{self.current_location}'
+                tgt_label = _clean_short(args.get('target_label'), 40)
+                dest_str = f'{status_label}:{tgt_label}' if tgt_label else f'{status_label}:{self.current_location}'
 
             prev_obj = self.object_states.get(held_id, {})
-            self.object_states[held_id] = {
+            obj_entry = {
                 **prev_obj,
                 'id': held_id,
                 'location': dest_str,
@@ -1049,6 +1131,9 @@ class StateMemory:
                 'last_revision': self.last_revision,
                 'hint': held_hint or prev_obj.get('hint') or hint,
             }
+            if place_item_label and not obj_entry.get('label'):
+                obj_entry['label'] = place_item_label
+            self.object_states[held_id] = obj_entry
             self.hand_holding = {
                 'status': 'empty',
                 'item': None,
@@ -1203,8 +1288,10 @@ class StateMemory:
     # ------------------------------------------------------------------
     def render_memory_summary(self, *, max_chars: int = 620) -> str:
         """Render a compact structured summary (~100-150 tokens) bounded by `max_chars`."""
+        held_item = self.hand_holding.get('item')
+        held_disp = _format_entity_id(str(held_item), self.object_states.get(held_item)) if held_item else None
         hand_desc = (
-            f"holding({self.hand_holding['item']})"
+            f"holding({held_disp})"
             if self.hand_holding.get('status') == 'holding_item'
             else 'empty'
         )
@@ -1237,12 +1324,12 @@ class StateMemory:
 
         # Line 2: Containers (verified closed with items vs currently open)
         closed_verified = [
-            f"{cid}@{info['location']}[closed, {_placed_by_robot(info)}]"
+            f"{_format_entity_id(cid, info)}@{info['location']}[closed, {_placed_by_robot(info, self.object_states)}]"
             for cid, info in self.container_states.items()
             if info.get('state') == 'closed' and info.get('verified_closed')
         ]
         open_now = [
-            f"{cid}@{info['location']}[open, {_placed_by_robot(info)}"
+            f"{_format_entity_id(cid, info)}@{info['location']}[open, {_placed_by_robot(info, self.object_states)}"
             + (', partial_open' if info.get('partial_opening') else '') + ']'
             for cid, info in self.container_states.items()
             if info.get('state') == 'open'
@@ -1263,13 +1350,14 @@ class StateMemory:
         unverified = self.unverified_items()
         if verified_objs or unverified:
             recent_v = [
-                f"{o['id']}->{o['location']}"
+                f"{_format_entity_id(o['id'], o)}->{o['location']}"
                 + (f"({o['pieces_created']}pcs)" if o.get('pieces_created') else '')
                 for o in verified_objs[-4:]
             ]
             obj_line = f"- Verified items({len(verified_objs)}): " + (', '.join(recent_v) if recent_v else 'none')
             if unverified:
-                obj_line += f" | UNVERIFIED_RELEASE: {', '.join(unverified[:3])}"
+                unv_disp = [_format_entity_id(uid, self.object_states.get(uid)) for uid in unverified[:3]]
+                obj_line += f" | UNVERIFIED_RELEASE: {', '.join(unv_disp)}"
             lines.append(obj_line)
 
         # Line 4: Process, tool state, and failure loop alert
@@ -1301,6 +1389,14 @@ class StateMemory:
 
     def public_view(self, *, include_handoff: bool = False, instruction: str | None = None) -> dict[str, Any]:
         """Compact JSON block attached to public `initialize` / `look` / `act` receipts."""
+        hand_item = self.hand_holding.get('item')
+        hand_block: dict[str, Any] = {
+            'status': self.hand_holding['status'],
+            'item': hand_item,
+        }
+        hand_lbl = self.hand_holding.get('label') or (self.object_states.get(hand_item) or {}).get('label')
+        if hand_lbl and hand_lbl != hand_item:
+            hand_block['label'] = hand_lbl
         view: dict[str, Any] = {
             'summary': self.render_memory_summary(),
             'current_location': self.current_location,
@@ -1309,22 +1405,25 @@ class StateMemory:
                 f"{e['from_location']}<->{e['to_location']}": e['seconds']
                 for e in self.travel_edges()[-10:]
             },
-            'hand_holding': {
-                'status': self.hand_holding['status'],
-                'item': self.hand_holding.get('item'),
-            },
+            'hand_holding': hand_block,
             'verified_closed_containers': {
                 cid: {
                     'location': info['location'],
                     'items_count': len(info['items_inside']),
-                    'items': info['items_inside'][-6:],
+                    'items': [
+                        _format_entity_id(oid, self.object_states.get(oid))
+                        for oid in info['items_inside'][-6:]
+                    ],
                     'closed_at_step': info.get('closed_at_step'),
+                    **({'label': info['label']} if info.get('label') and info['label'] != cid else {}),
                 }
                 for cid, info in self.container_states.items()
                 if info.get('state') == 'closed' and info.get('verified_closed')
             },
             'open_containers': [
-                cid for cid, info in self.container_states.items() if info.get('state') == 'open'
+                _format_entity_id(cid, info)
+                for cid, info in self.container_states.items()
+                if info.get('state') == 'open'
             ],
             'verified_placements_count': sum(
                 1 for o in self.object_states.values()
@@ -1438,7 +1537,8 @@ class StateMemory:
         closed_map = self.verified_closed_containers()
         if closed_map:
             closed_desc = '; '.join(
-                f"{cid} at {info['location']} ({len(info['items_inside'])} verified item(s) inside: {', '.join(info['items_inside'][:6])})"
+                f"{_format_entity_id(cid, info)} at {info['location']} ({len(info['items_inside'])} verified item(s) inside: "
+                f"{', '.join(_format_entity_id(oid, self.object_states.get(oid)) for oid in info['items_inside'][:6])})"
                 for cid, info in list(closed_map.items())[:8]
             )
             lines.append(
@@ -1447,7 +1547,9 @@ class StateMemory:
 
         open_map = self.open_containers()
         if open_map:
-            open_desc = ', '.join(f"{cid}@{info['location']}" for cid, info in list(open_map.items())[:8])
+            open_desc = ', '.join(
+                f"{_format_entity_id(cid, info)}@{info['location']}" for cid, info in list(open_map.items())[:8]
+            )
             lines.append(f'Currently open enclosures: {open_desc}.')
 
         named = self.named_places()

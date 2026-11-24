@@ -13,13 +13,44 @@ from __future__ import annotations
 from copy import deepcopy
 
 NAME_MAX = 40
-NAME_SCHEMA = {'type': ['string', 'null'], 'maxLength': NAME_MAX}
-PLACE_SCHEMA = {'type': ['string', 'null'], 'maxLength': NAME_MAX}
-NAME_TEXT = (' Optional name_here (text up to 40 characters, or null) names the place where the robot is after this '
-             'call; the name appears in state_memory.')
-RETURN_TEXT = (' return_to drives back to a place the robot has visited: target=null and place = a name you gave '
-               'with name_here or a loc id from state_memory. It takes one step; travel time is charged as usual.')
+NAME_SCHEMA = {
+    'type': ['string', 'null'],
+    'maxLength': NAME_MAX,
+    'description': 'Optional short name (1-40 chars, or null) to label the robot\'s current area in state_memory.',
+}
+PLACE_SCHEMA = {
+    'type': ['string', 'null'],
+    'maxLength': NAME_MAX,
+    'description': 'For primitive="return_to": a place name you gave with name_here or a loc_N id from state_memory (otherwise null).',
+}
+NAME_TEXT = (' Optional name_here (1-40 chars, or null) labels the area where the robot is after this call '
+             'in state_memory so you can recognize or return to it later.')
+RETURN_TEXT = (' Use primitive="return_to" with target=null and place="<name or loc_N>" (a name you gave with '
+               'name_here or a visited loc id from state_memory) to drive straight back to that visited spot in one '
+               'step; travel time is charged as usual.')
 NAME_HELP = 'name_here must be text of 1 to 40 characters, for example {"name_here": "kitchen counter"}.'
+
+
+def place_instructions(*, names=False, ret=False):
+    """Concise generic guidance for active place naming / return_to options (empty string when both off)."""
+    if names and ret:
+        return (
+            'Place naming and return: when you arrive at a useful area or work spot, pass optional name_here '
+            '(1-40 chars) on act or look to label that location in state_memory. '
+            'To go back to any labeled or previously visited spot later in one step, call act with '
+            'primitive="return_to", target=null, place="<name or loc_N>", and the latest revision.'
+        )
+    if names:
+        return (
+            'Place naming: when you arrive at a useful area or work spot, pass optional name_here '
+            '(1-40 chars) on act or look to label that location in state_memory.'
+        )
+    if ret:
+        return (
+            'Place return: to go back to any previously visited location listed in state_memory in one step, '
+            'call act with primitive="return_to", target=null, place="<loc_N>", and the latest revision.'
+        )
+    return ''
 
 
 def place_catalog(catalog, *, names=False, ret=False):

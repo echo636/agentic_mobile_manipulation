@@ -16,46 +16,65 @@ from .types import ClientCapability, ClientRunResult, PreparedProject
 from .events import completed_robot_action_event, parse_events, successful_finish_event
 
 
-BWRAP_RETRY_ATTEMPTS = 3
+BWRAP_RETRY_ATTEMPTS = 4  # 1 initial start + up to 3 retries on transient 0-event start failures
 BWRAP_RETRY_WAIT_SECONDS = 10.0
 
 
-def _bwrap_start_failure(output: Path, returncode) -> bool:
-    """The sandbox wrapper failed before the client produced any model event (host autofs mount in transition)."""
+def _transient_start_failure(output: Path, returncode) -> str | None:
+    """Transient facility start failure before the client produced any model event.
+
+    Matches:
+    - bwrap mount races (host autofs mount in transition),
+    - 0-event MCP server handshake / required-server initialization timeouts.
+    """
     if returncode in (0, None):
-        return False
+        return None
     events, err = output / 'model_events.jsonl', output / 'client.stderr.log'
     if events.exists() and events.stat().st_size > 0:
-        return False
+        return None
     try:
-        text = err.read_text(errors='replace')[:4000]
+        text = err.read_text(errors='replace')[:65536]
     except OSError:
-        return False
-    return text.lstrip().startswith('bwrap:') and ('mount' in text)
+        return None
+    if text.lstrip().startswith('bwrap:') and ('mount' in text):
+        return 'bwrap_mount'
+    low = text.lower()
+    if 'timed out handshaking with mcp server' in low:
+        return 'mcp_handshake_timeout'
+    if 'required mcp servers failed to initialize' in low:
+        return 'mcp_init_failed'
+    return None
+
+
+def _bwrap_start_failure(output: Path, returncode) -> bool:
+    """Compatibility helper: True when the start failure is specifically a bwrap mount error."""
+    return _transient_start_failure(output, returncode) == 'bwrap_mount'
 
 
 def run_process(project: PreparedProject, output: Path, timeout: float | None,
                 on_start: Callable[[int], None] | None = None, *,
                 event_client: str = 'codex', finish_exit_grace: float = 5.0,
                 max_robot_calls: int = 0) -> ClientRunResult:
-    """v12 (facility, all methods): retry the client start when bwrap fails before any model event.
+    """v12/rc3-h5 (facility, all methods): retry the client start on transient 0-event start failures.
 
-    Only a start failure with an empty model event stream and a bwrap mount error is retried (at most
-    BWRAP_RETRY_ATTEMPTS starts); the failed stderr is kept as client.stderr.bwrap_attempt<k>.log and each retry is
-    listed in bwrap_retries.json. Nothing reached the model, so the episode is unchanged from its point of view.
+    Only a start failure with an empty model event stream and a transient bwrap mount or MCP handshake/init
+    error is retried (up to BWRAP_RETRY_ATTEMPTS - 1 retries with backoff); the failed stderr is kept as
+    client.stderr.bwrap_attempt<k>.log and each retry is listed in bwrap_retries.json. Nothing reached the
+    model, so the episode is unchanged from its point of view.
     """
     retries = []
     for attempt in range(1, BWRAP_RETRY_ATTEMPTS + 1):
         result = _run_process_once(project, output, timeout, on_start, event_client=event_client,
                                    finish_exit_grace=finish_exit_grace, max_robot_calls=max_robot_calls)
-        if attempt == BWRAP_RETRY_ATTEMPTS or not _bwrap_start_failure(output, result.returncode):
+        reason = _transient_start_failure(output, result.returncode)
+        if attempt == BWRAP_RETRY_ATTEMPTS or not reason:
             break
         kept = output / f'client.stderr.bwrap_attempt{attempt}.log'
         (output / 'client.stderr.log').replace(kept)
-        retries.append({'attempt': attempt, 'returncode': result.returncode, 'stderr': kept.name,
-                        'at_unix': time.time()})
+        retries.append({'attempt': attempt, 'reason': reason, 'returncode': result.returncode,
+                        'stderr': kept.name, 'at_unix': time.time()})
         (output / 'bwrap_retries.json').write_text(json.dumps(retries, indent=1) + '\n')
-        time.sleep(BWRAP_RETRY_WAIT_SECONDS)
+        time.sleep(BWRAP_RETRY_WAIT_SECONDS * attempt)
     return result
 
 

@@ -13,7 +13,17 @@ def _jpeg(colour=(120, 90, 60)):
 
 
 def _obs(rev, remaining):
-    return {'ok': True, 'observation': {'revision': rev}, 'execution_budget': {'steps_remaining': remaining}}
+    return {
+        'ok': True,
+        'observation': {
+            'revision': rev,
+            'images': [
+                {'image_ref': f'rgb-{rev + 1:05d}-front'},
+                {'image_ref': f'rgb-{rev + 1:05d}-left'},
+            ],
+        },
+        'execution_budget': {'steps_remaining': remaining},
+    }
 
 
 def test_parse_checklist_lines():
@@ -43,7 +53,7 @@ def test_first_achieved_requests_checklist_then_confirmed_items_pass(tmp_path):
     assert payload['error']['action_step_used'] is False
     ev.observe('look', _obs(41, 29))
     fwd, payload, _ = ev.on_finish({'outcome': 'achieved',
-                                    'reason': 'ITEM: plate -> table | rgb-00041-front | 0.5, 0.5'}, lambda r: _jpeg())
+                                    'reason': 'ITEM: plate -> table | rgb-00042-front | 0.5, 0.5'}, lambda r: _jpeg())
     assert fwd and payload['finish_evidence']['decision'] == 'accepted'
     assert calls and calls[0][1] == 2          # close + wider crop for one item
     rows = [json.loads(l) for l in (tmp_path / 'finish_evidence.jsonl').read_text().splitlines()]
@@ -53,7 +63,7 @@ def test_first_achieved_requests_checklist_then_confirmed_items_pass(tmp_path):
 def test_not_confirmed_is_sent_back_with_crops_then_unverified_when_rounds_run_out(tmp_path):
     ev, _ = _ev('no', tmp_path)
     ev.observe('act', _obs(10, 50))
-    reason = 'ITEM: cup -> table | rgb-00010-front | 0.5, 0.5'
+    reason = 'ITEM: cup -> table | rgb-00011-front | 0.5, 0.5'
     fwd, payload, images = ev.on_finish({'outcome': 'achieved', 'reason': reason}, lambda r: _jpeg())
     assert not fwd and payload['error']['code'] == 'finish_evidence_unconfirmed' and len(images) == 2
     while ev.rounds < MAX_ROUNDS - 1:
@@ -65,15 +75,15 @@ def test_not_confirmed_is_sent_back_with_crops_then_unverified_when_rounds_run_o
 def test_stale_image_and_dropped_items_are_not_confirmed(tmp_path):
     ev, calls = _ev('yes', tmp_path)
     ev.observe('act', _obs(20, 50))
-    fwd, *_ = ev.on_finish({'outcome': 'achieved', 'reason': 'ITEM: a -> t | rgb-00020-front | 0.5,0.5\n'
-                                                            'ITEM: b -> t | rgb-00020-left | 0.5,0.5'}, lambda r: _jpeg())
+    fwd, *_ = ev.on_finish({'outcome': 'achieved', 'reason': 'ITEM: a -> t | rgb-00021-front | 0.5,0.5\n'
+                                                            'ITEM: b -> t | rgb-00021-left | 0.5,0.5'}, lambda r: _jpeg())
     assert fwd
     ev2, _ = _ev('yes', tmp_path)
     ev2.observe('act', _obs(20, 50))
-    fwd, payload, _ = ev2.on_finish({'outcome': 'achieved', 'reason': 'ITEM: a -> t | rgb-00019-front | 0.5,0.5'},
+    fwd, payload, _ = ev2.on_finish({'outcome': 'achieved', 'reason': 'ITEM: a -> t | rgb-00020-front | 0.5,0.5'},
                                     lambda r: _jpeg())
     assert not fwd and 'stale image' in payload['error']['message']
-    fwd, payload, _ = ev2.on_finish({'outcome': 'achieved', 'reason': 'ITEM: c -> t | rgb-00020-front | 0.5,0.5'},
+    fwd, payload, _ = ev2.on_finish({'outcome': 'achieved', 'reason': 'ITEM: c -> t | rgb-00021-front | 0.5,0.5'},
                                     lambda r: _jpeg())
     assert not fwd and 'missing from this checklist' in payload['error']['message']
 
@@ -256,9 +266,10 @@ def test_agy_client_timeout_exceeds_executor_guard_with_margin():
 # ---- v10b: finish-evidence pre-close exception and the finish guard's evidence mode ----
 
 def _act(primitive, rev, remaining, view='front', point=(0.5, 0.5)):
-    args = {'primitive': primitive, 'target': {'image_ref': f'rgb-{rev - 1:05d}-{view}', 'point': list(point)}}
+    # Real simulator convention: observation revision `rev` (0-based) produces 1-based `rgb-{rev+1:05d}-{view}`.
+    args = {'primitive': primitive, 'target': {'image_ref': f'rgb-{rev:05d}-{view}', 'point': list(point)}}
     result = {'ok': True, 'effect': {'primitive': primitive, 'status': 'completed'},
-              'observation': {'revision': rev, 'images': [{'image_ref': f'rgb-{rev:05d}-{view}'}]},
+              'observation': {'revision': rev, 'images': [{'image_ref': f'rgb-{rev + 1:05d}-{view}'}]},
               'execution_budget': {'steps_remaining': remaining, 'steps_used': 160 - remaining}}
     return args, result
 
@@ -270,33 +281,58 @@ def _enclosure_run(tmp_path, reopen=False, verdict='yes'):
     for i, (prim, rev) in enumerate(seq):
         args, res = _act(prim, rev, 60 - i)
         ev.observe('act', res, args)
-    ev.observe('look', {'ok': True, 'observation': {'revision': 20}, 'execution_budget': {'steps_remaining': 40}})
+    ev.observe('look', {'ok': True, 'observation': {'revision': 20, 'images': [{'image_ref': 'rgb-00021-front'}]},
+                        'execution_budget': {'steps_remaining': 40}})
     return ev, calls
 
 
 def test_preclose_image_accepted_only_with_a_fresh_closed_view(tmp_path):
     ev, calls = _enclosure_run(tmp_path)
-    reason = 'ITEM: knife -> cabinet | rgb-00011-front | 0.5, 0.5 | rgb-00020-front | 0.4, 0.6'
+    # place_inside returned rev=11 -> rgb-00012-front; close returned rev=12 -> rgb-00013-front; look returned rev=20 -> rgb-00021-front
+    reason = 'ITEM: knife -> cabinet | rgb-00012-front | 0.5, 0.5 | rgb-00021-front | 0.4, 0.6'
     fwd, payload, _ = ev.on_finish({'outcome': 'achieved', 'reason': reason}, lambda r: _jpeg())
     assert fwd and payload['finish_evidence']['decision'] == 'accepted'
     assert calls and calls[0][1] == 4                      # item crops + closed-now crops
     row = [json.loads(l) for l in (tmp_path / 'finish_evidence.jsonl').read_text().splitlines()][-1]
     assert row['checks'][0]['verified_by_preclose_image'] and row['verified_by_preclose_image_total'] == 1
     ev2, _ = _enclosure_run(tmp_path / 'b')
-    fwd, payload, _ = ev2.on_finish({'outcome': 'achieved', 'reason': 'ITEM: knife -> cabinet | rgb-00011-front | 0.5, 0.5'},
+    fwd, payload, _ = ev2.on_finish({'outcome': 'achieved', 'reason': 'ITEM: knife -> cabinet | rgb-00012-front | 0.5, 0.5'},
                                     lambda r: _jpeg())
     assert not fwd and 'stale image' in payload['error']['message']   # no fresh closed view -> not accepted
 
 
 def test_preclose_exception_void_after_reopen_or_outside_window(tmp_path):
     ev, _ = _enclosure_run(tmp_path, reopen=True)
-    reason = 'ITEM: knife -> cabinet | rgb-00011-front | 0.5, 0.5 | rgb-00020-front | 0.4, 0.6'
+    reason = 'ITEM: knife -> cabinet | rgb-00012-front | 0.5, 0.5 | rgb-00021-front | 0.4, 0.6'
     fwd, payload, _ = ev.on_finish({'outcome': 'achieved', 'reason': reason}, lambda r: _jpeg())
     assert not fwd and 'stale image' in payload['error']['message']
     ev2, _ = _enclosure_run(tmp_path / 'b')
-    late = 'ITEM: knife -> cabinet | rgb-00012-front | 0.5, 0.5 | rgb-00020-front | 0.4, 0.6'   # close's own view
+    late = 'ITEM: knife -> cabinet | rgb-00013-front | 0.5, 0.5 | rgb-00021-front | 0.4, 0.6'   # close's own view (rev 12)
     fwd, payload, _ = ev2.on_finish({'outcome': 'achieved', 'reason': late}, lambda r: _jpeg())
     assert not fwd
+
+
+def test_preclose_1based_off_by_one_regression(tmp_path):
+    """Exact real-simulator regression: place_inside rev=29 (rgb-00030-front) then close rev=30 (rgb-00031-front)."""
+    ev, _ = _ev('yes', tmp_path)
+    for prim, rev, rem in (('open', 28, 80), ('place_inside', 29, 79), ('close', 30, 78), ('navigate_to', 31, 77)):
+        args, res = _act(prim, rev, rem)
+        ev.observe('act', res, args)
+    ev.observe('look', _obs(32, 76))
+    # Pre-close last frame rgb-00030-front (rev=29) + fresh closed view rgb-00033-front (rev=32) must pass
+    reason = 'ITEM: bowl -> cabinet | rgb-00030-front | 0.5, 0.5 | rgb-00033-front | 0.4, 0.5'
+    fwd, payload, _ = ev.on_finish({'outcome': 'achieved', 'reason': reason}, lambda r: _jpeg())
+    assert fwd and payload['finish_evidence']['decision'] == 'accepted'
+    # Stale frame from BEFORE last act (rev=30 -> rgb-00031-front < fresh_after=31) must be rejected as stale
+    ev2, _ = _ev('yes', tmp_path / 'stale')
+    ev2.observe('act', {'ok': True, 'observation': {'revision': 31}, 'execution_budget': {'steps_remaining': 50}})
+    fwd, payload, _ = ev2.on_finish({'outcome': 'achieved', 'reason': 'ITEM: bowl -> table | rgb-00031-front | 0.5, 0.5'},
+                                    lambda r: _jpeg())
+    assert not fwd and 'stale image' in payload['error']['message']
+    # Frame FROM last act (rev=31 -> rgb-00032-front) passes even without cached images via 1-based fallback
+    fwd, payload, _ = ev2.on_finish({'outcome': 'achieved', 'reason': 'ITEM: bowl -> table | rgb-00032-front | 0.5, 0.5'},
+                                    lambda r: _jpeg())
+    assert fwd and payload['finish_evidence']['decision'] == 'accepted'
 
 
 def test_preclose_rule_text_is_generic():

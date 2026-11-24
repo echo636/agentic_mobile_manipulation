@@ -46,8 +46,8 @@ _startup('proxy_import')
 from .transport.bridge import rpc
 from .runtime.deadline import tool_wait_seconds
 from .tools.finish_guard import FinishGuard
-from .agent.state_memory import StateMemory, PRIVATE_ODOMETRY_KEY
-from .agent.place_options import place_catalog, prepare as place_prepare, apply_name as place_apply_name
+from .agent.state_memory import StateMemory, PRIVATE_ODOMETRY_KEY, STATE_MEMORY_LABEL_KEYS, state_memory_catalog
+from .agent.place_options import place_catalog, place_instructions, prepare as place_prepare, apply_name as place_apply_name
 from .agent.place_options import load_memory as place_load_memory, save_memory as place_save_memory
 from .agent.receipt_next_step import next_step as receipt_next_step
 from .agent.failure_memory import FailureMemory
@@ -320,9 +320,10 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         rolling_handoff_steps=0, planning_mode='off', handoff_note=False,
                         selection_assist=False, argument_tolerance=False, failure_look_again=False,
                         failure_memory=False, place_look_again=False, finish_evidence=False,
-                        finish_evidence_judge=None, finish_evidence_dir=None, stance_repeat_guard=False,
-                        stance_repeat_state=None, echo_full_frame=False, two_step_select=False,
-                        place_names=False, place_return=False, place_memory_state=None, receipt_next_step_on=False):
+                        finish_evidence_judge=None, finish_evidence_dir=None, finish_evidence_state=None,
+                        stance_repeat_guard=False, stance_repeat_state=None, echo_full_frame=False,
+                        two_step_select=False, place_names=False, place_return=False, place_memory_state=None,
+                        receipt_next_step_on=False):
     """Freeze the bridge catalog and register it without changing its schemas.
 
     SDK Tool/FuncMetadata support schemas from external catalogs. The permissive
@@ -357,9 +358,9 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
     # Harness options --place-names / --place-return (2026-11-21, default off): both read and write state_memory.
     if (place_names or place_return) and proxy_memory is None:
         raise ValueError('--place-names / --place-return need --state-memory on')
-    # With either option on, the model sees this proxy's memory (it knows the names and return_to moves; the bridge's
-    # own copy does not), so it must survive the proxy restarts of rolling handoffs: kept in place_memory_state.
-    if (place_names or place_return) and place_memory_state:
+    # With place_names / place_return or custom item/target labels, the model sees this proxy's memory, so it must
+    # survive the proxy restarts of rolling handoffs: kept in place_memory_state when provided.
+    if proxy_memory is not None and place_memory_state:
         proxy_memory = place_load_memory(place_memory_state) or proxy_memory
     # Harness option (--failure-memory, default off): the model's own recent failed attempts.
     failures = FailureMemory() if failure_memory else None
@@ -375,7 +376,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
             judge_config = json.loads(Path(finish_evidence_judge).read_text())
             judge = (relay_judge if judge_config.get('queue') else
                      agy_judge if judge_config.get('client') == 'agy' else codex_judge)(judge_config)
-        evidence = FinishEvidence(judge=judge, log_dir=finish_evidence_dir, crop=evidence_crops)
+        evidence = FinishEvidence(judge=judge, log_dir=finish_evidence_dir, crop=evidence_crops,
+                                  state_path=finish_evidence_state)
     segment_steps = 0
     bridge_has_task_graph = any(spec['name'] == 'plan_task_graph' for spec in catalog)
     local_task_graph = (
@@ -474,29 +476,49 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     name, arguments, proxy_memory, names=place_names, ret=place_return)
                 if early is not None:
                     return [types.TextContent(type='text', text=json.dumps(without_wall_clock(early), ensure_ascii=False))]
+                if state_memory and name == 'act' and isinstance(forward_args, dict):
+                    if any(k in forward_args for k in STATE_MEMORY_LABEL_KEYS):
+                        forward_args = {k: v for k, v in forward_args.items() if k not in STATE_MEMORY_LABEL_KEYS}
                 result = await asyncio.to_thread(rpc, url, name, forward_args, str(uuid.uuid4()),timeout=rpc_timeout)
-                if two_step_select and name in ('initialize', 'act', 'look') and isinstance(result, dict):
-                    images = (result.get('observation') or {}).get('images') or []
-                    if images:
-                        zoom_state['latest_refs'] = {f.get('image_ref') for f in images}
-                    if name in ('act', 'look'):
-                        zoom_state['zooms'].clear()
-                        zoom_state['zoomed_since_step'] = 0
-                    if zoom_note is not None:
-                        result['zoom_selection'] = {**zoom_note, 'note': 'zoom point converted to the full image'}
-                if proxy_memory is not None and isinstance(result, dict):
-                    proxy_memory.observe(name, observe_args if isinstance(observe_args, dict) else {}, result)
-                    if place_names:
-                        place_apply_name(result, proxy_memory, name_here)
-                    if (place_names or place_return) and place_memory_state:
-                        place_save_memory(proxy_memory, place_memory_state)
-                    if name in ('initialize', 'act', 'look') and ('state_memory' not in result
-                                                               or place_names or place_return):
-                        result['state_memory'] = proxy_memory.public_view(
-                            include_handoff=(name == 'initialize' and proxy_memory.steps_observed > 0)
-                        )
-                if isinstance(result, dict):
-                    result.pop(PRIVATE_ODOMETRY_KEY, None)   # bridge -> memory only, never to the model
+                try:
+                    if two_step_select and name in ('initialize', 'act', 'look') and isinstance(result, dict):
+                        images = (result.get('observation') or {}).get('images') or []
+                        if images:
+                            zoom_state['latest_refs'] = {f.get('image_ref') for f in images}
+                        if name in ('act', 'look'):
+                            zoom_state['zooms'].clear()
+                            zoom_state['zoomed_since_step'] = 0
+                        if zoom_note is not None:
+                            result['zoom_selection'] = {**zoom_note, 'note': 'zoom point converted to the full image'}
+                    if proxy_memory is not None and isinstance(result, dict):
+                        proxy_memory.observe(name, observe_args if isinstance(observe_args, dict) else {}, result)
+                        if place_names:
+                            place_apply_name(result, proxy_memory, name_here)
+                        if place_memory_state:
+                            place_save_memory(proxy_memory, place_memory_state)
+                        if name in ('initialize', 'act', 'look') and (
+                            'state_memory' not in result
+                            or place_names
+                            or place_return
+                            or (proxy_memory.has_custom_labels()
+                                and (name != 'initialize' or proxy_memory.steps_observed > 0))
+                        ):
+                            result['state_memory'] = proxy_memory.public_view(
+                                include_handoff=(name == 'initialize' and proxy_memory.steps_observed > 0)
+                            )
+                    if name == 'initialize' and (place_names or place_return) and isinstance(result, dict):
+                        result['place_guidance'] = place_instructions(names=place_names, ret=place_return)
+                    if guard is not None:
+                        guard_args = (observe_args if isinstance(observe_args, dict) and isinstance(result, dict)
+                                      and result.get('ok') else arguments)
+                        guard.observe(result, name, guard_args)
+                    if evidence is not None and name in ('initialize', 'act', 'look') and isinstance(result, dict):
+                        note = evidence.observe(name, result, observe_args if isinstance(observe_args, dict) else None)
+                        if note:
+                            result['finish_evidence_note'] = note
+                finally:
+                    if isinstance(result, dict):
+                        result.pop(PRIVATE_ODOMETRY_KEY, None)   # bridge -> memory only, never to the model
                 if receipt_next_step_on:
                     receipt_next_step(result, name, forward_args)
                 if failures is not None and isinstance(result, dict):
@@ -507,12 +529,6 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     note = stance.observe(name, arguments if isinstance(arguments, dict) else {}, result)
                     if note is not None:
                         result.update(note)
-                if guard is not None:
-                    guard.observe(result, name, arguments)
-                if evidence is not None and name in ('act', 'look') and isinstance(result, dict):
-                    note = evidence.observe(name, result, arguments if isinstance(arguments, dict) else None)
-                    if note:
-                        result['finish_evidence_note'] = note
                 if local_task_graph is not None:
                     if proxy_memory is not None:
                         local_task_graph.sync_from_state_memory(proxy_memory)
@@ -687,6 +703,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
 
     if two_step_select:
         catalog = two_step_catalog(catalog)
+    catalog = state_memory_catalog(catalog, enabled=state_memory)
     catalog = place_catalog(catalog, names=place_names, ret=place_return)
     registered = [Tool(
         fn=wrap(spec['name']), name=spec['name'], description=spec.get('description', ''),
@@ -780,10 +797,16 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
             annotations=types.ToolAnnotations(**tg_spec['annotations']) if tg_spec.get('annotations') else None,
             meta=deepcopy(tg_spec.get('_meta')),
         ))
+    mcp_instructions = (
+        'One shared simulator episode. All clients share image revisions, budgets and closure. '
+        'Select targets from the latest RGB. Tool completion is not task success.'
+    )
+    place_hint = place_instructions(names=place_names, ret=place_return)
+    if place_hint:
+        mcp_instructions += ' ' + place_hint
     return FastMCP(
         'manipulation-agentic-system', tools=registered, host=host, port=port,
-        instructions='One shared simulator episode. All clients share image revisions, budgets and closure. '
-                     'Select targets from the latest RGB. Tool completion is not task success.',
+        instructions=mcp_instructions,
         log_level='WARNING',
     )
 
@@ -816,8 +839,8 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
               enable_click_echo=False, max_inline_image_bytes=0, state_memory=False, rolling_handoff_steps=0,
               planning_mode='off', handoff_note=False, selection_assist=False, argument_tolerance=False,
               failure_look_again=False, failure_memory=False, place_look_again=False, finish_evidence=False,
-              finish_evidence_judge=None, finish_evidence_dir=None, stance_repeat_guard=False,
-              stance_repeat_state=None, echo_full_frame=False, two_step_select=False,
+              finish_evidence_judge=None, finish_evidence_dir=None, finish_evidence_state=None,
+              stance_repeat_guard=False, stance_repeat_state=None, echo_full_frame=False, two_step_select=False,
               place_names=False, place_return=False, place_memory_state=None, receipt_next_step_on=False):
     server = await create_server(url, host=host, port=port, finish_guard=finish_guard, guard_state=guard_state,
                                  enable_click_echo=enable_click_echo,
@@ -830,6 +853,7 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
                                  place_look_again=place_look_again, finish_evidence=finish_evidence,
                                  finish_evidence_judge=finish_evidence_judge,
                                  finish_evidence_dir=finish_evidence_dir,
+                                 finish_evidence_state=finish_evidence_state,
                                  stance_repeat_guard=stance_repeat_guard, stance_repeat_state=stance_repeat_state,
                                  echo_full_frame=echo_full_frame, two_step_select=two_step_select,
                                  place_names=place_names, place_return=place_return,
@@ -884,6 +908,8 @@ def main():
     parser.add_argument('--finish-evidence-judge', default=None,
                         help='JSON file {model, effort, provider, gateway, output} for the evidence judge (codex path)')
     parser.add_argument('--finish-evidence-dir', default=None, help='directory for finish_evidence.jsonl')
+    parser.add_argument('--finish-evidence-state', default=None,
+                        help='finish-evidence state file kept across rolling-handoff proxy restarts')
     parser.add_argument('--stance-repeat-guard', choices=('off', 'on'), default='off',
                         help='harness option (v12): after 3 failures in a row of one primitive at one stance, advise a '
                              'new stance or look; the finish guard uses the same advice')
@@ -918,6 +944,7 @@ def main():
                     finish_evidence=args.finish_evidence == 'on',
                     finish_evidence_judge=args.finish_evidence_judge,
                     finish_evidence_dir=args.finish_evidence_dir,
+                    finish_evidence_state=args.finish_evidence_state,
                     stance_repeat_guard=args.stance_repeat_guard == 'on',
                     stance_repeat_state=args.stance_repeat_state,
                     echo_full_frame=args.echo_full_frame == 'on',

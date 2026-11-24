@@ -374,9 +374,20 @@ def main(argv=None, *, allow_client=False):
         def _switch_on(flag):
             return flag in raw_mcp_args and raw_mcp_args.index(flag) + 1 < len(raw_mcp_args) \
                 and raw_mcp_args[raw_mcp_args.index(flag) + 1] == 'on'
+        if _switch_on('--state-memory'):
+            from manipulation_agent.agent.state_memory import state_memory_catalog
+            catalog = state_memory_catalog(catalog, enabled=True)
+            if '--place-memory-state' not in raw_mcp_args:
+                raw_mcp_args = [*raw_mcp_args, '--place-memory-state',
+                                str((args.output / 'proxy_state_memory.pkl').resolve())]
+                args.mcp_args_json = json.dumps(raw_mcp_args)
         if _switch_on('--place-names') or _switch_on('--place-return'):
-            from manipulation_agent.agent.place_options import place_catalog
-            catalog = place_catalog(catalog, names=_switch_on('--place-names'), ret=_switch_on('--place-return'))
+            from manipulation_agent.agent.place_options import place_catalog, place_instructions
+            names_on, ret_on = _switch_on('--place-names'), _switch_on('--place-return')
+            catalog = place_catalog(catalog, names=names_on, ret=ret_on)
+            place_hint = place_instructions(names=names_on, ret=ret_on)
+            if place_hint:
+                instructions += '\n' + place_hint + '\n'
     planner_config = None
     mcp_env_vars = ()
     judge_relay_config = None
@@ -385,32 +396,37 @@ def main(argv=None, *, allow_client=False):
     # returns the crops). Other clients get freshness checks only (no judge).
     if isinstance(raw_mcp_args, list) and '--finish-evidence' in raw_mcp_args:
         i = raw_mcp_args.index('--finish-evidence')
-        if i + 1 < len(raw_mcp_args) and raw_mcp_args[i + 1] == 'on' and '--finish-evidence-dir' not in raw_mcp_args:
-            evidence_dir = (args.output / 'finish_evidence').resolve()
-            extra = ['--finish-evidence-dir', str(evidence_dir)]
-            if client == 'codex' and args.model_provider_profile:
-                provider_path = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))) / 'config.toml'
-                provider = tomllib.loads(provider_path.read_text())['model_providers'][args.model_provider_profile]
-                judge_path = (args.output / 'finish_evidence_judge.json').resolve()
-                write_json(judge_path, dict(client='codex', model=args.model, effort=args.reasoning_effort,
-                                            provider=args.model_provider_profile,
-                                            gateway=args.model_provider_gateway, output=str(evidence_dir / 'judge'),
-                                            queue=str(evidence_dir / 'judge_queue')))
-                judge_relay_config = json.loads(judge_path.read_text())
-                extra += ['--finish-evidence-judge', str(judge_path)]
-                # Codex filters MCP subprocess environments. Forward names, never write credential values.
-                mcp_env_vars = ('PYTHONPATH', 'CODEX_HOME', 'MAS_CLIENT_STATE_ROOT', 'no_proxy', 'NO_PROXY',
-                                *([provider['env_key']] if provider.get('env_key') else []))
-            elif client == 'agy':
-                judge_path = (args.output / 'finish_evidence_judge.json').resolve()
-                write_json(judge_path, dict(client='agy', model=args.model, effort=args.reasoning_effort,
-                                            provider='agy', output=str(evidence_dir / 'judge'),
-                                            queue=str(evidence_dir / 'judge_queue')))
-                judge_relay_config = json.loads(judge_path.read_text())
-                extra += ['--finish-evidence-judge', str(judge_path)]
-                mcp_env_vars = ('PYTHONPATH', 'MAS_CLIENT_STATE_ROOT', 'HOME', 'PATH', 'no_proxy', 'NO_PROXY')
-            raw_mcp_args = [*raw_mcp_args, *extra]
-            args.mcp_args_json = json.dumps(raw_mcp_args)
+        if i + 1 < len(raw_mcp_args) and raw_mcp_args[i + 1] == 'on':
+            extra = []
+            if '--finish-evidence-state' not in raw_mcp_args:
+                extra += ['--finish-evidence-state', str((args.output / 'finish_evidence_state.json').resolve())]
+            if '--finish-evidence-dir' not in raw_mcp_args:
+                evidence_dir = (args.output / 'finish_evidence').resolve()
+                extra += ['--finish-evidence-dir', str(evidence_dir)]
+                if client == 'codex' and args.model_provider_profile:
+                    provider_path = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))) / 'config.toml'
+                    provider = tomllib.loads(provider_path.read_text())['model_providers'][args.model_provider_profile]
+                    judge_path = (args.output / 'finish_evidence_judge.json').resolve()
+                    write_json(judge_path, dict(client='codex', model=args.model, effort=args.reasoning_effort,
+                                                provider=args.model_provider_profile,
+                                                gateway=args.model_provider_gateway, output=str(evidence_dir / 'judge'),
+                                                queue=str(evidence_dir / 'judge_queue')))
+                    judge_relay_config = json.loads(judge_path.read_text())
+                    extra += ['--finish-evidence-judge', str(judge_path)]
+                    # Codex filters MCP subprocess environments. Forward names, never write credential values.
+                    mcp_env_vars = ('PYTHONPATH', 'CODEX_HOME', 'MAS_CLIENT_STATE_ROOT', 'no_proxy', 'NO_PROXY',
+                                    *([provider['env_key']] if provider.get('env_key') else []))
+                elif client == 'agy':
+                    judge_path = (args.output / 'finish_evidence_judge.json').resolve()
+                    write_json(judge_path, dict(client='agy', model=args.model, effort=args.reasoning_effort,
+                                                provider='agy', output=str(evidence_dir / 'judge'),
+                                                queue=str(evidence_dir / 'judge_queue')))
+                    judge_relay_config = json.loads(judge_path.read_text())
+                    extra += ['--finish-evidence-judge', str(judge_path)]
+                    mcp_env_vars = ('PYTHONPATH', 'MAS_CLIENT_STATE_ROOT', 'HOME', 'PATH', 'no_proxy', 'NO_PROXY')
+            if extra:
+                raw_mcp_args = [*raw_mcp_args, *extra]
+                args.mcp_args_json = json.dumps(raw_mcp_args)
     if judge_relay_config is not None:
         # v10c: the judge runs here, outside the client's sandbox; the proxy relays requests through files.
         import threading
