@@ -149,6 +149,18 @@ class CameraReadiness(unittest.TestCase):
                 self.assertEqual(record['status'],'failed')
                 self.assertIn('sim_time' if change=='time' else 'joints',record['changed_fields'])
 
+    def test_observation_boundary_records_video_layout_with_extra_wrist_views(self):
+        b = RGBBackend.__new__(RGBBackend)
+        views = ('front', 'back', 'left', 'right', 'spectator')
+        b.video = SimpleNamespace(closed=False, views=views, append=Mock())
+        b.steps = 17
+        pixels = {view: object() for view in (*views, 'left_wrist', 'right_wrist')}
+        b._video_frame('observation_boundary', rendered=pixels)
+        recorded, step, kind = b.video.append.call_args.args
+        self.assertEqual(recorded, {view: pixels[view] for view in views})
+        self.assertEqual((step, kind), (17, 'observation_boundary'))
+        self.assertIn('left_wrist', pixels)
+
     def test_video_only_readback_does_not_take_annotation_barrier(self):
         with tempfile.TemporaryDirectory() as d:
             b=self.backend(d,ready_after=1);b._test_require_barrier=False

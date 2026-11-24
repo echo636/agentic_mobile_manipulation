@@ -311,7 +311,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         fresh=kind!='env_step' or self._recorded_pixels is None or self.steps%self.video_render_stride==0
         with component(self,'video_total'):
             if rendered is not None:
-                self._recorded_pixels = rendered
+                self._recorded_pixels = {view: rendered[view] for view in self.video.views}
                 self._recorded_capture_step = self.steps
             elif fresh:
                 self._prepare_spectator()
