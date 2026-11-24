@@ -26,7 +26,8 @@ def _validate_hand_targets(entries):
         raise ValueError("Expected at most one Cartesian target per hand")
     hands = set()
     for entry in entries:
-        if not isinstance(entry, dict) or set(entry) != {"hand", "site", "target", "offset_m"}:
+        fields = {"hand", "site", "target", "offset_m"}
+        if not isinstance(entry, dict) or set(entry) not in (fields, fields | {"wrist_orientation"}):
             raise ValueError("Invalid Cartesian hand target")
         side, site, target = entry["hand"], entry["site"], entry["target"]
         if side not in ("left", "right") or side in hands or site not in ("grasp_center", "finger1", "finger2"):
@@ -34,6 +35,11 @@ def _validate_hand_targets(entries):
         hands.add(side)
         if not _finite_vector(entry["offset_m"], 3):
             raise ValueError("Hand offsets must be three finite numbers")
+        wrist = entry.get("wrist_orientation")
+        if wrist not in (None, "hold", "previous") and not (
+            _finite_vector(wrist, 4) and math.isclose(math.hypot(*wrist), 1.0, abs_tol=.001)
+        ):
+            raise ValueError("Expected null, hold, previous, or a unit wrist quaternion [x,y,z,w]")
         if target in ("current", "previous"):
             continue
         if (not isinstance(target, dict) or set(target) not in ({"image_ref", "point"}, {"image_ref", "point", "relative_to_hand"})

@@ -531,15 +531,19 @@ def test_cartesian_recovery_and_feedback_stay_in_same_motor_thread(tmp_path, mon
     public_goal = "Place the two objects together."
     h = harness(tmp_path, TwoHandFixture, instruction=public_goal)
     h.backend.robot.arm_joint_names = {"left": ["left_wrist"], "right": ["right_wrist"]}
-    goal = {"hand": "right", "site": "finger2", "target": "previous", "offset_m": [0, 0, 0]}
+    goal = {"hand": "right", "site": "finger2", "target": "previous", "offset_m": [0, 0, 0],
+            "wrist_orientation": "hold"}
     cmd = {**whole_body_move(), "hand_targets": [goal]}
     servo = Mock()
     servo.resolve.side_effect = [SkillError("arm_target_unavailable", "No prior goal"), {("right", "finger2"): 1}]
     monkeypatch.setattr(arm_control, "HandServo", lambda arm: servo)
+    measured = {"hand": "right", "site": "finger2", "residual_m": .002,
+                "error_base_m": [0, -.002, 0], "rotation_error_base_rad": [-.04, 0, 0]}
     def execute(cmd, *, servo, goals):
         assert goals == {("right", "finger2"): 1}
+        assert cmd["hand_targets"][0]["wrist_orientation"] == "hold"
         h.backend.steps += cmd["ticks"]
-        return {"hand_targets": [{"hand": "right", "site": "finger2", "residual_m": .002}]}
+        return {"hand_targets": [measured]}
     h.backend.joint_arm.move = execute
     sessions = scripted_agents(monkeypatch, [[cmd, {**cmd, "hand_targets": [{**goal, "target": "current"}]},
                                               {**DONE, "base_delta": None, "hand_targets": []}]])
@@ -550,7 +554,7 @@ def test_cartesian_recovery_and_feedback_stay_in_same_motor_thread(tmp_path, mon
     assert turns[1][0]["sim_step"] == turns[0][0]["sim_step"]
     assert turns[1][0]["motion_feedback"] == {"error": "No prior goal"}
     assert turns[2][0]["sim_step"] == turns[0][0]["sim_step"] + 2
-    assert turns[2][0]["motion_feedback"]["hand_targets"][0]["residual_m"] == .002
+    assert turns[2][0]["motion_feedback"]["hand_targets"] == [measured]
 
 
 def test_clicked_point_follows_only_the_selected_gripper_frame(monkeypatch):
@@ -738,3 +742,78 @@ def test_local_displacement_basis_has_one_row_per_arm_joint_at_singular_poses():
     assert basis[6, 0] > 0 and basis[2, 1] < 0
     assert basis[:, 2].count_nonzero() == 0
     torch.testing.assert_close(jac @ basis, torch.diag(torch.tensor([.01, .01, 0.])), atol=.0001, rtol=0.)
+
+
+def test_wrist_orientation_is_optional_in_replays_and_checked_before_motion():
+    from manipulation_agent.clients.astra_arm import HAND_TARGET_SCHEMA
+    site = {"hand": "left", "site": "finger1", "target": "current", "offset_m": [0, 0, 0]}
+    def check(spec):
+        arm_control.validate_command({**whole_body_move(), "hand_targets": [spec]}, {}, whole_body=True)
+    check(site)
+    assert "wrist_orientation" in HAND_TARGET_SCHEMA["required"]
+    for wrist in (None, "hold", "previous", [0, 0, 0, -1]):
+        check(dict(site, wrist_orientation=wrist))
+    for wrist in ([0, 0, 0, 0], [1, 1, 0, 0], [float("nan"), 0, 0, 1], "world", [0, 1]):
+        with pytest.raises(ValueError, match="wrist quaternion"):
+            check(dict(site, wrist_orientation=wrist))
+
+
+def test_relative_wrist_and_signed_position_feedback_in_rotated_base(monkeypatch):
+    from manipulation_agent.contracts import SkillError
+    from manipulation_agent.executors import hand_servo
+    torch = pytest.importorskip("torch")
+    from scipy.spatial.transform import Rotation
+    origin = torch.zeros(3)
+    def body(angle):
+        link = SimpleNamespace(quat=torch.tensor(Rotation.from_euler("z", angle).as_quat(), dtype=torch.float32))
+        link.get_position_orientation = lambda: (origin, link.quat)
+        return link
+    def frame(link):
+        return origin, torch.tensor(Rotation.from_quat(link.quat.numpy()).as_matrix(), dtype=torch.float32)
+    monkeypatch.setattr(hand_servo, "world_frame", frame)
+    robot = body(math.pi / 2)
+    robot.eef_links = {"left": body(.2), "right": body(.7)}
+    arm = SimpleNamespace(backend=SimpleNamespace(robot=robot, _ground=lambda *a, **k: (None, origin, None)))
+    servo = hand_servo.HandServo(arm)
+    monkeypatch.setattr(servo, "site_position", lambda *a: origin)
+    target = {"image_ref": "rgb", "point": [.5, .5], "relative_to_hand": "left"}
+    site = {"hand": "right", "site": "finger1", "target": target, "offset_m": [.01, 0, 0]}
+    key = ("right", "finger1")
+    with pytest.raises(SkillError, match="previous wrist"):
+        servo.resolve([{**site, "wrist_orientation": "previous"}])
+    held = servo.resolve([{**site, "wrist_orientation": "hold"}])
+    assert servo.feedback(held)[0]["error_base_m"] == pytest.approx([.01, 0, 0], abs=1e-6)
+    assert servo.feedback(held)[0]["rotation_error_base_rad"] == pytest.approx([0, 0, 0], abs=1e-6)
+    servo.previous.update(held)
+    robot.eef_links["left"].quat = body(.6).quat
+    moved = servo.resolve([{**site, "target": "previous", "offset_m": [0, 0, 0], "wrist_orientation": "previous"}])
+    assert moved[key].reference_hand == "left"
+    assert servo.feedback(moved)[0]["rotation_error_base_rad"] == pytest.approx([0, 0, .4], abs=1e-6)
+    absolute = servo.resolve([{**site, "target": "current", "wrist_orientation": [0, 0, 0, -1]}])
+    assert servo.feedback(absolute)[0]["rotation_error_base_rad"] == pytest.approx([0, 0, math.pi/2-.7], abs=1e-6)
+    # A half-turn must give a finite, nonzero correction.
+    half_turn = hand_servo.rotation_error(torch.tensor([1., 0, 0, 0]), torch.tensor([0., 0, 0, 1.]))
+    assert half_turn.tolist() == pytest.approx([math.pi, 0, 0], abs=1e-6)
+
+
+def test_wrist_constraint_couples_support_and_follower_angular_rows(monkeypatch):
+    from manipulation_agent.executors import hand_servo
+    torch = pytest.importorskip("torch")
+    origin = torch.zeros(3)
+    ident = torch.tensor([0., 0., 0., 1.])
+    link = SimpleNamespace(get_position_orientation=lambda: (origin, ident))
+    jac = torch.zeros(2, 6, 2)
+    jac[0, 5, 0] = jac[1, 5, 1] = 1
+    robot = SimpleNamespace(get_joint_positions=lambda: torch.zeros(2), get_relative_jacobian=lambda: jac,
+                            arm_control_idx={"left": torch.tensor([0]), "right": torch.tensor([1])},
+                            joint_lower_limits=-torch.ones(2), joint_upper_limits=torch.ones(2),
+                            eef_links={"left": link, "right": link})
+    servo = hand_servo.HandServo(SimpleNamespace(backend=SimpleNamespace(robot=robot),
+        parameters=SimpleNamespace(eef_rows={"left": 0, "right": 1})))
+    monkeypatch.setattr(hand_servo, "world_frame", lambda _: (origin, torch.eye(3)))
+    monkeypatch.setattr(servo, "site_position", lambda *args: origin)
+    support = hand_servo.HandGoal(origin, None, torch.tensor([0., 0, math.sin(.04), math.cos(.04)]))
+    follower = hand_servo.HandGoal(origin, "left", ident)
+    q = torch.zeros(2)
+    servo.apply(q, {("left", "grasp_center"): support, ("right", "finger1"): follower})
+    assert .04 < q[0] < .09 and abs(q[1]-q[0]) < .01

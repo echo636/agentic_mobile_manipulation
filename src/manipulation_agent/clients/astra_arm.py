@@ -55,7 +55,12 @@ servo simultaneously. Named joints keep their requested angles while the remaini
 track the selected site. Leave at least one arm joint free for a Cartesian target.
 The fingers and trunk take named positions in the same move. distal_pads projects each measured
 finger pad into the calibrated RGB views (in_frame_uv), including when occluded.
-Motion feedback reports the measured distance to each hand goal, remaining base displacement,
+wrist_orientation accepts null for a free wrist, "hold" to capture its current orientation,
+"previous" for the orientation of the last goal for this hand/site, or a unit [x,y,z,w] quaternion in the
+base frame at command start. Orientation tracks the same world or opposite-hand frame as the
+site goal. Feedback gives target minus measured site in current base axes (error_base_m) and,
+when requested, the remaining wrist axis-angle rotation in those axes (rotation_error_base_rad).
+Motion feedback also reports the measured distance to each hand goal, remaining base displacement,
 and which fingers touched an external surface, including the first, last and total contact ticks.
 The residual measures positioning error. Inspect the next RGB and measurements for the requested effect.
 """
@@ -106,7 +111,7 @@ def _vector_schema(size):
 
 
 HAND_TARGET_SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["hand", "site", "target", "offset_m"],
+    "type": "object", "additionalProperties": False, "required": ["hand", "site", "target", "offset_m", "wrist_orientation"],
     "properties": {
         "hand": {"type": "string", "enum": ["left", "right"]},
         "site": {"type": "string", "enum": ["grasp_center", "finger1", "finger2"]},
@@ -117,6 +122,8 @@ HAND_TARGET_SCHEMA = {
                             "relative_to_hand": {"type": ["string", "null"], "enum": ["left", "right", None]}}},
         ]},
         "offset_m": _vector_schema(3),
+        "wrist_orientation": {"anyOf": [{"type": "null"}, {"type": "string", "enum": ["hold", "previous"]},
+                                       _vector_schema(4)]},
     },
 }
 JOINTS_ONLY_SCHEMA = {

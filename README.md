@@ -125,7 +125,13 @@ A move lasts 1–30 control ticks and the same model thread sees the next measur
 the Cartesian residual for each requested site and an anonymous record of finger contacts
 during the move. For a pixel target, `relative_to_hand: null` fixes the sampled point in space.
 Setting it to the opposite gripper binds that point to the gripper's measured pose at the click.
-Each control tick follows its translation and rotation. Reusing `previous` preserves the reference.
+Each control tick follows its translation and rotation. Reusing `previous` for the site preserves the reference.
+`wrist_orientation` can be null (position only), `"hold"` (capture the current wrist orientation),
+`"previous"` (reuse the orientation of this site's last goal, if it had one), or a unit quaternion
+`[x,y,z,w]` in the base frame at the start of the move. The wrist follows the same reference
+as the site. The receipt gives target minus measured site position as `error_base_m`.
+For an oriented goal, `rotation_error_base_rad` gives the shortest rotation vector from
+the measured wrist to the target. Both vectors use the base axes at receipt time.
 The model can select a new pixel if the surface slips within the grip. Object identities and task predicates stay private.
 The episode's existing budget and cancellation policy apply. After a temporary provider
 failure the worker can retry the same observation in the same thread after 30 and 60 seconds.

@@ -1,4 +1,4 @@
-"""Position servo for model-selected points on either R1 Pro hand."""
+"""Site and wrist pose servo for either R1 Pro hand."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,23 +17,53 @@ def world_frame(body):
     return position, T.quat2mat(orientation)
 
 
+def quat_product(a, b):
+    """Hamilton product of two xyzw quaternions on the robot tensor's device."""
+    import torch
+    v = a[3] * b[:3] + b[3] * a[:3] + torch.linalg.cross(a[:3], b[:3])
+    return torch.cat((v, (a[3] * b[3] - a[:3].dot(b[:3])).reshape(1)))
+
+
+def quat_inverse(q):
+    return q * q.new_tensor([-1, -1, -1, 1])  # Inputs are unit quaternions.
+
+
+def rotation_error(target, measured):
+    """Shortest world-frame rotation carrying the measured wrist onto the target."""
+    import torch
+    dq = quat_product(target, quat_inverse(measured))
+    dq = torch.where(dq[3] < 0, -dq, dq)
+    length = dq[:3].norm()
+    return dq[:3] * (2 * torch.atan2(length, dq[3]) / length.clamp_min(torch.finfo(dq.dtype).tiny))
+
+
 @dataclass(frozen=True)
 class HandGoal:
     point: Tensor
     reference_hand: str | None
+    wrist_orientation: Tensor | None = None
 
     @classmethod
-    def from_world(cls, robot, point, reference_hand):
+    def from_world(cls, robot, point, reference_hand, wrist=None):
         if reference_hand is None:
-            return cls(point, None)
-        origin, rotation = world_frame(robot.eef_links[reference_hand])
-        return cls(rotation.T @ (point - origin), reference_hand)
+            return cls(point, None, wrist)
+        link = robot.eef_links[reference_hand]
+        origin, rotation = world_frame(link)
+        if wrist is not None:
+            wrist = quat_product(quat_inverse(link.get_position_orientation()[1]), wrist)
+        return cls(rotation.T @ (point - origin), reference_hand, wrist)
 
     def world_position(self, robot):
         if self.reference_hand is None:
             return self.point
         origin, rotation = world_frame(robot.eef_links[self.reference_hand])
         return origin + rotation @ self.point
+
+    def world_wrist(self, robot):
+        if self.wrist_orientation is None or self.reference_hand is None:
+            return self.wrist_orientation
+        reference = robot.eef_links[self.reference_hand].get_position_orientation()[1]
+        return quat_product(reference, self.wrist_orientation)
 
 
 def point_jacobian(jacobian, offset):
@@ -128,7 +158,19 @@ class HandServo:
             goal = point.to(base_rotation) + base_rotation @ base_rotation.new_tensor(entry["offset_m"])
             if not goal.isfinite().all():
                 raise SkillError("arm_target_unavailable", "The requested Cartesian goal exceeds the coordinate range")
-            goals[key] = HandGoal.from_world(self.robot, goal, reference)
+            wrist = entry.get("wrist_orientation")
+            if wrist == "hold":
+                wrist = self.robot.eef_links[key[0]].get_position_orientation()[1]
+            elif wrist == "previous":
+                previous = self.previous.get(key)
+                if previous is None or previous.wrist_orientation is None:
+                    raise SkillError("arm_target_unavailable", "This hand site has no previous wrist orientation")
+                wrist = previous.world_wrist(self.robot)
+            elif wrist is not None:
+                base_quat = self.robot.get_position_orientation()[1]
+                local = base_quat.new_tensor(wrist)
+                wrist = quat_product(base_quat, local / local.norm())
+            goals[key] = HandGoal.from_world(self.robot, goal, reference, wrist)
         return goals
 
     def apply(self, q, goals, *, arm_indices=None):
@@ -163,14 +205,28 @@ class HandServo:
                     linear = linear - jacobian_at(goal.reference_hand, target)
                 rows.append(linear)
                 errors.append(to_base @ (target - at))
+                wrist = goal.world_wrist(robot)
+                if wrist is not None:
+                    angular = jac[self.arm.parameters.eef_rows[side]][3:, cols]
+                    if coupled and goal.reference_hand is not None:
+                        angular = angular - jac[self.arm.parameters.eef_rows[goal.reference_hand]][3:, cols]
+                    measured_wrist = robot.eef_links[side].get_position_orientation()[1]
+                    # Same 13 cm angular lever as the stock-arm grasp IK.
+                    rows.append(.13 * angular)
+                    errors.append(.13 * (to_base @ rotation_error(wrist, measured_wrist)))
             q[idx] = joint_increment(torch.cat(rows), torch.cat(errors), measured[idx],
                                      robot.joint_lower_limits[idx], robot.joint_upper_limits[idx])
 
     def feedback(self, goals):
         feedback = []
+        _, base_rotation = world_frame(self.robot)
         for (side, site), goal in goals.items():
-            error = goal.world_position(self.robot) - self.site_position(side, site)
-            item = {"hand": side, "site": site, "residual_m": float(error.norm())}
+            error = base_rotation.T @ (goal.world_position(self.robot) - self.site_position(side, site))
+            item = {"hand": side, "site": site, "residual_m": float(error.norm()), "error_base_m": error.tolist()}
+            wrist = goal.world_wrist(self.robot)
+            if wrist is not None:
+                measured = self.robot.eef_links[side].get_position_orientation()[1]
+                item["rotation_error_base_rad"] = (base_rotation.T @ rotation_error(wrist, measured)).tolist()
             if goal.reference_hand is not None:
                 item["relative_to_hand"] = goal.reference_hand
             feedback.append(item)
