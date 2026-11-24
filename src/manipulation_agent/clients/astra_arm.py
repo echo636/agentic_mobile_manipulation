@@ -224,7 +224,7 @@ class ArmThread:
         settings = tomllib.loads(config_file.read_text()) if config_file.exists() else {}
         provider = settings.get("model_provider")
         config = ClientConfig("codex", MODEL, "", sys.executable, [], directory, timeout=None,
-                              reasoning_effort="low",
+                              reasoning_effort=os.environ.get("MAS_ASTRA_MOTOR_EFFORT", "low"),
                               model_provider_profile=provider if provider in settings.get("model_providers", {}) else None)
         self.adapter = CodexAdapter()
         binary = shutil.which("codex") or Path.home() / ".local/bin/codex"

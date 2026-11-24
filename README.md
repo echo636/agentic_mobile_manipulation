@@ -84,6 +84,8 @@ also receives the public task instruction so its assigned movement can respect t
 `--astra-control-scope whole-body`. A frozen manifest can select `"astra_control_scope": "whole-body"`
 or `"left-arm"`. The left-arm comparison exposes the original seven arm and two finger axes.
 
+Set `MAS_ASTRA_MOTOR_EFFORT` on the motor client host to select its reasoning effort (default `low`).
+
 Every Astra motor turn receives three synchronized R1 Pro RGB images in order: head,
 left wrist, right wrist. The planner receives front, back, left and right surround views.
 A planner click gives the motor a bearing in the initial base frame. Whole-body Cartesian
