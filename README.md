@@ -84,6 +84,13 @@ also receives the public task instruction so its assigned movement can respect t
 `--astra-control-scope whole-body`. A frozen manifest can select `"astra_control_scope": "whole-body"`
 or `"left-arm"`. The left-arm comparison exposes the original seven arm and two finger axes.
 
+Pass `--astra-wrist-cameras` to the simulator and controller (batch key
+`astra_wrist_cameras`) to include the R1 Pro's stock left and right wrist RGB
+in each whole-body motor turn. The parent planner still receives the four surround
+views. The motor can select pixels in any of its six synchronized images. It
+receives the calibrated wrist-to-base optical transforms for each capture and
+the projected finger pads; depth used for clicked targets stays inside the executor.
+
 The R1 Pro exposes 25 command axes in whole-body mode. Velocity, effort and calibration
 are feedback. The actuator commands use position control.
 

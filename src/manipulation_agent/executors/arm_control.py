@@ -333,6 +333,12 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                     observation["operation"] = operation
                     if whole_body:
                         observation["robot_model"] = arm.parameters.calibration
+                        if getattr(backend, 'astra_wrist_cameras', False):
+                            observation["camera_views"] = (
+                                "The four surround views and left_wrist and right_wrist RGB share the same capture. "
+                                "Wrist cameras move with the grippers. robot.wrist_cameras describes their current "
+                                "optical frames. Image references use the labeled views and normalized pixels."
+                            )
                         record("robot_model", calibration=observation["robot_model"])
                     first = False
                 record("observation", images=[f["image_ref"] for f in frames], robot=state,
@@ -369,7 +375,8 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                         if "hand" in feedback:
                             motor_feedback["last_plan"]["hand"] = feedback["hand"]
                     if backend.steps != at_step:
-                        frames = backend.observe()["images"]
+                        backend.observe()
+                        frames = backend.arm_images
                     continue
                 try:
                     validate_command(command, arm.limits, whole_body=whole_body, joints_only=joints_only)
@@ -426,7 +433,8 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                     motor_feedback["last_move"] = {
                         "sim_step": backend.steps, **{key: feedback[key] for key in fields if key in feedback},
                     }
-                frames = backend.observe()["images"]
+                backend.observe()
+                frames = backend.arm_images
     except ArmClientError as exc:
         record("client_error", detail=str(exc))
         raise SkillError("arm_client_error", "Arm model session unavailable",

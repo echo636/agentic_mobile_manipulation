@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from ..contracts import SkillError
 from ..runtime.deadline import EpisodeDeadline
-from .omnigibson_backend import OmniGibsonBackend
+from .omnigibson_backend import OmniGibsonBackend, WRIST_CAMERA_PATHS
 from ..observations.rig import DIRECTIONS, camera_mount, robot_head_mount_height, look_at_orientation
 from ..records import JsonlAppend, now
 from ..runtime.robot_clock import charge_base_motion, clocked_action, clocked_leaf, robot_clock_record
@@ -60,7 +60,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             raise RuntimeError('GPU RGB sensor was not initialized before physics: '+name)
         return sensor
 
-    def __init__(self,*args,record_video=False,arm_executor='ideal',astra_control_scope=None,astra_joints_only=False,astra_roboharness=False,**kwargs):
+    def __init__(self,*args,record_video=False,arm_executor='ideal',astra_control_scope=None,astra_joints_only=False,astra_roboharness=False,astra_wrist_cameras=False,**kwargs):
         if arm_executor not in ('ideal', 'astra'):
             raise ValueError('Unknown arm executor')
         self.arm_executor = arm_executor
@@ -71,6 +71,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             raise ValueError('Joints-only control requires the whole-body Astra motor')
         if astra_roboharness and (self.astra_control_scope != 'whole-body' or astra_joints_only):
             raise ValueError('RoboHarness requires whole-body Astra with geometry enabled')
+        if astra_wrist_cameras and self.astra_control_scope != 'whole-body':
+            raise ValueError('Wrist cameras require the whole-body Astra motor')
+        self.astra_wrist_cameras = astra_wrist_cameras
         self.astra_roboharness = astra_roboharness
         self.roboharness_motor = None
         self.astra_joints_only = astra_joints_only
@@ -155,9 +158,16 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             'async_rendering':False,'throttling_enable_async':False,'dlss_exec_mode':2,
             'source':'https://docs.isaacsim.omniverse.nvidia.com/5.1.0/overview/known_issues.html',
             'purpose':'synchronous Replicator capture; not a proven native crash fix'},indent=2)+'\n')
-        cameras = [n for n in self.robot.sensors if 'Camera' in n]
+        cameras = {sensor.prim_path: sensor for name, sensor in self.robot.sensors.items() if ':Camera:' in name}
+        wrist_sensors = {}
+        if self.astra_wrist_cameras:
+            for view, path in WRIST_CAMERA_PATHS.items():
+                prim = self.robot.prim_path + path
+                if prim not in cameras:
+                    raise RuntimeError(f'Stock wrist camera missing from restored robot: {prim}')
+                wrist_sensors[view] = cameras.pop(prim)
         if cameras:
-            raise RuntimeError('Stock head/wrist camera exclusion was not applied')
+            raise RuntimeError('Unexpected stock robot cameras: '+', '.join(cameras))
         from omnigibson.sensors import VisionSensor
         self.rig_height = robot_head_mount_height(
             self.robot,
@@ -169,8 +179,11 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             from .arm_control import JointArm
             self.joint_arm = JointArm(self, whole_body=self.astra_control_scope == 'whole-body')
         with self._startup_stage('surround_camera_setup_and_warmup'):
-            for direction in DIRECTIONS:
-                sensor = self._preloaded_rgb_sensor('mas_rgb_'+direction)
+            for direction in [*DIRECTIONS, *wrist_sensors]:
+                if direction in wrist_sensors:
+                    sensor = wrist_sensors[direction]
+                else:
+                    sensor = self._preloaded_rgb_sensor('mas_rgb_'+direction)
                 if sensor is None:
                     sensor = VisionSensor(relative_prim_path='/mas_rgb_'+direction, name='mas_rgb_'+direction,
                         modalities=['rgb','depth_linear'],image_width=self.image_size,image_height=self.image_size,
@@ -237,6 +250,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         base_pos, base_quat = self.robot.get_position_orientation()
         rotation = T.quat2mat(base_quat)
         for direction, sensor in self.rig.items():
+            if direction in WRIST_CAMERA_PATHS:
+                continue  # Stock cameras follow their physical wrist links.
             offset, basis = camera_mount(direction, self.rig_height, radius=self.rig_radius,
                                          pitch_degrees=self.rig_pitch_degrees)
             offset = self.torch.tensor(offset, device=base_pos.device)
@@ -361,7 +376,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         self._check_renderer_health()
         import numpy as np
         self._position_rig()
-        sensors = dict(self.rig)
+        sensors = {view: sensor for view, sensor in self.rig.items()
+                   if require_calibration or view not in WRIST_CAMERA_PATHS}
         if include_spectator: sensors['spectator'] = self.spectator
         # Flush render-product latency after camera poses change, with physics frozen.
         for _ in range(flushes - 1):
@@ -630,7 +646,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             self.arm_images = images
         if getattr(self, 'roboharness_motor', None) is not None:
             self.roboharness_motor.update(images)
-        return {'images':images,'observation_mode':self.mode,'capture':capture}
+        parent_images = [image for image in images if image['view'] not in WRIST_CAMERA_PATHS]
+        return {'images':parent_images,'observation_mode':self.mode,'capture':capture}
 
     def image_bytes(self,ref):
         if ref not in self.image_files: raise KeyError(ref)
@@ -1182,7 +1199,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         result['camera_rig'] = {'horizontal_fov_degrees':90,'pitch_down_degrees':self.rig_pitch_degrees,
             'mount_radius_m':self.rig_radius,'mount_height_m':self.rig_height,'views':list(DIRECTIONS),
             'height_policy':'initial_visual_head_and_body_excluding_arms_and_hands_with_5cm_clearance',
-            'stock_wrist_cameras_enabled':False}
+            'stock_wrist_cameras_enabled':getattr(self,'astra_wrist_cameras',False)}
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
             from ..clients.astra_arm import MODEL
             whole_body = self.astra_control_scope == 'whole-body'
@@ -1212,6 +1229,10 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                     roboharness_commit='69b811646beaf6409194fc505ee70fb45e12da44')
                 result['grounding_protocol']['manipulation'] = 'registered_rgbd_points_and_stock_arm_grasp_plans'
 
+        if getattr(self, 'astra_wrist_cameras', False):
+            control = result['arm_control']
+            control['rgb_views'] = [*DIRECTIONS, *WRIST_CAMERA_PATHS]
+            control['feedback'] = control['feedback'].replace('four_rgb', 'six_rgb')
         return result
 
     def close(self):

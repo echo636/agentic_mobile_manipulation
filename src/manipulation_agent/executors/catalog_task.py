@@ -18,7 +18,7 @@ from ..tasks.lineage_goals import check_initial_lineages, evaluate_relational_go
 from ..tasks.native_definition import resolve_definition, register_definition
 from ..runtime.deadline import DEADLINE_STEP_SENTINEL
 from ..tasks.goal_grounding import FactoredGoalOptions, efficient_grounding, evaluate_once_per_literal
-from .omnigibson_backend import configure_joint_controllers, normalize_embedded_robot
+from .omnigibson_backend import configure_joint_controllers, configure_wrist_sensors, normalize_embedded_robot
 from ..records import write_json
 from ..runtime.robot_clock import robot_clock_record
 
@@ -88,6 +88,8 @@ class CatalogRGBBackend(RGBBackend):
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
             configure_joint_controllers(args, contact_grasp=True,
                                         whole_body=self.astra_control_scope == 'whole-body')
+        if getattr(self, 'astra_wrist_cameras', False):
+            configure_wrist_sensors(args, self.image_size)
         args.pop('exclude_sensor_names', None)
         cache = Path(os.environ['OMNIGIBSON_APPDATA_PATH']) / 'mas-catalog-scenes'
         cache.mkdir(parents=True, exist_ok=True)

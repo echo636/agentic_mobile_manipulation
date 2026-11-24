@@ -817,3 +817,34 @@ def test_wrist_constraint_couples_support_and_follower_angular_rows(monkeypatch)
     q = torch.zeros(2)
     servo.apply(q, {("left", "grasp_center"): support, ("right", "finger1"): follower})
     assert .04 < q[0] < .09 and abs(q[1]-q[0]) < .01
+
+
+def test_wrist_views_are_attached_to_each_motor_turn_without_reaching_parent(tmp_path, monkeypatch):
+    class WithWrists(TwoHandFixture):
+        astra_wrist_cameras = True
+
+        def observe(self):
+            obs = super().observe()
+            self.arm_images = list(obs["images"])
+            for side in ("left", "right"):
+                view = side + "_wrist"
+                self.arm_images.append(dict(obs["images"][0], view=view, image_ref=f"wrist-{self.steps}-{view}"))
+            return obs
+
+        def image_bytes(self, ref):
+            if ref.startswith("wrist-"):
+                ref = self.arm_images[0]["image_ref"]
+            return super().image_bytes(ref)
+
+    h = harness(tmp_path, WithWrists)
+    assert len(h.snapshot["images"]) == 4
+    sessions = scripted_agents(monkeypatch, [[whole_body_move(right_wrist=1), {**DONE, "base_delta": None}]])
+    assert visual_action(h, "toggle_on", "wrist")["ok"]
+    turns = sessions[0]
+    assert len(turns) == 2
+    assert "wrist_cameras" in turns[0][0]["camera_views"]
+    for _, images in turns:
+        assert [label.split()[0] for label, _, _ in images][-2:] == ["left_wrist", "right_wrist"]
+        assert len(images) == 6
+    assert turns[0][1][-1][0] != turns[1][1][-1][0]
+    assert len(h.snapshot["images"]) == 4
