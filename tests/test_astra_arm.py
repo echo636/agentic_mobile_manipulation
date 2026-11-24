@@ -891,3 +891,40 @@ def test_motor_client_rejects_an_incorrect_camera_set_before_request(views):
     session.deadline = EpisodeDeadline()
     with pytest.raises(ArmClientError, match="Expected head"):
         session.decide({}, [(view + " ref", b"", "image/jpeg") for view in views])
+
+
+def test_selected_tool_point_and_relative_rotation_share_a_world_pivot(monkeypatch):
+    from manipulation_agent.contracts import SkillError
+    from manipulation_agent.executors import hand_servo
+    torch = pytest.importorskip("torch")
+    from scipy.spatial.transform import Rotation
+    def quat(axis, radians):
+        return torch.tensor(Rotation.from_rotvec(axis * radians).as_quat(), dtype=torch.float32)
+    import numpy as np
+    up = np.eye(3)[2]
+    base = SimpleNamespace(origin=torch.zeros(3), quat=quat(up, math.pi / 2))
+    wrist = SimpleNamespace(origin=torch.zeros(3), quat=quat(up, 0))
+    base.eef_links = {"left": wrist}
+    wrist.get_position_orientation = lambda: (wrist.origin, wrist.quat)
+    def frame(body):
+        return body.origin, torch.tensor(Rotation.from_quat(body.quat).as_matrix(), dtype=torch.float32)
+    monkeypatch.setattr(hand_servo, "world_frame", frame)
+    picked = torch.tensor([.1, 0., 0.])
+    backend = SimpleNamespace(robot=base, stock_motor_cameras=True, arm_images=[{"image_ref":"motor"}],
+                              _ground=Mock(return_value=(None, picked, None)))
+    servo = hand_servo.HandServo(SimpleNamespace(backend=backend))
+    site = {"hand":"left","site":{"image_ref":"motor","point":[.4,.4]}, "target":"current",
+            "offset_m":[0,0,0], "wrist_orientation":{"delta_base_rad":[math.pi/2,0,0]}}
+    arm_control.validate_command({**whole_body_move(),"hand_targets":[site]}, {}, whole_body=True)
+    goals = servo.resolve([site])
+    # Start-base X points along world Y. A quarter turn should preserve the clicked pivot.
+    wrist.quat = quat(np.eye(3)[1], math.pi/2)
+    wrist.origin = torch.tensor([.1,0.,.1])
+    assert servo.feedback(goals)[0]["residual_m"] < 1e-6
+    assert math.hypot(*servo.feedback(goals)[0]["rotation_error_base_rad"]) < 1e-6
+    backend._ground.assert_called_once_with(site["site"], require_object=False)
+    with pytest.raises(SkillError, match="current motor cameras"):
+        servo.resolve([{**site, "site":{"image_ref":"planner","point":[.4,.4]}}])
+    with pytest.raises(ValueError):
+        arm_control.validate_command({**whole_body_move(),"hand_targets":[{**site,
+            "wrist_orientation":{"delta_base_rad":[0,0,4]}}]}, {}, whole_body=True)

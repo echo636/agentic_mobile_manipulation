@@ -22,6 +22,16 @@ def _finite_vector(value, length):
         type(x) in (int, float) and -sys.float_info.max <= x <= sys.float_info.max for x in value)
 
 
+def _check_rgb_point(value, *, relative=False):
+    fields = {"image_ref", "point"}
+    allowed = (fields, fields | {"relative_to_hand"}) if relative else (fields,)
+    if (not isinstance(value, dict) or set(value) not in allowed or not isinstance(value["image_ref"], str)
+            or not _finite_vector(value["point"], 2) or not all(0 <= x <= 1 for x in value["point"])):
+        raise ValueError("Expected a current image and normalized point")
+    if value.get("relative_to_hand") not in (None, "left", "right"):
+        raise ValueError("Unknown gripper reference")
+
+
 def _validate_hand_targets(entries):
     if not isinstance(entries, list) or len(entries) > 2:
         raise ValueError("Expected at most one Cartesian target per hand")
@@ -31,26 +41,24 @@ def _validate_hand_targets(entries):
         if not isinstance(entry, dict) or set(entry) not in (fields, fields | {"wrist_orientation"}):
             raise ValueError("Invalid Cartesian hand target")
         side, site, target = entry["hand"], entry["site"], entry["target"]
-        if side not in ("left", "right") or side in hands or site not in ("grasp_center", "finger1", "finger2"):
+        if side not in ("left", "right") or side in hands:
             raise ValueError("Invalid or repeated hand or hand site")
+        if site not in ("grasp_center", "finger1", "finger2"):
+            _check_rgb_point(site)
         hands.add(side)
         if not _finite_vector(entry["offset_m"], 3):
             raise ValueError("Hand offsets must be three finite numbers")
         wrist = entry.get("wrist_orientation")
-        if wrist not in (None, "hold", "previous") and not (
+        if isinstance(wrist, dict):
+            if set(wrist) != {"delta_base_rad"} or not _finite_vector(wrist["delta_base_rad"], 3) or math.hypot(*wrist["delta_base_rad"]) > math.pi:
+                raise ValueError("Expected a base-frame rotation vector of at most pi radians")
+        elif wrist not in (None, "hold", "previous") and not (
             _finite_vector(wrist, 4) and math.isclose(math.hypot(*wrist), 1.0, abs_tol=.001)
         ):
             raise ValueError("Expected null, hold, previous, or a unit wrist quaternion [x,y,z,w]")
         if target in ("current", "previous"):
             continue
-        if (not isinstance(target, dict) or set(target) not in ({"image_ref", "point"}, {"image_ref", "point", "relative_to_hand"})
-                or not isinstance(target["image_ref"], str)):
-            raise ValueError("Expected a current image and normalized point")
-        reference = target.get("relative_to_hand")
-        if reference not in (None, "left", "right"):
-            raise ValueError("Unknown gripper reference")
-        if not _finite_vector(target["point"], 2) or not all(0 <= x <= 1 for x in target["point"]):
-            raise ValueError("Image point must be within the current frame")
+        _check_rgb_point(target, relative=True)
 
 
 def validate_command(command, limits, *, whole_body=False, joints_only=False):

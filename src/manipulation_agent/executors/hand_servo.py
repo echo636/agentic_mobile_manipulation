@@ -42,16 +42,17 @@ class HandGoal:
     point: Tensor
     reference_hand: str | None
     wrist_orientation: Tensor | None = None
+    site_in_wrist: Tensor | None = None
 
     @classmethod
-    def from_world(cls, robot, point, reference_hand, wrist=None):
+    def from_world(cls, robot, point, reference_hand, wrist=None, site_in_wrist=None):
         if reference_hand is None:
-            return cls(point, None, wrist)
+            return cls(point, None, wrist, site_in_wrist)
         link = robot.eef_links[reference_hand]
         origin, rotation = world_frame(link)
         if wrist is not None:
             wrist = quat_product(quat_inverse(link.get_position_orientation()[1]), wrist)
-        return cls(rotation.T @ (point - origin), reference_hand, wrist)
+        return cls(rotation.T @ (point - origin), reference_hand, wrist, site_in_wrist)
 
     def world_position(self, robot):
         if self.reference_hand is None:
@@ -133,16 +134,37 @@ class HandServo:
     def site_position(self, side, site):
         return self.arm.parameters.hand_sites.site_position(side, site)
 
+    def pixel_position(self, target):
+        if getattr(self.backend, "stock_motor_cameras", False) and target["image_ref"] not in {
+                image["image_ref"] for image in self.backend.arm_images}:
+            raise SkillError("stale_image_ref", "Select a pixel from the current motor cameras")
+        pixel = {"image_ref": target["image_ref"], "point": target["point"]}
+        _, point, _ = self.backend._ground(pixel, require_object=False)
+        return point
+
+    def measured_site(self, side, site, goal):
+        if goal.site_in_wrist is None:
+            return self.site_position(side, site)
+        origin, rotation = world_frame(self.robot.eef_links[side])
+        return origin + rotation @ goal.site_in_wrist
+
     def resolve(self, entries):
         """Resolve all targets before issuing the first actuator command."""
         _, base_rotation = world_frame(self.robot)
         goals = {}
         for entry in entries:
-            key = (entry["hand"], entry["site"])
+            side, site = entry["hand"], entry["site"]
+            site_world = site_local = None
+            if isinstance(site, dict):
+                site_world = self.pixel_position(site)
+                origin, rotation = world_frame(self.robot.eef_links[side])
+                site_local = rotation.T @ (site_world.to(origin) - origin)
+                site = "visual_site"
+            key = (side, site)
             target = entry["target"]
             reference = None
             if target == "current":
-                point = self.site_position(*key)
+                point = site_world if site_world is not None else self.site_position(*key)
             elif target == "previous":
                 if key not in self.previous:
                     raise SkillError("arm_target_unavailable", "This hand site has no previous Cartesian goal")
@@ -153,11 +175,7 @@ class HandServo:
                 reference = target.get("relative_to_hand")
                 if reference == key[0]:
                     raise SkillError("arm_target_unavailable", "Use the opposite gripper as reference or select a fixed point")
-                if getattr(self.backend, "stock_motor_cameras", False) and target["image_ref"] not in {
-                        image["image_ref"] for image in self.backend.arm_images}:
-                    raise SkillError("stale_image_ref", "Select a pixel from the current motor cameras")
-                pixel = {"image_ref": target["image_ref"], "point": target["point"]}
-                _, point, _ = self.backend._ground(pixel, require_object=False)
+                point = self.pixel_position(target)
             goal = point.to(base_rotation) + base_rotation @ base_rotation.new_tensor(entry["offset_m"])
             if not goal.isfinite().all():
                 raise SkillError("arm_target_unavailable", "The requested Cartesian goal exceeds the coordinate range")
@@ -169,11 +187,17 @@ class HandServo:
                 if previous is None or previous.wrist_orientation is None:
                     raise SkillError("arm_target_unavailable", "This hand site has no previous wrist orientation")
                 wrist = previous.world_wrist(self.robot)
+            elif isinstance(wrist, dict):
+                import torch
+                rv = base_rotation @ base_rotation.new_tensor(wrist["delta_base_rad"])
+                theta = rv.norm()
+                delta = torch.cat((rv * (.5 * torch.sinc(theta / (2 * torch.pi))), torch.cos(theta / 2).reshape(1)))
+                wrist = quat_product(delta, self.robot.eef_links[side].get_position_orientation()[1])
             elif wrist is not None:
                 base_quat = self.robot.get_position_orientation()[1]
                 local = base_quat.new_tensor(wrist)
                 wrist = quat_product(base_quat, local / local.norm())
-            goals[key] = HandGoal.from_world(self.robot, goal, reference, wrist)
+            goals[key] = HandGoal.from_world(self.robot, goal, reference, wrist, site_local)
         return goals
 
     def apply(self, q, goals, *, arm_indices=None):
@@ -199,7 +223,7 @@ class HandServo:
             rows, errors = [], []
             for side, site in keys:
                 goal = goals[side, site]
-                at = self.site_position(side, site)
+                at = self.measured_site(side, site, goal)
                 target = goal.world_position(robot)
                 linear = jacobian_at(side, at)
                 if coupled and goal.reference_hand is not None:
@@ -224,7 +248,7 @@ class HandServo:
         feedback = []
         _, base_rotation = world_frame(self.robot)
         for (side, site), goal in goals.items():
-            error = base_rotation.T @ (goal.world_position(self.robot) - self.site_position(side, site))
+            error = base_rotation.T @ (goal.world_position(self.robot) - self.measured_site(side, site, goal))
             item = {"hand": side, "site": site, "residual_m": float(error.norm()), "error_base_m": error.tolist()}
             wrist = goal.world_wrist(self.robot)
             if wrist is not None:

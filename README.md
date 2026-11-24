@@ -142,6 +142,10 @@ Each control tick follows its translation and rotation. Reusing `previous` for t
 as the site. The receipt gives target minus measured site position as `error_base_m`.
 For an oriented goal, `rotation_error_base_rad` gives the shortest rotation vector from
 the measured wrist to the target. Both vectors use the base axes at receipt time.
+The moving site can also be a visible tool point selected by `{image_ref, point}` in a current
+motor view. Its sampled position defines a wrist-fixed control point for this move.
+Its residual is computed from wrist kinematics. The orientation option `{delta_base_rad: [rx, ry, rz]}`
+rotates the measured wrist about the starting base axes by the rotation vector, up to pi radians.
 The model can select a new pixel if the surface slips within the grip. Object identities and task predicates stay private.
 The episode's existing budget and cancellation policy apply. After a temporary provider
 failure the worker can retry the same observation in the same thread after 30 and 60 seconds.

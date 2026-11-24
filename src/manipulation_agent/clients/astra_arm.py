@@ -48,6 +48,8 @@ their setpoints. For a local base adjustment, base_delta requests one displaceme
 start of this move in forward/left meters and yaw radians. Use null to hold the base."""
 
 _CARTESIAN_CONTROL = """hand_targets positions a grasp_center or an individual distal pad (finger1 or finger2).
+A site can also be a current RGB {image_ref, point:[u,v]} on a rigidly held tool or item.
+This samples a virtual control point fixed in the wrist frame for this move. Its residual is kinematic.
 Choose a hand and site, then give target as a current RGB {image_ref, point:[u,v]} with
 normalized coordinates, "current" for a relative movement, or "previous" for that site's last
 goal in this operation. offset_m is [forward,left,up] in meters in the starting base frame.
@@ -60,7 +62,8 @@ The fingers and trunk take named positions in the same move. distal_pads project
 finger pad into the calibrated RGB views (in_frame_uv), including when occluded.
 wrist_orientation accepts null for a free wrist, "hold" to capture its current orientation,
 "previous" for the orientation of the last goal for this hand/site, or a unit [x,y,z,w] quaternion in the
-base frame at command start. Orientation tracks the same world or opposite-hand frame as the
+base frame at command start. Alternatively {delta_base_rad:[rx,ry,rz]} rotates the measured wrist by
+a rotation vector in the starting base axes. Its norm is the angle in radians (up to pi). Orientation tracks the same world or opposite-hand frame as the
 site goal. Feedback gives target minus measured site in current base axes (error_base_m) and,
 when requested, the remaining wrist axis-angle rotation in those axes (rotation_error_base_rad).
 Motion feedback also reports the measured distance to each hand goal, remaining base displacement,
@@ -118,7 +121,11 @@ HAND_TARGET_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["hand", "site", "target", "offset_m", "wrist_orientation"],
     "properties": {
         "hand": {"type": "string", "enum": ["left", "right"]},
-        "site": {"type": "string", "enum": ["grasp_center", "finger1", "finger2"]},
+        "site": {"anyOf": [
+            {"type": "string", "enum": ["grasp_center", "finger1", "finger2"]},
+            {"type": "object", "additionalProperties": False, "required": ["image_ref", "point"],
+             "properties": {"image_ref": {"type": "string"}, "point": _vector_schema(2)}},
+        ]},
         "target": {"anyOf": [
             {"type": "string", "enum": ["current", "previous"]},
             {"type": "object", "additionalProperties": False, "required": ["image_ref", "point", "relative_to_hand"],
@@ -127,7 +134,9 @@ HAND_TARGET_SCHEMA = {
         ]},
         "offset_m": _vector_schema(3),
         "wrist_orientation": {"anyOf": [{"type": "null"}, {"type": "string", "enum": ["hold", "previous"]},
-                                       _vector_schema(4)]},
+                                       _vector_schema(4),
+                                       {"type": "object", "additionalProperties": False, "required": ["delta_base_rad"],
+                                        "properties": {"delta_base_rad": _vector_schema(3)}}]},
     },
 }
 JOINTS_ONLY_SCHEMA = {

@@ -1128,12 +1128,12 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         result=super().evaluate()
         result['protocol']='rgb_agent_ideal_executor_v9_shared_episode_clock'
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
-            result['protocol'] = ('rgb_agent_astra_whole_body_v6' if self.astra_control_scope == 'whole-body'
+            result['protocol'] = ('rgb_agent_astra_whole_body_v7' if self.astra_control_scope == 'whole-body'
                                   else 'rgb_agent_astra_joint_arm_v2')
             if getattr(self, 'astra_joints_only', False):
                 result['protocol'] = 'rgb_agent_astra_whole_body_joints_v2'
             if getattr(self, 'astra_roboharness', False):
-                result['protocol'] = 'astra_roboharness_rgbd_v2'
+                result['protocol'] = 'astra_roboharness_rgbd_v3'
         result['observation_mode']=self.mode
         result['demo_motion']=getattr(self,'demo_motion',False)
         result.update(robot_clock_record(self))
