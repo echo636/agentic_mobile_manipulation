@@ -161,6 +161,21 @@ class CameraReadiness(unittest.TestCase):
         self.assertEqual((step, kind), (17, 'observation_boundary'))
         self.assertIn('left_wrist', pixels)
 
+    def test_astra_video_reads_native_head_on_motion_frames(self):
+        from manipulation_agent.reporting.video import EpisodeVideo
+        with tempfile.TemporaryDirectory() as d:
+            b = self.backend(d, ready_after=1)
+            b._test_require_barrier = False
+            b.rig['head'] = b.rig['front']
+            b.rig['left_wrist'] = Mock()
+            b.spectator = b.rig['right']
+            layout = EpisodeVideo.HEAD_SURROUND_VIEWS
+            pixels = b._render_rgb_views(include_spectator=True, recording_views=layout)
+            self.assertEqual(layout[0], 'head')
+            self.assertEqual(set(pixels), set(layout))
+            b.rig['left_wrist'].get_obs.assert_not_called()
+            b.og.sim.step.assert_not_called()
+
     def test_video_only_readback_does_not_take_annotation_barrier(self):
         with tempfile.TemporaryDirectory() as d:
             b=self.backend(d,ready_after=1);b._test_require_barrier=False

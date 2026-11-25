@@ -242,7 +242,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                     with self._startup_stage('spectator_camera_reuse_preloaded'):
                         pass
                 self.video = EpisodeVideo(self.output, fps=1.0/self.og.sim.get_sim_step_dt(),size=self.image_size,
-                                          views=(*DIRECTIONS,'spectator'),demo_motion=self.demo_motion,
+                                          views=(EpisodeVideo.HEAD_SURROUND_VIEWS if self.stock_motor_cameras
+                                                 else EpisodeVideo.SURROUND_VIEWS), demo_motion=self.demo_motion,
                                           physical_base=self.arm_executor == 'astra')
                 self._position_spectator()
                 for frame in range(20):
@@ -321,7 +322,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             elif fresh:
                 self._prepare_spectator()
                 self._recorded_pixels=self._render_rgb_views(
-                    include_spectator=True, flushes=self.video_render_flushes)
+                    include_spectator=True, flushes=self.video_render_flushes, recording_views=self.video.views)
                 self._recorded_capture_step=self.steps
             with component(self,'video_encode_submit'):
                 self.video.append(self._recorded_pixels,self.steps,kind,
@@ -373,7 +374,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         if changed:
             raise RuntimeError('Replicator capture changed simulation state: ' + ', '.join(changed))
 
-    def _render_rgb_views(self, include_spectator=False, flushes=4, require_calibration=False):
+    def _render_rgb_views(self, include_spectator=False, flushes=4, require_calibration=False, recording_views=DIRECTIONS):
         """Render-product resizing can invalidate all cameras for several frames.
 
         Wait with render-only ticks; never advance physics to warm up recording.
@@ -382,7 +383,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         import numpy as np
         self._position_rig()
         sensors = {view: sensor for view, sensor in self.rig.items()
-                   if require_calibration or view not in MOTOR_CAMERA_PATHS}
+                   if require_calibration or view in recording_views}
         if include_spectator: sensors['spectator'] = self.spectator
         # Flush render-product latency after camera poses change, with physics frozen.
         for _ in range(flushes - 1):

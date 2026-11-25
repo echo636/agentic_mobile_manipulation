@@ -105,7 +105,7 @@ def build(run_dir: Path, controller_dir: Path | None = None, chars_per_second=24
     data = build_replay(run_dir, controller_dir); raw = data['video']
     if not raw or raw['status'] != 'passed':
         raise ValueError('A verified original video is required')
-    if raw.get('views') != ['front', 'back', 'left', 'right', 'spectator']:
+    if not CAMERA_BOXES.keys() <= set(raw.get('views', [])):
         raise ValueError('Requires archived four-direction RGB plus spectator')
     output = run_dir / 'inspection.mp4'; record = run_dir / 'inspection_video.json'
     if output.exists() or record.exists():

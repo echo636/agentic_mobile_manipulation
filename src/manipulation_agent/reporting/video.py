@@ -34,11 +34,13 @@ def ffmpeg_executable():
 
 class EpisodeVideo:
     VIEWS = ('head', 'spectator', 'left_wrist', 'right_wrist')
+    SURROUND_VIEWS = ('front', 'back', 'left', 'right', 'spectator')
+    HEAD_SURROUND_VIEWS = ('head', 'back', 'left', 'right', 'spectator', 'front')
 
     def __init__(self, output: Path, fps: float, size=512, views=None, demo_motion=False, physical_base=False):
         self.output = output
         self.views = tuple(views or self.VIEWS)
-        if self.views not in {self.VIEWS, ('front','back','left','right','spectator')}:
+        if self.views not in {self.VIEWS, self.SURROUND_VIEWS, self.HEAD_SURROUND_VIEWS}:
             raise ValueError('Unsupported recording layout')
         self.input_size = size
         # Full-resolution observations are archived separately. Bound the
@@ -171,7 +173,8 @@ class EpisodeVideo:
                     tile = tile.resize((self.size, self.size), Image.Resampling.BILINEAR)
                 self._camera_canvas.paste(tile, (x,y))
                 draw.rectangle((x,y,x+self.size,y+25), fill='#102637')
-                label = 'SPECTATOR - replay only' if name == 'spectator' else 'ROBOT RGB - '+name
+                label = {'spectator': 'SPECTATOR - replay only', 'head': 'HEAD CAMERA',
+                         'front': 'SURROUND - front'}.get(name, 'ROBOT RGB - '+name)
                 draw.text((x+8,y+3),label,fill='white',font=font)
             self._camera_hashes = {k:hashlib.sha256(v.tobytes()).hexdigest() for k,v in tiles.items()}
             self._camera_pixels = pixels
