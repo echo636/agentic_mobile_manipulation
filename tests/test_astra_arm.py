@@ -928,3 +928,33 @@ def test_selected_tool_point_and_relative_rotation_share_a_world_pivot(monkeypat
     with pytest.raises(ValueError):
         arm_control.validate_command({**whole_body_move(),"hand_targets":[{**site,
             "wrist_orientation":{"delta_base_rad":[0,0,4]}}]}, {}, whole_body=True)
+
+
+def test_native_ik_validates_bimanual_absolute_poses_and_retains_parent_action_contract():
+    left = {"hand": "left", "position_base_m": [.3, .2, .7], "rotation_vector_base_rad": [0., 0., 0.]}
+    right = {**left, "hand": "right", "rotation_vector_base_rad": [0., 1., 0.]}
+    move = {"decision": "move", "targets": [], "ticks": 3, "base_delta": None, "wrist_poses": [left, right]}
+    def validate(command):
+        arm_control.validate_command(command, {"finger": (0., .05)}, whole_body=True, native_ik=True)
+    validate(move)
+    validate({**move, "wrist_poses": [right], "targets": [{"joint": "finger", "position": .01}]})
+    for changed in ({"wrist_poses": [right, right]}, {"wrist_poses": [{**left, "position_base_m": [float("nan"), 0., 0.]}]},
+                    {"decision": "done", "ticks": 0}, {"targets": [{"joint": "elbow", "position": .1}]},
+                    {"hand_targets": []}):
+        with pytest.raises(ValueError):
+            validate({**move, **changed})
+    with pytest.raises(ValueError):
+        arm_control.validate_command(move, {}, whole_body=True)
+
+
+def test_native_ik_config_replaces_only_arm_drives():
+    from manipulation_agent.executors.omnigibson_backend import configure_joint_controllers
+    args = {"action_normalize": True, "controller_config": {}}
+    configure_joint_controllers(args, contact_grasp=True, whole_body=True, native_ik=True)
+    assert not args["action_normalize"]
+    for side in ("left", "right"):
+        arm = args["controller_config"]["arm_" + side]
+        assert (arm["name"], arm["mode"]) == ("InverseKinematicsController", "absolute_pose")
+        assert arm["command_input_limits"] is arm["command_output_limits"] is None
+        assert args["controller_config"]["gripper_" + side]["name"] == "JointController"
+    assert args["controller_config"]["base"]["name"] == "HolonomicBaseJointController"
