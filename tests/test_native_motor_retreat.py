@@ -9,7 +9,7 @@ from manipulation_agent.contracts import SkillError
 from manipulation_agent.executors.omnigibson_rgb import RGBBackend
 
 
-def native_map_backend(tmp_path, *, moves=True, has_route=True):
+def native_map_backend(tmp_path, *, moves=True, has_route=True, initial_yaw=math.pi/2):
     import cv2
     import torch
 
@@ -28,7 +28,7 @@ def native_map_backend(tmp_path, *, moves=True, has_route=True):
                            _erode_trav_map=lambda *a, **kw: torch.tensor(occupancy),
                            world_to_map=cell, map_to_world=world, get_shortest_path=shortest_path)
     position = torch.tensor([-.425, .025, 0.])
-    yaw = math.pi / 2
+    yaw = initial_yaw
     def quat():
         return (0, 0, math.sin(yaw / 2), math.cos(yaw / 2))
     b = SimpleNamespace(env=SimpleNamespace(scene=SimpleNamespace(objects=[], trav_map=trav)),
@@ -72,15 +72,53 @@ def test_native_navigate_physically_retreats_then_follows_planned_route(tmp_path
     assert plan['clearance_exit_execution']['actual_path_distance_m'] > .1
 
 
-def test_retreat_does_not_move_for_unreachable_destination_or_blocked_center(tmp_path):
+def test_retreat_does_not_move_for_unreachable_destination(tmp_path):
     backend, target, position = native_map_backend(tmp_path, has_route=False)
     with pytest.raises(SkillError) as unreachable:
         RGBBackend._navigate(backend, target, 1000)
     assert unreachable.value.code == 'navigation_unreachable' and backend.steps == 0
     position[0] = -.575
-    with pytest.raises(SkillError) as inside_wall:
+    with pytest.raises(SkillError) as unreachable:
         RGBBackend._navigate(backend, target, 1000)
-    assert inside_wall.value.code == 'navigation_invalid_start' and backend.steps == 0
+    assert unreachable.value.code == 'navigation_unreachable' and backend.steps == 0
+
+
+@pytest.mark.parametrize('with_trail', [False, True])
+def test_raster_blocked_center_physically_backs_out_and_replans(tmp_path, with_trail):
+    from manipulation_agent.executors.navigation.native_retreat import remember_base_position
+    b, target, position = native_map_backend(tmp_path, initial_yaw=math.pi)
+    if with_trail:
+        for x in (-.225, -.325, -.425, -.525):
+            position[0] = x
+            remember_base_position(b)
+    position[0] = -.575
+    trav = b.env.scene.trav_map
+    native = trav.get_shortest_path
+    origins = []
+    def record_search(floor, start, end, **kw):
+        origins.append((b.steps, start.tolist(), position[:2].tolist()))
+        return native(floor, start, end, **kw)
+    trav.get_shortest_path = record_search
+    result = RGBBackend._navigate(b, target, 2000)
+    plan = json.loads((tmp_path/'navigation_plans.jsonl').read_text())
+    assert result['nav_status'] == 'reached' and result['clearance_exit_steps'] > 0
+    assert plan['physical_exit_strategy'] == ('measured_return_path' if with_trail else 'nearby_floor_probe')
+    assert len(origins) == 2 and origins[0][0] == 0 and origins[1][0] > 0
+    assert origins[1][1] == origins[1][2] == plan['replanned_from']
+    commands = [r for r in map(json.loads, (tmp_path/'base_motion.jsonl').read_text().splitlines())
+                if r['event']=='command' and r['start_step']==0]
+    assert commands and all(-.08 <= cmd['forward_m'] < 0 for cmd in commands)
+
+
+def test_raster_blocked_center_and_physical_obstruction(tmp_path):
+    b, target, position = native_map_backend(tmp_path, moves=False, initial_yaw=math.pi)
+    position[0] = -.575
+    with pytest.raises(SkillError) as stalled:
+        RGBBackend._navigate(b, target, 1000)
+    assert stalled.value.code == 'navigation_stalled' and stalled.value.changed
+    assert b.steps > 0 and float(position[0]) == pytest.approx(-.575)
+    plan = json.loads((tmp_path/'navigation_plans.jsonl').read_text())
+    assert plan['status'] == 'failed' and plan['measured_distance_m'] == 0
 
 
 def test_retreat_stall_never_commits_symbolic_endpoint(tmp_path):

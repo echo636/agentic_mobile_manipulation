@@ -12,7 +12,7 @@ def base_pose(robot):
     return position[:2].tolist(), yaw_of_xyzw(quaternion)
 
 
-def drive_base_path(backend, points, end_yaw, max_steps):
+def drive_base_path(backend, points, end_yaw, max_steps, *, local_probe=False, posture_ready=False):
     """Read world odometry after each native action, including partially executed commands."""
     backend.deadline.check()
     start_step = backend.steps
@@ -44,15 +44,17 @@ def drive_base_path(backend, points, end_yaw, max_steps):
             if carry is not None:
                 carry.check_load()
 
-        log('start', planned_route_distance_m=planned, goal_xy=points[-1], goal_yaw_rad=end_yaw)
+        log('start', planned_route_distance_m=planned, goal_xy=points[-1], goal_yaw_rad=end_yaw,
+            local_probe=local_probe)
         carry = None
         try:
             if planned > xy_tolerance and getattr(backend, 'astra_native_ik', False):
                 from .travel_posture import TravelPosture
                 carry = TravelPosture(backend)
-                carry.prepare(max_steps)
-                xy, yaw = base_pose(backend.robot)
-                log('travel_posture', preparation_steps=backend.steps-start_step)
+                if not posture_ready:
+                    carry.prepare(max_steps)
+                    xy, yaw = base_pose(backend.robot)
+                    log('travel_posture', preparation_steps=backend.steps-start_step)
             drive_start = backend.steps
             for index, goal in enumerate(waypoints):
                 heading = end_yaw if index == len(waypoints) - 1 else None
@@ -61,14 +63,21 @@ def drive_base_path(backend, points, end_yaw, max_steps):
                     error = math.hypot(dx, dy)
                     bearing = math.atan2(dy, dx) if error > xy_tolerance else heading
                     dyaw = angle(bearing - yaw) if bearing is not None else 0.
+                    reverse = local_probe and error > xy_tolerance and abs(dyaw) > math.pi/2
+                    if reverse:
+                        bearing = angle(bearing + math.pi)
+                        dyaw = angle(bearing - yaw)
                     if error <= xy_tolerance and abs(dyaw) <= yaw_tolerance:
                         break
                     remaining = max_steps - (backend.steps - start_step)
                     if remaining < 1:
                         raise SkillError('action_timeout', 'No steps left for the physical base motion')
                     turning = abs(dyaw) > yaw_tolerance
-                    forward = 0. if turning else min(.4, error)
-                    rotation = max(-.5, min(.5, dyaw)) if turning else 0.
+                    forward = 0. if turning else min(.08 if local_probe else .4, error)
+                    if reverse:
+                        forward = -forward
+                    turn_limit = .2 if local_probe else .5
+                    rotation = max(-turn_limit, min(turn_limit, dyaw)) if turning else 0.
                     relative = dict(forward_m=forward, left_m=0., yaw_rad=rotation)
                     duration = base_move_duration((0., 0., 0.), (forward, 0., rotation), 0.)
                     ticks = min(remaining, max(1, math.ceil(duration / dt)))
@@ -81,7 +90,10 @@ def drive_base_path(backend, points, end_yaw, max_steps):
                         progress = abs(dyaw) - abs(angle(bearing - yaw))
                     else:
                         progress = error - math.dist(xy, goal)
-                    if progress < .0005 and ticks == math.ceil(duration / dt):
+                    min_progress = .0005
+                    if local_probe:
+                        min_progress = max(min_progress, .1 * abs(rotation if turning else forward))
+                    if progress < min_progress and ticks == math.ceil(duration / dt):
                         raise SkillError('navigation_stalled', 'Base drive made no progress toward the waypoint')
         except SkillError as exc:
             exc.changed |= backend.steps > start_step

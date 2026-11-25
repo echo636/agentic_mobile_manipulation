@@ -1,8 +1,56 @@
 """Short physical departure from the native map's footprint clearance margin."""
 import math
+from collections import deque
 
 from ...contracts import SkillError
+from ...runtime.robot_clock import simplify
 from .gt_navigation import GridMap, NavigationError, plan_start_clearance_exit
+
+
+def remember_base_position(backend):
+    """Keep a short, spatially sampled trail in world coordinates across motor calls."""
+    trail = getattr(backend, '_base_trail', None)
+    if trail is None:
+        backend._base_trail = trail = deque(maxlen=160)
+    xyz = backend.robot.get_position_orientation()[0].tolist()
+    distance = math.dist(trail[-1], xyz) if trail else math.inf
+    if distance > .25:
+        trail.clear()  # Discontinuous observations cannot certify a return path.
+    if distance >= .05:
+        trail.append(xyz)
+
+
+def physical_exit(trav, occupancy, position, trail, radius):
+    """Propose a local path for the physical drive when raster clearance fails."""
+    import numpy as np
+
+    start = position[:2].cpu()
+    path = [start.tolist()]
+    for xyz in reversed(trail):
+        if math.dist(path[-1], xyz[:2]) > .25 or abs(xyz[2] - float(position[2])) > .2:
+            break
+        path.append(xyz[:2])
+        r, c = trav.world_to_map(start.new_tensor(xyz[:2])).tolist()
+        if not (0 <= r < occupancy.shape[0] and 0 <= c < occupancy.shape[1]):
+            break
+        if occupancy[r, c]:
+            # Suppress odometry jitter but retain measured bends. Finish inside
+            # the exit cell so that small tracking errors still allow reconnection.
+            path.append(trav.map_to_world(start.new_tensor([r+.5, c+.5])).tolist())
+            return simplify(path, tolerance=.4*trav.map_resolution)[1:], 'measured_return_path'
+
+    # An initial pose or external displacement can leave no usable trail.
+    # Test a short connection to nearby known floor using the same physical drive.
+    r, c = trav.world_to_map(start).tolist()
+    span = math.ceil(2*radius/trav.map_resolution)
+    r0, c0 = max(0, r-span), max(0, c-span)
+    cells = np.argwhere(occupancy[r0:r+span+1, c0:c+span+1]) + (r0, c0)
+    if len(cells):
+        points = trav.map_to_world(start.new_tensor(cells) + .5)
+        nearest = points[(points-start).norm(dim=1).argmin()].tolist()
+        if math.dist(path[0], nearest) <= 2*radius:
+            return [nearest], 'nearby_floor_probe'
+    raise SkillError('navigation_unreachable', 'No local connection to mapped floor found')
 
 
 def clearance_exit(raw, eroded, position, resolution, radius, check_cancelled):

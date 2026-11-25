@@ -574,6 +574,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             sim._non_physics_step = native_update
             sim._render_on_step = implicit_render
         self._restore_closed_doors(closed_doors)
+        if getattr(self, 'astra_control_scope', None) == 'whole-body' and self.steps % 4 == 0:
+            from .navigation.native_retreat import remember_base_position
+            remember_base_position(self)
         try:
             self._check_placement_objects()
         finally:
@@ -756,14 +759,21 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         if not (0<=source[0]<occupancy.shape[0] and 0<=source[1]<occupancy.shape[1]):
             raise SkillError('navigation_invalid_start','Start is outside the native map')
         retreat = []
+        recovery_method = None
+        physical = getattr(self, 'arm_executor', 'ideal') == 'astra'
         route_start = start
         row, col = source
         neighbors = occupancy[max(0, row-1):row+2, max(0, col-1):col+2]
         if getattr(self, 'astra_control_scope', None) == 'whole-body' and not neighbors.any():
-            from .navigation.native_retreat import clearance_exit
+            from .navigation.native_retreat import clearance_exit, physical_exit
             radius = float(self.robot.reset_joint_pos_aabb_extent[:2].norm()) / 2 + .2
-            retreat = clearance_exit(trav.floor_map[floor].cpu().numpy(), occupancy, start.tolist(),
-                                     trav.map_resolution, radius, self.deadline.check)
+            try:
+                retreat = clearance_exit(trav.floor_map[floor].cpu().numpy(), occupancy, start.tolist(),
+                                         trav.map_resolution, radius, self.deadline.check)
+            except SkillError as exc:
+                if not physical or exc.code != 'navigation_invalid_start':
+                    raise
+                retreat, recovery_method = physical_exit(trav, occupancy, position, getattr(self, '_base_trail', ()), radius)
             route_start = start.new_tensor(retreat[-1])
             source = tuple(trav.world_to_map(route_start).tolist())
         # Native A* seeds the actual start even in a blocked cell, then admits
@@ -829,17 +839,16 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 'dynamic_collision_check':False}
         navigation_start_step = self.steps
         navigation_start_distance = self.navigation_distance
-        try:
+        def native_route(origin_xy):
             self.deadline.check()
-            path,length=trav.get_shortest_path(floor,route_start,endpoint,entire_path=True,robot=self.robot)
+            path,length=trav.get_shortest_path(floor,origin_xy,endpoint,entire_path=True,robot=self.robot)
             if path is None:
                 raise SkillError('navigation_unreachable','Native pathfinder found no route to the destination')
-            physical = getattr(self, 'arm_executor', 'ideal') == 'astra'
             if physical:
                 # Native map_to_world returns lower cell corners. The first and
                 # last cells already have exact continuous start/goal positions.
                 centers = path[1:-1].cpu() + .5 * trav.map_resolution
-                route = [route_start.tolist(), *centers.tolist(), endpoint.tolist()]
+                route = [origin_xy.tolist(), *centers.tolist(), endpoint.tolist()]
                 from .navigation.gt_navigation import GridMap, prune_walkable_path
                 origin = trav.map_to_world(start.new_tensor([.5, .5])).tolist()
                 grid = GridMap(occupancy.shape[1], occupancy.shape[0], trav.map_resolution,
@@ -848,7 +857,13 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 route = prune_walkable_path(grid, route)
                 length = sum(math.dist(a,b) for a,b in zip(route,route[1:]))
             else:
-                route = [route_start.tolist(), *path.cpu().tolist(), endpoint.tolist()]
+                route = [origin_xy.tolist(), *path.cpu().tolist(), endpoint.tolist()]
+            return route, float(length)
+
+        try:
+            if recovery_method:
+                record['physical_exit_strategy'] = recovery_method
+            route, length = native_route(route_start)
             heading=hint-(start if floor_click and floor_snap is None else endpoint)
             yaw=math.atan2(float(heading[1]),float(heading[0]))
             retreat_steps = 0
@@ -860,19 +875,27 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 total_length += exit_length
                 record.update(clearance_exit_waypoints=retreat, clearance_exit_motor='native_planar_drive',
                               path=[start.tolist(), *retreat, *route[1:]], path_distance_m=total_length)
-                departure = self._execute_base_path([start.tolist(), *retreat], None, max_steps)
+                departure = self._execute_base_path([start.tolist(), *retreat], None, max_steps,
+                                                    **({'local_probe': True} if recovery_method else {}))
                 retreat_steps, retreat_distance = departure['steps'], departure['actual_path_distance_m']
                 record['clearance_exit_execution'] = departure
                 actual_start = self.robot.get_position_orientation()[0][:2].cpu()
-                if tuple(trav.world_to_map(actual_start).tolist()) != source:
-                    raise SkillError('navigation_invalid_start', 'Base did not reach the native route start',
+                actual_cell = tuple(trav.world_to_map(actual_start).tolist())
+                r, c = actual_cell
+                if not (0 <= r < occupancy.shape[0] and 0 <= c < occupancy.shape[1] and occupancy[r, c]):
+                    raise SkillError('navigation_stalled', 'Physical retreat did not reach mapped floor',
                                      changed=retreat_steps > 0)
-                route[0] = actual_start.tolist()
-            result=self._execute_base_path(route,yaw,max_steps-retreat_steps)
+                route, length = native_route(actual_start)
+                total_length = exit_length + length
+                record.update(replanned_from=actual_start.tolist(), path=[start.tolist(), *retreat, *route],
+                              path_distance_m=total_length)
+            result=self._execute_base_path(route,yaw,max_steps-retreat_steps,
+                                           **({'posture_ready': True} if physical and retreat else {}))
             if not physical:
                 self.navigation_distance += result['actual_path_distance_m']
             if retreat:
-                result.update(steps=result['steps']+retreat_steps, motion_steps=result['motion_steps']+retreat_steps,
+                result.update(steps=result['steps']+retreat_steps, motion_steps=result['motion_steps']+departure['motion_steps'],
+                              posture_steps=result.get('posture_steps',0)+departure.get('posture_steps',0),
                               actual_path_distance_m=result['actual_path_distance_m']+retreat_distance,
                               planned_route_distance_m=result['planned_route_distance_m']+exit_length,
                               actual_turn_rad=result['actual_turn_rad']+departure['actual_turn_rad'],
@@ -915,11 +938,11 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                     obj.keep_still()
         relocate_particles(self.env.scene,particles)
 
-    def _execute_base_path(self, points, end_yaw, max_steps):
+    def _execute_base_path(self, points, end_yaw, max_steps, *, local_probe=False, posture_ready=False):
         """Drive the Astra base through physics, or commit the ideal baseline's endpoint."""
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
             from .navigation.physical_base import drive_base_path
-            return drive_base_path(self, points, end_yaw, max_steps)
+            return drive_base_path(self, points, end_yaw, max_steps, local_probe=local_probe, posture_ready=posture_ready)
         import omnigibson.utils.transform_utils as T
         if max_steps<1:raise SkillError('action_timeout','No environment step available for navigation')
         self.deadline.check()
