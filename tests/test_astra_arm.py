@@ -937,6 +937,10 @@ def test_native_ik_validates_bimanual_absolute_poses_and_retains_parent_action_c
     def validate(command):
         arm_control.validate_command(command, {"finger": (0., .05)}, whole_body=True, native_ik=True)
     validate(move)
+    for delta in (dict(forward_m=0, left_m=.1, yaw_rad=0), dict(forward_m=.2, left_m=0, yaw_rad=.3)):
+        with pytest.raises(ValueError, match="straight drive"):
+            validate({**move, "base_delta": delta})
+    validate({**move, "base_delta": dict(forward_m=-.1, left_m=0, yaw_rad=0)})
     validate({**move, "wrist_poses": [right], "targets": [{"joint": "finger", "position": .01}]})
     for changed in ({"wrist_poses": [right, right]}, {"wrist_poses": [{**left, "position_base_m": [float("nan"), 0., 0.]}]},
                     {"decision": "done", "ticks": 0}, {"targets": [{"joint": "elbow", "position": .1}]},

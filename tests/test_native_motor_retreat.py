@@ -44,6 +44,8 @@ def native_map_backend(tmp_path, *, moves=True, has_route=True):
         delta = cmd['base_delta']
         c, s = math.cos(yaw), math.sin(yaw)
         forward, left = delta['forward_m'], delta['left_m']
+        assert left == 0
+        assert not (forward and delta['yaw_rad'])
         for _ in range(cmd['ticks']):
             if moves:
                 position[0] += (c * forward - s * left) / cmd['ticks']
@@ -102,6 +104,17 @@ def test_bend_and_in_place_turn_crossing_pi(tmp_path):
     assert rotation['actual_path_distance_m'] < .001
     inverse = RGBBackend._turn(backend, -45, 1000)
     assert inverse['actual_turn_rad'] == pytest.approx(math.pi / 4)
+
+
+def test_side_goal_turns_before_driving_and_finishes_at_requested_heading(tmp_path):
+    b, _, position = native_map_backend(tmp_path)
+    x, y = position[:2].tolist()
+    result = b._execute_base_path([(x, y), (x+.5, y)], math.pi/2, 1000)
+    commands = [r for r in map(json.loads, (tmp_path/'base_motion.jsonl').read_text().splitlines())
+                if r['event'] == 'command']
+    assert commands[0]['yaw_rad'] < 0 and commands[-1]['yaw_rad'] > 0
+    assert sum(c['forward_m'] for c in commands) == pytest.approx(.5, abs=.001)
+    assert result['actual_turn_rad'] == pytest.approx(math.pi)
 
 
 def test_partial_budget_keeps_executed_distance_and_pose(tmp_path):

@@ -21,6 +21,7 @@ class NativeWristIK:
                     or ControllerView.get_command_dim(group) != 6):
                 raise ValueError('Expected native absolute-pose IK for ' + hand)
             self.goals[hand] = measured_pose(robot, hand)
+        self.rest_poses = {hand: pose.clone() for hand, pose in self.goals.items()}
 
     def action(self, q, goals):
         import omnigibson.utils.transform_utils as T
@@ -38,7 +39,7 @@ class NativeWristIK:
         delta[:2] = desired[:2] - base[:2]
         local = T.euler_intrinsic2mat(base[3:6]).T @ delta
         yaw = float(desired[2] - base[5])
-        action[idx['base']] = q.new_tensor([float(local[0]), float(local[1]), math.atan2(math.sin(yaw), math.cos(yaw))])
+        action[idx['base']] = q.new_tensor([float(local[0]), 0., math.atan2(math.sin(yaw), math.cos(yaw))])
         return action
 
     def feedback(self):

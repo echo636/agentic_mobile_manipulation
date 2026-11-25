@@ -111,6 +111,8 @@ def validate_command(command, limits, *, whole_body=False, joints_only=False, na
             raise ValueError("Base displacement must be finite")
         if abs(delta["yaw_rad"]) > math.pi:
             raise ValueError("A relative heading must be within [-pi, pi]")
+        if native_ik and (delta["left_m"] or (delta["forward_m"] and delta["yaw_rad"])):
+            raise ValueError("Use one straight drive or one turn in place; left_m must be zero")
     seen = set()
     for entry in targets:
         if not isinstance(entry, dict) or set(entry) != {"joint", "position"}:

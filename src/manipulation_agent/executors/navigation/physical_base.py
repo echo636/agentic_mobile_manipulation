@@ -41,42 +41,55 @@ def drive_base_path(backend, points, end_yaw, max_steps):
             backend.navigation_distance += step_distance
             xy, yaw = measured, heading
             log('tick', waypoint=index)
+            if carry is not None:
+                carry.check_load()
 
         log('start', planned_route_distance_m=planned, goal_xy=points[-1], goal_yaw_rad=end_yaw)
+        carry = None
         try:
+            if planned > xy_tolerance and getattr(backend, 'astra_native_ik', False):
+                from .travel_posture import TravelPosture
+                carry = TravelPosture(backend)
+                carry.prepare(max_steps)
+                xy, yaw = base_pose(backend.robot)
+                log('travel_posture', preparation_steps=backend.steps-start_step)
+            drive_start = backend.steps
             for index, goal in enumerate(waypoints):
                 heading = end_yaw if index == len(waypoints) - 1 else None
-                best_error = math.inf
                 while True:
                     dx, dy = goal[0] - xy[0], goal[1] - xy[1]
                     error = math.hypot(dx, dy)
-                    dyaw = angle(heading - yaw) if heading is not None else 0.
+                    bearing = math.atan2(dy, dx) if error > xy_tolerance else heading
+                    dyaw = angle(bearing - yaw) if bearing is not None else 0.
                     if error <= xy_tolerance and abs(dyaw) <= yaw_tolerance:
                         break
                     remaining = max_steps - (backend.steps - start_step)
                     if remaining < 1:
                         raise SkillError('action_timeout', 'No steps left for the physical base motion')
-                    # Compare progress between drive commands, in metres of linear
-                    # or equivalent angular travel. Bound the open-loop horizon.
-                    residual = error + .35 * abs(dyaw)
-                    if residual >= best_error - .0005:
-                        raise SkillError('navigation_stalled', 'Base drive made no progress toward the waypoint')
-                    best_error = residual
-                    scale = min(1., .4 / error) if error else 1.
-                    c, s = math.cos(yaw), math.sin(yaw)
-                    relative = dict(forward_m=scale * (c * dx + s * dy),
-                                    left_m=scale * (-s * dx + c * dy),
-                                    yaw_rad=max(-.5, min(.5, dyaw)))
-                    duration = base_move_duration((0., 0., 0.), (scale * dx, scale * dy, relative['yaw_rad']), 0.)
+                    turning = abs(dyaw) > yaw_tolerance
+                    forward = 0. if turning else min(.4, error)
+                    rotation = max(-.5, min(.5, dyaw)) if turning else 0.
+                    relative = dict(forward_m=forward, left_m=0., yaw_rad=rotation)
+                    duration = base_move_duration((0., 0., 0.), (forward, 0., rotation), 0.)
                     ticks = min(remaining, max(1, math.ceil(duration / dt)))
+                    log('command', waypoint=index, **relative)
                     backend.joint_arm.move(dict(targets=[], base_delta=relative, ticks=ticks),
                                            after_base_step=sample)
+                    if backend.steps-start_step >= max_steps:
+                        continue
+                    if turning:
+                        progress = abs(dyaw) - abs(angle(bearing - yaw))
+                    else:
+                        progress = error - math.dist(xy, goal)
+                    if progress < .0005 and ticks == math.ceil(duration / dt):
+                        raise SkillError('navigation_stalled', 'Base drive made no progress toward the waypoint')
         except SkillError as exc:
             exc.changed |= backend.steps > start_step
             log('failed', error_code=exc.code, measured_distance_m=distance, measured_turn_rad=turn)
             raise
         log('completed', measured_distance_m=distance, measured_turn_rad=turn)
-    return dict(steps=backend.steps-start_step, motion_steps=backend.steps-start_step,
+    return dict(steps=backend.steps-start_step, motion_steps=backend.steps-drive_start,
+                posture_steps=drive_start-start_step,
                 motor='native_planar_drive', nav_status='reached', actual_path_distance_m=distance,
                 actual_turn_rad=turn, planned_route_distance_m=planned,
                 distance_measure='world odometry at each native control step',

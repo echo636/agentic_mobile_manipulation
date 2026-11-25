@@ -1,0 +1,88 @@
+"""Physical transition from a manipulation pose to an R1 Pro driving pose."""
+import math
+
+from ...contracts import SkillError
+from ..arm_control import smoothstep
+from ..native_wrist_ik import measured_pose
+
+
+class TravelPosture:
+    def __init__(self, backend):
+        self.backend = backend
+        self.robot = backend.robot
+        self.arm = backend.joint_arm
+        self.loads = {hand: obj for hand, obj in self.robot._ag_obj_in_hand.items()
+                      if obj is not None and self.robot._ag_release_counter[hand] is None}
+        base_z = float(self.robot.get_position_orientation()[0][2])
+        self.floor = min(backend.env.scene.trav_map.floor_heights, key=lambda z: abs(z-base_z))
+
+    def check_load(self):
+        for hand, obj in self.loads.items():
+            if self.robot._ag_obj_in_hand[hand] is not obj or self.robot._ag_release_counter[hand] is not None:
+                raise SkillError('navigation_load_lost', 'Gripper lost its load during navigation')
+
+    def _check_lift_space(self, lift):
+        from omnigibson.utils.sampling_utils import raytest
+        objects = set(self.loads.values())
+        if any(obj.fixed_base for obj in objects):
+            raise SkillError('navigation_posture_blocked', 'Release the fixed grasp before driving')
+        if lift <= .01:
+            return
+        ignore = [link.prim_path for obj in [self.robot, *objects] for link in obj.links.values()]
+        for obj in objects:
+            low, high = (v.cpu() for v in obj.aabb)
+            for fx, fy in ((.05,.05), (.05,.95), (.95,.05), (.95,.95), (.5,.5)):
+                start = low + (high-low) * low.new_tensor([fx, fy, 1.])
+                if raytest(start, start + start.new_tensor([0., 0., lift]), ignore_bodies=ignore)['hit']:
+                    raise SkillError('navigation_posture_blocked', 'Insufficient overhead clearance to lift the load')
+
+    def prepare(self, max_steps):
+        import omnigibson.utils.transform_utils as T
+        robot, arm = self.robot, self.arm
+        start = {h: measured_pose(robot, h) for h in robot.arm_names}
+        rest = arm.native_wrists.rest_poses
+        lift = max([0.] + [max(float(rest[h][2]-start[h][2]), self.floor+.14-float(obj.aabb[0][2]))
+                            for h, obj in self.loads.items()])
+        self._check_lift_space(lift)
+        goals = {h: pose.clone() for h, pose in rest.items()}
+        for h in self.loads:
+            goals[h] = start[h].clone()
+            goals[h][2] += lift
+        trunk = robot.reset_joint_pos[robot.trunk_control_idx]
+        targets = [dict(joint=n, position=float(v)) for n, v in zip(robot.trunk_joint_names, trunk, strict=True)]
+        span = float((robot.get_joint_positions()[robot.trunk_control_idx]-trunk).abs().max())
+        wrist_span = max(float((goals[h][:3]-p[:3]).norm()) for h, p in start.items())
+        rotations = {}
+        max_angle = 0.
+        for h, p in start.items():
+            a, b = T.axisangle2quat(p[3:]), T.axisangle2quat(goals[h][3:])
+            rotations[h] = a, b
+            max_angle = max(max_angle, 2*math.acos(min(1., abs(float(a @ b)))))
+        dt = self.backend.og.sim.get_sim_step_dt()
+        duration = max(1.5*span/.9, math.sqrt(6*span/2.4), 1.5*wrist_span/.30, max_angle/1.4)
+        ramp_ticks = max(1, math.ceil(duration/dt))
+        elapsed = 0
+        while True:
+            if elapsed >= max_steps:
+                raise SkillError('action_timeout', 'No steps left for travel posture')
+            ticks = min(4, max_steps-elapsed, max(1, ramp_ticks-elapsed) if elapsed < ramp_ticks else 4)
+            phase = smoothstep((elapsed+ticks)/ramp_ticks)
+            wrists = []
+            for h, p in start.items():
+                a, b = rotations[h]
+                pos = p[:3] + phase*(goals[h][:3]-p[:3])
+                rot = T.quat2axisangle(T.quat_slerp(a, b, a.new_tensor(phase)))
+                wrists.append(dict(hand=h, position_base_m=pos.tolist(), rotation_vector_base_rad=rot.tolist()))
+            feedback = arm.move(dict(targets=targets, wrist_poses=wrists, ticks=ticks))
+            elapsed += ticks
+            self.check_load()
+            if elapsed < ramp_ticks:
+                continue
+            torso_error = float((robot.get_joint_positions()[robot.trunk_control_idx]-trunk).abs().max())
+            clear = all(float(obj.aabb[0][2])-self.floor >= .08 for obj in self.loads.values())
+            if (clear and torso_error < .13 and
+                    all(v['position_error_m'] < .09 for v in feedback['wrist_errors'].values()) and
+                    all(feedback['wrist_errors'][h]['angle_error_rad'] < .30 for h in self.loads)):
+                return
+            if (elapsed-ramp_ticks)*dt >= 1.5:
+                raise SkillError('navigation_posture_blocked', 'Could not reach a supported travel posture')

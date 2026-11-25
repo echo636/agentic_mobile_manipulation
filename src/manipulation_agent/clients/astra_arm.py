@@ -153,7 +153,12 @@ WHOLE_BODY_SCHEMA = {
 
 NATIVE_IK_SCHEMA = {
     **COMMAND_SCHEMA, "required": [*COMMAND_SCHEMA["required"], "base_delta", "wrist_poses"],
-    "properties": {**COMMAND_SCHEMA["properties"], "base_delta": BASE_DELTA_SCHEMA,
+    "properties": {**COMMAND_SCHEMA["properties"], "base_delta": {"anyOf": [
+        {"type": "null"},
+        *[{**BASE_DELTA_SCHEMA, "type": "object", "properties": {
+            key: {"type": "number"} if key == axis else {"type": "number", "enum": [0]}
+            for key in BASE_DELTA_SCHEMA["required"]}} for axis in ("forward_m", "yaw_rad")],
+    ]},
         "wrist_poses": {"type": "array", "maxItems": 2, "items": {
             "type": "object", "additionalProperties": False,
             "required": ["hand", "position_base_m", "rotation_vector_base_rad"],
@@ -167,7 +172,8 @@ vectors in radians in the current robot base (+X forward, +Y left, +Z up). The v
 the rotation axis and its length the angle. Unmentioned wrists keep their previous base-frame goals.
 Read hands for current poses and commanded_wrist_poses for held targets. Named targets control the
 torso and individual gripper fingers in native joint units. base_delta is optional relative base
-travel from the start of this move. Native IK follows each wrist target during the requested ticks.
+travel from the start of this move. Turn in place with yaw_rad or drive straight forward/backward
+with forward_m; left_m is always zero. Native IK follows each wrist target during the requested ticks.
 Inspect pose errors, touch, gripper feedback and fresh RGB before the next command.
 For done or blocked, use empty targets and wrist_poses, null base_delta and zero ticks.
 """ + _WHOLE_BODY_EFFECT
