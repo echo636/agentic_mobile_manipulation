@@ -165,7 +165,15 @@ def clocked_action(backend, primitive, options, run):
 def robot_clock_record(backend):
     """Totals for evaluation / run.json, or {} when the episode has no robot clock."""
     clock = getattr(backend, 'robot_clock', None)
-    return clock.record() if isinstance(clock, RobotClock) else {}
+    if not isinstance(clock, RobotClock):
+        return {}
+    record = clock.record()
+    if getattr(backend, 'arm_executor', 'ideal') == 'astra':
+        record['robot_clock'].update(travel_distance_measure='measured planar joint odometry',
+                                     turn_measure='absolute measured planar joint yaw increments',
+                                     turn_simplify_tolerance_m=None,
+                                     ideal_navigation_distance_m_measure='world XY odometry during navigation and look')
+    return record
 
 
 class RobotClock:

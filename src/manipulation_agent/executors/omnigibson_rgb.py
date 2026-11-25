@@ -29,6 +29,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
 
     def _config(self, task, gpu, max_steps):
         config = super()._config(task, gpu, max_steps)
+        if getattr(self, 'arm_executor', 'ideal') == 'astra':
+            # Request every native grid edge so an omitted bend cannot cut a corner.
+            config['scene']['waypoint_resolution'] = config['scene']['trav_map_resolution']
         if getattr(self, 'use_gpu_dynamics', False):
             # Environment loads external sensors while physics is stopped.
             # Avoid adding render products to an already active GPU particle
@@ -824,7 +827,14 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             path,length=trav.get_shortest_path(floor,route_start,endpoint,entire_path=True,robot=self.robot)
             if path is None:
                 raise SkillError('navigation_unreachable','Native pathfinder found no route to the destination')
-            route=[route_start.tolist(),*path.cpu().tolist(),endpoint.tolist()]
+            physical = getattr(self, 'arm_executor', 'ideal') == 'astra'
+            if physical:
+                # Native map_to_world returns lower cell corners. The first and
+                # last cells already have exact continuous start/goal positions.
+                centers = path[1:-1].cpu() + .5 * trav.map_resolution
+                route = [route_start.tolist(), *centers.tolist(), endpoint.tolist()]
+            else:
+                route = [route_start.tolist(), *path.cpu().tolist(), endpoint.tolist()]
             heading=hint-(start if floor_click and floor_snap is None else endpoint)
             yaw=math.atan2(float(heading[1]),float(heading[0]))
             retreat_steps = 0
@@ -832,33 +842,35 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             total_length = float(length)
             record.update(status='planned',path=route,path_distance_m=total_length)
             if retreat:
-                from .navigation.native_retreat import drive_clearance_exit
                 exit_length = sum(math.dist(a, b) for a, b in zip([start.tolist(), *retreat], retreat))
                 total_length += exit_length
                 record.update(clearance_exit_waypoints=retreat, clearance_exit_motor='native_planar_drive',
                               path=[start.tolist(), *retreat, *route[1:]], path_distance_m=total_length)
-                departure = drive_clearance_exit(self, retreat, max_steps - 1, trav.map_resolution)
-                retreat_steps, retreat_distance = departure['steps'], departure['measured_segment_distance_m']
+                departure = self._execute_base_path([start.tolist(), *retreat], None, max_steps)
+                retreat_steps, retreat_distance = departure['steps'], departure['actual_path_distance_m']
                 record['clearance_exit_execution'] = departure
                 actual_start = self.robot.get_position_orientation()[0][:2].cpu()
                 if tuple(trav.world_to_map(actual_start).tolist()) != source:
                     raise SkillError('navigation_invalid_start', 'Base did not reach the native route start',
                                      changed=retreat_steps > 0)
                 route[0] = actual_start.tolist()
-                self.navigation_distance += retreat_distance
             result=self._execute_base_path(route,yaw,max_steps-retreat_steps)
-            self.navigation_distance+=result['actual_path_distance_m']
+            if not physical:
+                self.navigation_distance += result['actual_path_distance_m']
             if retreat:
                 result.update(steps=result['steps']+retreat_steps, motion_steps=result['motion_steps']+retreat_steps,
                               actual_path_distance_m=result['actual_path_distance_m']+retreat_distance,
                               planned_route_distance_m=result['planned_route_distance_m']+exit_length,
-                              distance_measure='physical retreat segments and observed route endpoint displacement',
+                              actual_turn_rad=result['actual_turn_rad']+departure['actual_turn_rad'],
                               clearance_exit_steps=retreat_steps)
             actual=self.robot.get_position_orientation()[0][:2].cpu()
             target_distance=float(self.torch.linalg.norm(actual-hint))
             tolerance=(trav.map_resolution if floor_click else self.local_limits.reach_m if reach_fallback is None
                        else min(self.local_limits.fallback_reach_m,reach_fallback+2*float(trav.map_resolution)))
             nav_status=('reached' if floor_click else 'approached') if target_distance<=tolerance else 'incomplete'
+            if physical:
+                record.update(execution_status=nav_status, measured_distance_m=result['actual_path_distance_m'],
+                              motion_steps=result['motion_steps'])
             return {**result,'strategy':record['strategy'],'path_distance_m':total_length,
                     'nav_status':nav_status,
                     'dynamic_collision_check':False,'precomputed_walkability':True}
@@ -888,7 +900,10 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         relocate_particles(self.env.scene,particles)
 
     def _execute_base_path(self, points, end_yaw, max_steps):
-        """Set the symbolic endpoint once and advance one ordinary environment step."""
+        """Drive the Astra base through physics, or commit the ideal baseline's endpoint."""
+        if getattr(self, 'arm_executor', 'ideal') == 'astra':
+            from .navigation.physical_base import drive_base_path
+            return drive_base_path(self, points, end_yaw, max_steps)
         import omnigibson.utils.transform_utils as T
         if max_steps<1:raise SkillError('action_timeout','No environment step available for navigation')
         self.deadline.check()
@@ -1214,6 +1229,10 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
             from ..clients.astra_arm import MODEL
             whole_body = self.astra_control_scope == 'whole-body'
+            result['base_execution'] = 'native_map_route_followed_by_planar_joint_drives'
+            result['navigation'].update(continuous_motion_simulated=True, physical_controller=True,
+                                        endpoint_settling_gate=False, physics_steps_after_transfer=None,
+                                        feedback='world odometry at every control step')
             result.update(executor='astra_joint_arm_with_native_map_navigation',
                 arm_control={'model': MODEL, 'session': 'fresh_native_thread_per_manipulation',
                              'scope': self.astra_control_scope,

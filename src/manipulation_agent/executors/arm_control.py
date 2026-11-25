@@ -127,9 +127,9 @@ class JointArm:
                        for name, i in self.indices.items()}
         self.action_indices = backend.torch.cat([robot.controller_action_idx[group] for group in groups])
         self.parameters = None
+        self.base_limits = [(float(robot.joint_lower_limits[i]), float(robot.joint_upper_limits[i]))
+                            for i in robot.base_control_idx.tolist()]
         if whole_body:
-            self.base_limits = [(float(robot.joint_lower_limits[i]), float(robot.joint_upper_limits[i]))
-                                for i in robot.base_control_idx.tolist()]
             self.parameters = RobotParameters(backend, {**groups, "base": list(robot.base_joint_names)})
         q = robot.get_joint_positions()
         self.setpoints = {name: float(q[i]) for name, i in self.indices.items()}
@@ -160,7 +160,7 @@ class JointArm:
             "gripper_closes_toward": robot._grasping_direction + "_joint_limits",
             "gripper_holding": self.backend._get_held() is not None}
 
-    def move(self, command, *, servo=None, goals=None):
+    def move(self, command, *, servo=None, goals=None, after_base_step=None):
         robot = self.backend.robot
         setpoints = dict(self.setpoints)
         named = {item["joint"] for item in command["targets"]}
@@ -225,7 +225,7 @@ class JointArm:
                     for side, _ in goals:
                         for name in robot.arm_joint_names[side]:
                             self.setpoints[name] = float(q[self.indices[name]])
-                if self.parameters is not None:
+                if self.parameters is not None or track_base:
                     # The base drive consumes body-relative distances. Reconvert even a
                     # stationary endpoint as the arm, trunk and base respond to contact.
                     action = robot.q_to_action(q)
@@ -246,6 +246,8 @@ class JointArm:
                         distance += math.dist(prev_base[:2], base[:2])
                         turn += abs(angle(base[2] - prev_base[2]))
                         prev_base = base
+                        if after_base_step is not None:
+                            after_base_step()
         except Exception:
             if self.backend.steps == before:
                 self.controller_target, self.setpoints, self.trunk_profile = previous
