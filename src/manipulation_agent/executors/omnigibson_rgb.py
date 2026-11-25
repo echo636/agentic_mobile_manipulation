@@ -750,6 +750,10 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         position=self.robot.get_position_orientation()[0]
         point=target.get_position_orientation()[0]
         floor=min(range(len(trav.floor_heights)),key=lambda i:abs(float(position[2])-trav.floor_heights[i]))
+        live_obstacles = None
+        if getattr(self, 'astra_native_ik', False):
+            from .navigation.movable_obstacles import map_with_movable_objects
+            trav, live_obstacles = map_with_movable_objects(self, floor)
         start=position[:2].cpu();hint=point[:2].cpu()
         floor_click=not for_manipulation and float(point[2])-trav.floor_heights[floor]<=.15
         # Objects need a nearby standing position; a floor click is the actual
@@ -836,7 +840,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 'map_sha256':hashlib.sha256(occupancy.tobytes()).hexdigest(),
                 'native_map_open_doors':opened_doors,'native_map_added_fixtures':added_fixtures,
                 'reach_fallback_m':reach_fallback,'floor_click_snap_m':floor_snap,
-                'dynamic_collision_check':False}
+                'dynamic_collision_check':live_obstacles is not None, 'movable_obstacles_at_plan_time': live_obstacles}
         navigation_start_step = self.steps
         navigation_start_distance = self.navigation_distance
         def native_route(origin_xy):
@@ -910,7 +914,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                               motion_steps=result['motion_steps'])
             return {**result,'strategy':record['strategy'],'path_distance_m':total_length,
                     'nav_status':nav_status,
-                    'dynamic_collision_check':False,'precomputed_walkability':True}
+                    'dynamic_collision_check':live_obstacles is not None,'precomputed_walkability':True}
         except SkillError as exc:
             exc.changed |= self.steps > navigation_start_step
             record.update(status='failed',error_code=exc.code,error=str(exc),
@@ -1291,6 +1295,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 placement={'mode': 'joint_motion_and_finger_release', 'verification': 'motor_agent_report'})
             if getattr(self, 'astra_native_ik', False):
                 result['arm_control']['command'] = 'absolute_base_frame_wrist_poses_and_native_ik'
+                result['navigation'].update(dynamic_collision_check=True,
+                    movable_obstacles='live AABB footprints at route planning',
+                    collision_feedback='robot contacts with loose objects and world base inclination')
                 result['arm_control']['controllers'] = 'OmniGibson InverseKinematicsController absolute_pose'
                 result['grounding_protocol']['manipulation'] = 'parent_click_to_motor_camera_and_bearing'
             if getattr(self, 'astra_joints_only', False):

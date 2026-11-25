@@ -42,13 +42,14 @@ def drive_base_path(backend, points, end_yaw, max_steps, *, local_probe=False, p
             xy, yaw = measured, heading
             log('tick', waypoint=index)
             if carry is not None:
-                carry.check_load()
+                carry.check_transport()
 
         log('start', planned_route_distance_m=planned, goal_xy=points[-1], goal_yaw_rad=end_yaw,
             local_probe=local_probe)
         carry = None
         try:
-            if planned > xy_tolerance and getattr(backend, 'astra_native_ik', False):
+            will_turn = end_yaw is not None and abs(angle(end_yaw - yaw)) > yaw_tolerance
+            if (planned > xy_tolerance or will_turn) and getattr(backend, 'astra_native_ik', False):
                 from .travel_posture import TravelPosture
                 carry = TravelPosture(backend)
                 if not posture_ready:
