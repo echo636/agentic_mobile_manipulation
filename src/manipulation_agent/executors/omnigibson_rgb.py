@@ -242,7 +242,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                     with self._startup_stage('spectator_camera_reuse_preloaded'):
                         pass
                 self.video = EpisodeVideo(self.output, fps=1.0/self.og.sim.get_sim_step_dt(),size=self.image_size,
-                                          views=(*DIRECTIONS,'spectator'),demo_motion=self.demo_motion)
+                                          views=(*DIRECTIONS,'spectator'),demo_motion=self.demo_motion,
+                                          physical_base=self.arm_executor == 'astra')
                 self._position_spectator()
                 for frame in range(20):
                     with self._startup_stage(f'spectator_camera_warmup_frame_{frame + 1:02d}'):
@@ -822,6 +823,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 'reach_fallback_m':reach_fallback,'floor_click_snap_m':floor_snap,
                 'dynamic_collision_check':False}
         navigation_start_step = self.steps
+        navigation_start_distance = self.navigation_distance
         try:
             self.deadline.check()
             path,length=trav.get_shortest_path(floor,route_start,endpoint,entire_path=True,robot=self.robot)
@@ -876,7 +878,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                     'dynamic_collision_check':False,'precomputed_walkability':True}
         except SkillError as exc:
             exc.changed |= self.steps > navigation_start_step
-            record.update(status='failed',error_code=exc.code,error=str(exc))
+            record.update(status='failed',error_code=exc.code,error=str(exc),
+                          motion_steps=self.steps-navigation_start_step,
+                          measured_distance_m=self.navigation_distance-navigation_start_distance)
             raise
         finally:
             with (self.output/'navigation_plans.jsonl').open('a') as stream:
@@ -1143,12 +1147,12 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         result=super().evaluate()
         result['protocol']='rgb_agent_ideal_executor_v9_shared_episode_clock'
         if getattr(self, 'arm_executor', 'ideal') == 'astra':
-            result['protocol'] = ('rgb_agent_astra_whole_body_v7' if self.astra_control_scope == 'whole-body'
-                                  else 'rgb_agent_astra_joint_arm_v2')
+            result['protocol'] = ('rgb_agent_astra_whole_body_v8' if self.astra_control_scope == 'whole-body'
+                                  else 'rgb_agent_astra_joint_arm_v3')
             if getattr(self, 'astra_joints_only', False):
-                result['protocol'] = 'rgb_agent_astra_whole_body_joints_v2'
+                result['protocol'] = 'rgb_agent_astra_whole_body_joints_v3'
             if getattr(self, 'astra_roboharness', False):
-                result['protocol'] = 'astra_roboharness_rgbd_v3'
+                result['protocol'] = 'astra_roboharness_rgbd_v4'
         result['observation_mode']=self.mode
         result['demo_motion']=getattr(self,'demo_motion',False)
         result.update(robot_clock_record(self))

@@ -1,6 +1,7 @@
 """Run model-selected absolute joint targets through the robot's position controllers."""
 from __future__ import annotations
 
+from functools import cached_property
 import json
 import math
 import sys
@@ -127,14 +128,18 @@ class JointArm:
                        for name, i in self.indices.items()}
         self.action_indices = backend.torch.cat([robot.controller_action_idx[group] for group in groups])
         self.parameters = None
-        self.base_limits = [(float(robot.joint_lower_limits[i]), float(robot.joint_upper_limits[i]))
-                            for i in robot.base_control_idx.tolist()]
         if whole_body:
             self.parameters = RobotParameters(backend, {**groups, "base": list(robot.base_joint_names)})
         q = robot.get_joint_positions()
         self.setpoints = {name: float(q[i]) for name, i in self.indices.items()}
         self.controller_target = robot.q_to_action(q)[self.action_indices].clone()
         self.trunk_profile = None
+
+    @cached_property
+    def base_limits(self):
+        robot = self.backend.robot
+        return [(float(robot.joint_lower_limits[i]), float(robot.joint_upper_limits[i]))
+                for i in robot.base_control_idx.tolist()]
 
     def hold(self, action):
         action = action.clone()

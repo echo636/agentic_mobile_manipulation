@@ -67,7 +67,7 @@ def drive_base_path(backend, points, end_yaw, max_steps):
                     relative = dict(forward_m=scale * (c * dx + s * dy),
                                     left_m=scale * (-s * dx + c * dy),
                                     yaw_rad=max(-.5, min(.5, dyaw)))
-                    duration = base_move_duration((0., 0., 0.), tuple(relative.values()), 0.)
+                    duration = base_move_duration((0., 0., 0.), (scale * dx, scale * dy, relative['yaw_rad']), 0.)
                     ticks = min(remaining, max(1, math.ceil(duration / dt)))
                     backend.joint_arm.move(dict(targets=[], base_delta=relative, ticks=ticks),
                                            after_base_step=sample)

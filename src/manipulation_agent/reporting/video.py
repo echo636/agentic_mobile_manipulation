@@ -35,7 +35,7 @@ def ffmpeg_executable():
 class EpisodeVideo:
     VIEWS = ('head', 'spectator', 'left_wrist', 'right_wrist')
 
-    def __init__(self, output: Path, fps: float, size=512, views=None, demo_motion=False):
+    def __init__(self, output: Path, fps: float, size=512, views=None, demo_motion=False, physical_base=False):
         self.output = output
         self.views = tuple(views or self.VIEWS)
         if self.views not in {self.VIEWS, ('front','back','left','right','spectator')}:
@@ -45,6 +45,7 @@ class EpisodeVideo:
         # replay mosaic so larger policy images do not multiply encoder load.
         self.size = min(size, 1024); self.fps = float(fps)
         self.demo_motion = bool(demo_motion)
+        self.physical_base = physical_base
         self.rows = (len(self.views)+1)//2
         self.width = 2 * self.size; self.height = self.rows * self.size + 80
         self.count = 0; self.env_steps = []; self.markers = []; self.context = {}
@@ -64,7 +65,7 @@ class EpisodeVideo:
                          'source_camera_size':self.input_size,'tile_size':self.size,
                          'started_at':now(),'frame_count':0,'scope':'every_env_step_plus_observation_boundaries',
                          'spectator_model_visible':False, 'synthesized_motion':False,
-                         'demo_motion':self.demo_motion,
+                         'demo_motion':self.demo_motion,'physical_base':physical_base,
                          'time_basis':'simulation control steps; model wait time omitted; boundary captures add one frame',
                          'excluded':'physics substeps and private volume-sampler candidate-search ticks',
                          'views':list(self.views),'markers':self.markers}
@@ -181,6 +182,8 @@ class EpisodeVideo:
         caption = ('Demo motor: recorded arm motion; contact and final state remain idealized.'
                    if self.demo_motion else
                    'Ideal executor: instantaneous pose/state changes are recorded as executed.')
+        if self.physical_base:
+            caption = 'Astra base drive and manipulation recorded at native simulation steps.'
         draw.text((12,self.rows*self.size+32),caption,fill='#b6d6df',font=font)
         draw.text((12,self.rows*self.size+55),'Control-step timeline; labeled frame holds between captures. No motion interpolation.',fill='#b6d6df',font=font)
         if self.process is None:
