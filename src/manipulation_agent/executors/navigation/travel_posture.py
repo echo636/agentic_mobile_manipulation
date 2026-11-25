@@ -1,5 +1,6 @@
 """Physical transition from a manipulation pose to an R1 Pro driving pose."""
 import math
+import json
 
 from ...contracts import SkillError
 from ..arm_control import smoothstep
@@ -15,6 +16,10 @@ class TravelPosture:
                       if obj is not None and self.robot._ag_release_counter[hand] is None}
         base_z = float(self.robot.get_position_orientation()[0][2])
         self.floor = min(backend.env.scene.trav_map.floor_heights, key=lambda z: abs(z-base_z))
+
+    def record(self, state, **fields):
+        with (self.backend.output/'travel_posture.jsonl').open('a') as out:
+            out.write(json.dumps(dict(state=state, env_step=self.backend.steps, **fields))+'\n')
 
     def check_load(self):
         for hand, obj in self.loads.items():
@@ -61,6 +66,7 @@ class TravelPosture:
         dt = self.backend.og.sim.get_sim_step_dt()
         duration = max(1.5*span/.9, math.sqrt(6*span/2.4), 1.5*wrist_span/.30, max_angle/1.4)
         ramp_ticks = max(1, math.ceil(duration/dt))
+        self.record('start', held_hands=list(self.loads), lift_m=lift, ramp_ticks=ramp_ticks)
         elapsed = 0
         while True:
             if elapsed >= max_steps:
@@ -79,10 +85,34 @@ class TravelPosture:
             if elapsed < ramp_ticks:
                 continue
             torso_error = float((robot.get_joint_positions()[robot.trunk_control_idx]-trunk).abs().max())
-            clear = all(float(obj.aabb[0][2])-self.floor >= .08 for obj in self.loads.values())
-            if (clear and torso_error < .13 and
-                    all(v['position_error_m'] < .09 for v in feedback['wrist_errors'].values()) and
-                    all(feedback['wrist_errors'][h]['angle_error_rad'] < .30 for h in self.loads)):
+            clearances = {h: float(obj.aabb[0][2])-self.floor for h,obj in self.loads.items()}
+            measured = {h: measured_pose(robot,h) for h in start}
+            # A loaded wrist can settle inward as the trunk straightens. A stable,
+            # compact pose carrying the load upright is a valid travel pose.
+            ready = torso_error < .13
+            for h, pose in measured.items():
+                if h in self.loads:
+                    ready &= (clearances[h] >= .08 and float(pose[2]) >= float(rest[h][2])-.09
+                              and float(pose[:2].norm()) <= float(start[h][:2].norm())+.06
+                              and feedback['wrist_errors'][h]['angle_error_rad'] < .30
+                              and float(robot.get_relative_eef_lin_vel(h).norm()) < .08)
+                else:
+                    ready &= feedback['wrist_errors'][h]['position_error_m'] < .10
+            if ready:
+                # Latch the measured loaded poses rather than pulling laterally
+                # toward the pick-site XY throughout the drive.
+                if self.loads:
+                    if elapsed >= max_steps:
+                        raise SkillError('action_timeout', 'No steps left to hold the travel posture')
+                    hold = [dict(hand=h, position_base_m=measured[h][:3].tolist(),
+                                 rotation_vector_base_rad=measured[h][3:].tolist()) for h in self.loads]
+                    arm.move(dict(targets=[], wrist_poses=hold, ticks=1))
+                    self.check_load()
+                self.record('ready', torso_error_rad=torso_error, load_clearance_m=clearances,
+                            wrist_poses={h:p.tolist() for h,p in measured.items()})
                 return
             if (elapsed-ramp_ticks)*dt >= 1.5:
+                self.record('blocked', torso_error_rad=torso_error, load_clearance_m=clearances,
+                            wrist_poses={h:p.tolist() for h,p in measured.items()},
+                            wrist_errors=feedback['wrist_errors'])
                 raise SkillError('navigation_posture_blocked', 'Could not reach a supported travel posture')
