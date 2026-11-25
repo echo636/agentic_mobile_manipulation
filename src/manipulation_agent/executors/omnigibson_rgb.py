@@ -840,6 +840,13 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 # last cells already have exact continuous start/goal positions.
                 centers = path[1:-1].cpu() + .5 * trav.map_resolution
                 route = [route_start.tolist(), *centers.tolist(), endpoint.tolist()]
+                from .navigation.gt_navigation import GridMap, prune_walkable_path
+                origin = trav.map_to_world(start.new_tensor([.5, .5])).tolist()
+                grid = GridMap(occupancy.shape[1], occupancy.shape[0], trav.map_resolution,
+                               tuple(origin), occupancy.tobytes())
+                record.update(native_map_distance_m=float(length), native_waypoints=len(route))
+                route = prune_walkable_path(grid, route)
+                length = sum(math.dist(a,b) for a,b in zip(route,route[1:]))
             else:
                 route = [route_start.tolist(), *path.cpu().tolist(), endpoint.tolist()]
             heading=hint-(start if floor_click and floor_snap is None else endpoint)

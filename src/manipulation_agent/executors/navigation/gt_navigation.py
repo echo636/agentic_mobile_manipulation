@@ -371,8 +371,16 @@ def plan_navigation(grid, current, hint, *, standoff=.7, max_snap=.75,
     while cells[-1]!=start:cells.append(parents[cells[-1]])
     cells.reverse()
     points=[current,*[grid.world(c) for c in cells]]
-    # Greedy line-of-sight pruning preserves all intervening occupied cells;
-    # it avoids the old fixed-stride waypoint sampling across obstacle corners.
+    simplified = prune_walkable_path(grid, points)
+    goal=grid.world(goal_cell)
+    if not all(grid.segment_free(a,b) for a,b in zip(simplified,simplified[1:])):
+        raise NavigationError('Planned segment failed static collision validation')
+    return NavigationPlan(tuple(simplified),goal,hint,math.atan2(hint[1]-goal[1],hint[0]-goal[0]),
+                          distance,score,considered,reachable,math.dist(current,grid.world(start)),expanded)
+
+
+def prune_walkable_path(grid, points):
+    """Skip raster bends only when the entire straight segment clears the map."""
     simplified=[points[0]];index=0
     while index<len(points)-1:
         far=index+1
@@ -381,11 +389,7 @@ def plan_navigation(grid, current, hint, *, standoff=.7, max_snap=.75,
             far=end
         if math.dist(simplified[-1],points[far])>1e-9:simplified.append(points[far])
         index=far
-    goal=grid.world(goal_cell)
-    if not all(grid.segment_free(a,b) for a,b in zip(simplified,simplified[1:])):
-        raise NavigationError('Planned segment failed static collision validation')
-    return NavigationPlan(tuple(simplified),goal,hint,math.atan2(hint[1]-goal[1],hint[0]-goal[0]),
-                          distance,score,considered,reachable,math.dist(current,grid.world(start)),expanded)
+    return simplified
 
 
 class GreedyGridFollower:
