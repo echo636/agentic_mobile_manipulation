@@ -158,7 +158,7 @@ def configure_motor_sensors(robot_cfg, image_size):
 
 
 def configure_research_robot(robot_cfg, *, fixed_surround=False, image_size=256, contact_grasp=False,
-                             whole_body=False, motor_cameras=False):
+                             whole_body=False, motor_cameras=False, native_ik=False):
     """Use the same absolute-joint motor interface for native and imported scenes."""
     robot_cfg = copy.deepcopy(robot_cfg)
     robot_cfg.pop('eval', None)
@@ -170,11 +170,11 @@ def configure_research_robot(robot_cfg, *, fixed_surround=False, image_size=256,
         image_height=image_size, image_width=image_size)
     if motor_cameras:
         configure_motor_sensors(robot_cfg, image_size)
-    configure_joint_controllers(robot_cfg, contact_grasp=contact_grasp, whole_body=whole_body)
+    configure_joint_controllers(robot_cfg, contact_grasp=contact_grasp, whole_body=whole_body, native_ik=native_ik)
     return robot_cfg
 
 
-def configure_joint_controllers(robot_cfg, *, contact_grasp, whole_body=False):
+def configure_joint_controllers(robot_cfg, *, contact_grasp, whole_body=False, native_ik=False):
     robot_cfg.update(grasping_mode='assisted' if contact_grasp else 'sticky',
                      disable_grasp_handling=not contact_grasp)
     robot_cfg.setdefault('controller_config', {})
@@ -192,6 +192,13 @@ def configure_joint_controllers(robot_cfg, *, contact_grasp, whole_body=False):
                  'gripper_left': (1750., 32.), 'gripper_right': (1750., 32.)}
         for group, (kp, kd) in gains.items():
             robot_cfg['controller_config'][group].update(isaac_kp=kp, isaac_kd=kd)
+
+    if native_ik:
+        robot_cfg['action_normalize'] = False
+        for side in ('left', 'right'):
+            robot_cfg['controller_config']['arm_'+side] = dict(
+                name='InverseKinematicsController', mode='absolute_pose', command_input_limits=None,
+                command_output_limits=None, use_impedances=False, pos_kp=150, smoothing_filter_size=2)
 
 
 class OmniGibsonBackend:
@@ -454,7 +461,7 @@ class OmniGibsonBackend:
             fixed_surround=getattr(self, 'fixed_surround_rgb', False), image_size=image_size,
             motor_cameras=getattr(self, 'arm_executor', 'ideal') == 'astra',
             contact_grasp=getattr(self, 'arm_executor', 'ideal') == 'astra',
-            whole_body=getattr(self, 'astra_control_scope', None) == 'whole-body')
+            whole_body=getattr(self, 'astra_control_scope', None) == 'whole-body', native_ik=getattr(self, 'astra_native_ik', False))
         scene = task_cfg["scene_model"]
         template = instances / "scene_test" / "public" / scene / "json" / f"{scene}_task_{task}_0_0_template-partial_rooms.json"
         if getattr(self, "custom_spec", {}).get("reference_plan", {}).get("kind") == "full_workflow":

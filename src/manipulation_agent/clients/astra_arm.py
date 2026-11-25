@@ -151,6 +151,27 @@ WHOLE_BODY_SCHEMA = {
 }
 
 
+NATIVE_IK_SCHEMA = {
+    **COMMAND_SCHEMA, "required": [*COMMAND_SCHEMA["required"], "base_delta", "wrist_poses"],
+    "properties": {**COMMAND_SCHEMA["properties"], "base_delta": BASE_DELTA_SCHEMA,
+        "wrist_poses": {"type": "array", "maxItems": 2, "items": {
+            "type": "object", "additionalProperties": False,
+            "required": ["hand", "position_base_m", "rotation_vector_base_rad"],
+            "properties": {"hand": {"type": "string", "enum": ["left", "right"]},
+                           "position_base_m": _vector_schema(3), "rotation_vector_base_rad": _vector_schema(3)}}}},
+}
+NATIVE_IK_INSTRUCTIONS = """Control the R1 Pro for one operation. Inspect head and both wrist RGB images,
+the parent's clicked target and bearing, and the measured robot state. Command either or both wrists
+in the same move. wrist_poses are absolute end-effector positions in metres and axis-angle rotation
+vectors in radians in the current robot base (+X forward, +Y left, +Z up). The vector direction is
+the rotation axis and its length the angle. Unmentioned wrists keep their previous base-frame goals.
+Read hands for current poses and commanded_wrist_poses for held targets. Named targets control the
+torso and individual gripper fingers in native joint units. base_delta is optional relative base
+travel from the start of this move. Native IK follows each wrist target during the requested ticks.
+Inspect pose errors, touch, gripper feedback and fresh RGB before the next command.
+For done or blocked, use empty targets and wrist_poses, null base_delta and zero ticks.
+""" + _WHOLE_BODY_EFFECT
+
 ROBOHARNESS_INSTRUCTIONS = WHOLE_BODY_INSTRUCTIONS + """
 You can also use the RoboHarness RGB-D tracker and grasp-pose sampler on this stock robot.
 Return one command. The current operation's clicked surface is initially tracked as "target" when visible.
@@ -213,7 +234,7 @@ PROVIDER_RETRY_DELAYS = (30, 60)
 
 
 class ArmThread:
-    def __init__(self, directory, deadline, *, whole_body=False, joints_only=False, roboharness=False):
+    def __init__(self, directory, deadline, *, whole_body=False, joints_only=False, roboharness=False, native_ik=False):
         self.directory = directory
         self.deadline = deadline
         self.thread_id = None
@@ -225,6 +246,8 @@ class ArmThread:
         if whole_body:
             schema, instructions = ((JOINTS_ONLY_SCHEMA, JOINTS_ONLY_INSTRUCTIONS) if joints_only
                                     else (WHOLE_BODY_SCHEMA, WHOLE_BODY_INSTRUCTIONS))
+        if native_ik:
+            schema, instructions = NATIVE_IK_SCHEMA, NATIVE_IK_INSTRUCTIONS
         self.roboharness = roboharness
         if roboharness:
             schema, instructions = ROBOHARNESS_SCHEMA, ROBOHARNESS_INSTRUCTIONS
@@ -332,10 +355,10 @@ class ArmThread:
 
 
 @contextmanager
-def start_arm_thread(deadline, *, whole_body=False, joints_only=False, roboharness=False):
+def start_arm_thread(deadline, *, whole_body=False, joints_only=False, roboharness=False, native_ik=False):
     with tempfile.TemporaryDirectory(prefix="manip-arm-") as directory:
         try:
-            agent = ArmThread(Path(directory), deadline, whole_body=whole_body, joints_only=joints_only, roboharness=roboharness)
+            agent = ArmThread(Path(directory), deadline, whole_body=whole_body, joints_only=joints_only, roboharness=roboharness, native_ik=native_ik)
         except (OSError, ValueError) as exc:
             raise ArmClientError("Could not prepare the Codex arm client") from exc
         yield agent

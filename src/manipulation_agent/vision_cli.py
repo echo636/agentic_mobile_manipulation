@@ -28,6 +28,7 @@ def main():
                    help='Astra starts a fresh gpt-6.2-astra joint-control thread for each manipulation.')
     p.add_argument('--astra-control-scope', choices=['whole-body', 'left-arm'],
                    help='Astra defaults to the whole R1 Pro. Use left-arm for the single-arm comparison.')
+    p.add_argument('--astra-native-ik', action='store_true', help='Use native absolute wrist pose IK for the Astra motor.')
     p.add_argument('--astra-joints-only', action='store_true',
                    help='Use direct joint positions for both arms and grippers, with planar base control.')
     p.add_argument('--astra-wrist-cameras', action='store_true', help='Compatibility flag. Astra always uses head and both wrist RGB.')
@@ -75,6 +76,8 @@ def main():
         a.astra_control_scope = 'whole-body'
     if a.astra_joints_only and (a.arm_executor != 'astra' or a.astra_control_scope != 'whole-body'):
         p.error('--astra-joints-only requires the whole-body Astra motor')
+    if a.astra_native_ik and (a.astra_control_scope != 'whole-body' or a.astra_joints_only or a.astra_roboharness):
+        p.error('--astra-native-ik requires the whole-body pose motor')
     if a.astra_wrist_cameras and a.arm_executor != 'astra':
         p.error('--astra-wrist-cameras requires the Astra motor')
     if a.astra_roboharness and (a.arm_executor != 'astra' or a.astra_control_scope != 'whole-body' or a.astra_joints_only):
@@ -125,16 +128,16 @@ def main():
             if a.backend!='omnigibson':raise ValueError('Catalog task trials require the real simulator')
             from .executors.catalog_task import CatalogRGBBackend
             backend=CatalogRGBBackend(a.catalog_task,a.output,max_steps=a.max_sim_steps,
-                                      inside_placement=a.inside_placement,record_video=a.record_video,arm_executor=a.arm_executor,astra_control_scope=a.astra_control_scope,astra_joints_only=a.astra_joints_only,astra_roboharness=a.astra_roboharness,astra_wrist_cameras=a.astra_wrist_cameras)
+                                      inside_placement=a.inside_placement,record_video=a.record_video,arm_executor=a.arm_executor,astra_control_scope=a.astra_control_scope,astra_joints_only=a.astra_joints_only,astra_roboharness=a.astra_roboharness,astra_wrist_cameras=a.astra_wrist_cameras,astra_native_ik=a.astra_native_ik)
         elif a.custom_task:
             if a.backend!='omnigibson':raise ValueError('Custom task trials require the real simulator')
             from .executors.custom_task import CustomTaskBackend
             backend=CustomTaskBackend(a.custom_task,a.output,max_steps=a.max_sim_steps,
-                                      inside_placement=a.inside_placement,record_video=a.record_video,arm_executor=a.arm_executor,astra_control_scope=a.astra_control_scope,astra_joints_only=a.astra_joints_only,astra_roboharness=a.astra_roboharness,astra_wrist_cameras=a.astra_wrist_cameras)
+                                      inside_placement=a.inside_placement,record_video=a.record_video,arm_executor=a.arm_executor,astra_control_scope=a.astra_control_scope,astra_joints_only=a.astra_joints_only,astra_roboharness=a.astra_roboharness,astra_wrist_cameras=a.astra_wrist_cameras,astra_native_ik=a.astra_native_ik)
         else:
             backend=MockRGBBackend(a.output) if a.backend=='mock' else RGBBackend(a.task,a.instance,a.output,
                 seed=a.seed,max_steps=a.max_sim_steps,inside_placement=a.inside_placement,record_video=a.record_video,
-                arm_executor=a.arm_executor,astra_control_scope=a.astra_control_scope,astra_joints_only=a.astra_joints_only,astra_roboharness=a.astra_roboharness,astra_wrist_cameras=a.astra_wrist_cameras)
+                arm_executor=a.arm_executor,astra_control_scope=a.astra_control_scope,astra_joints_only=a.astra_joints_only,astra_roboharness=a.astra_roboharness,astra_wrist_cameras=a.astra_wrist_cameras,astra_native_ik=a.astra_native_ik)
         backend.deadline=deadline
         with startup_stage(a.output, 'first_observation_and_harness'):
             harness=VisionHarness(backend,recorder,Budget(max_actions=a.max_actions,max_sim_steps=a.max_sim_steps,

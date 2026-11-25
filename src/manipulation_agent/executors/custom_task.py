@@ -375,7 +375,17 @@ class CustomTaskBackend(RGBBackend):
                 self.robot.set_position_orientation(self.torch.tensor(pose['position']),
                                                     self.torch.tensor(pose['orientation']))
                 self.robot.keep_still()
-                self.robot.apply_action(self.robot.q_to_action(self.robot.get_joint_positions()))
+                joints = self.robot.get_joint_positions()
+                if self.astra_native_ik:
+                    from .native_wrist_ik import measured_pose
+                    arm = self.joint_arm
+                    arm.native_wrists.goals = {s: measured_pose(self.robot, s) for s in self.robot.arm_names}
+                    arm.setpoints = {name: float(joints[i]) for name, i in arm.indices.items()}
+                    action = arm.action_from_joints(joints)
+                    arm.controller_target = action[arm.action_indices].clone()
+                else:
+                    action = self.robot.q_to_action(joints)
+                self.robot.apply_action(action)
         if self.geometry_only:
             # Macro particle templates contain native prims too. Include their
             # empty systems in the CPU seed so the fresh GPU scene loads them

@@ -62,15 +62,17 @@ def _validate_hand_targets(entries):
         _check_rgb_point(target, relative=True)
 
 
-def validate_command(command, limits, *, whole_body=False, joints_only=False):
+def validate_command(command, limits, *, whole_body=False, joints_only=False, native_ik=False):
     """Validate the entire command before updating any setpoint."""
     keys = {"decision", "targets", "ticks"}
     if whole_body:
         keys.add("base_delta")
         if joints_only and isinstance(command, dict) and "arm_ramp_ticks" in command:
             keys.add("arm_ramp_ticks")
+        if native_ik:
+            keys.add("wrist_poses")
         # Recorded direct-joint commands predate the Cartesian interface.
-        if not joints_only and isinstance(command, dict) and "hand_targets" in command:
+        if not native_ik and not joints_only and isinstance(command, dict) and "hand_targets" in command:
             keys.add("hand_targets")
     if not isinstance(command, dict) or set(command) != keys:
         raise ValueError("Expected " + ", ".join(sorted(keys)))
@@ -82,8 +84,21 @@ def validate_command(command, limits, *, whole_body=False, joints_only=False):
         raise ValueError("arm_ramp_ticks must be an integer between zero and ticks")
     hand_targets = command.get("hand_targets", [])
     _validate_hand_targets(hand_targets)
+    wrists = command.get("wrist_poses", [])
+    if not isinstance(wrists, list) or len(wrists) > 2:
+        raise ValueError("Expected at most two wrist poses")
+    sides = set()
+    for pose in wrists:
+        if not isinstance(pose, dict) or set(pose) != {"hand", "position_base_m", "rotation_vector_base_rad"}:
+            raise ValueError("Invalid absolute wrist pose")
+        hand = pose["hand"]
+        if hand not in ("left", "right") or hand in sides:
+            raise ValueError("Invalid or repeated wrist")
+        if not all(_finite_vector(pose[k], 3) for k in ("position_base_m", "rotation_vector_base_rad")):
+            raise ValueError("Expected finite wrist position and axis-angle vectors")
+        sides.add(hand)
     if decision in ("done", "blocked"):
-        if targets or hand_targets or ticks != 0 or command.get("base_delta") is not None:
+        if targets or hand_targets or wrists or ticks != 0 or command.get("base_delta") is not None:
             raise ValueError("A terminal decision takes no movement and zero ticks")
         return
     if decision != "move" or not 1 <= ticks <= MAX_COMMAND_TICKS:
@@ -132,8 +147,20 @@ class JointArm:
             self.parameters = RobotParameters(backend, {**groups, "base": list(robot.base_joint_names)})
         q = robot.get_joint_positions()
         self.setpoints = {name: float(q[i]) for name, i in self.indices.items()}
-        self.controller_target = robot.q_to_action(q)[self.action_indices].clone()
+        self.native_wrists = None
+        if getattr(backend, "astra_native_ik", False):
+            from .native_wrist_ik import NativeWristIK
+            self.native_wrists = NativeWristIK(robot)
+            self.command_limits = {n: self.limits[n] for n in (*robot.trunk_joint_names, *self.fingers)}
+        else:
+            self.command_limits = self.limits
+        self.controller_target = self.action_from_joints(q)[self.action_indices].clone()
         self.trunk_profile = None
+
+    def action_from_joints(self, q, wrist_goals=None):
+        if self.native_wrists is None:
+            return self.backend.robot.q_to_action(q)
+        return self.native_wrists.action(q, self.native_wrists.goals if wrist_goals is None else wrist_goals)
 
     @cached_property
     def base_limits(self):
@@ -152,7 +179,13 @@ class JointArm:
 
     def measure(self):
         if self.parameters is not None:
-            return self.parameters.measure(self.indices, self.setpoints)
+            state = self.parameters.measure(self.indices, self.setpoints)
+            if self.native_wrists is not None:
+                state["commanded_wrist_poses"] = {side: pose.tolist() for side, pose in self.native_wrists.goals.items()}
+                for side in self.backend.robot.arm_names:
+                    for name in self.backend.robot.arm_joint_names[side]:
+                        state["joints"][name].pop("setpoint", None)
+            return state
         robot = self.backend.robot
         q = robot.get_joint_positions()
         position, rotation = robot.get_relative_eef_pose(self.arm)
@@ -197,7 +230,15 @@ class JointArm:
             duration = base_move_duration(prev_base, goal, command["ticks"] * dt)
         distance = turn = 0.
         touches = {}
-        action = robot.q_to_action(q)
+        wrist_goals = None
+        if self.native_wrists is not None:
+            wrist_goals = self.native_wrists.goals.copy()
+            for pose in command.get("wrist_poses", []):
+                target = q.new_tensor(pose["position_base_m"] + pose["rotation_vector_base_rad"])
+                if not target.isfinite().all() or not target[3:].norm().isfinite():
+                    raise SkillError("arm_invalid_command", "Wrist pose exceeds controller precision")
+                wrist_goals[pose["hand"]] = target
+        action = self.action_from_joints(q, wrist_goals)
         self.backend.deadline.check()
         previous = self.controller_target, self.setpoints, self.trunk_profile
         last_executed_target = self.controller_target
@@ -233,7 +274,7 @@ class JointArm:
                 if self.parameters is not None or track_base:
                     # The base drive consumes body-relative distances. Reconvert even a
                     # stationary endpoint as the arm, trunk and base respond to contact.
-                    action = robot.q_to_action(q)
+                    action = self.action_from_joints(q, wrist_goals)
                     self.controller_target = action[self.action_indices].clone()
                 step_before = self.backend.steps
                 try:
@@ -243,6 +284,8 @@ class JointArm:
                             contact = touches.setdefault(name, {"first_tick": tick + 1, "ticks": 0})
                             contact.update(last_tick=tick + 1, ticks=contact["ticks"] + 1)
                 finally:
+                    if wrist_goals is not None and self.backend.steps > step_before:
+                        self.native_wrists.goals = wrist_goals
                     if ramp and self.backend.steps > step_before:
                         self.setpoints.update(ramp_positions)
                         last_executed_target = self.controller_target
@@ -269,6 +312,8 @@ class JointArm:
         if track_base:
             feedback["base_remaining_m"] = math.dist(prev_base[:2], goal[:2])
             feedback["base_remaining_yaw_rad"] = angle(goal[2] - prev_base[2])
+        if wrist_goals is not None:
+            feedback["wrist_errors"] = self.native_wrists.feedback()
         if goals:
             servo.previous.update(goals)
             feedback["hand_targets"] = servo.feedback(goals)
@@ -323,6 +368,9 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
         geometry = None
         initial_feedback = None
         thread_options = {"whole_body": whole_body, "joints_only": joints_only}
+        native_ik = getattr(backend, "astra_native_ik", False)
+        if native_ik:
+            thread_options["native_ik"] = True
         if getattr(backend, "astra_roboharness", False):
             from .roboharness_motor import RoboHarnessMotor
             if backend.roboharness_motor is None:
@@ -395,7 +443,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                         frames = backend.arm_images
                     continue
                 try:
-                    validate_command(command, arm.limits, whole_body=whole_body, joints_only=joints_only)
+                    validate_command(command, arm.command_limits if native_ik else arm.limits, whole_body=whole_body, joints_only=joints_only, native_ik=native_ik)
                 except ValueError as exc:
                     raise SkillError("arm_invalid_command", str(exc)) from exc
                 record("command", command=command)
@@ -421,6 +469,8 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                     record("complete")
                     result = {"primitive": primitive, "implementation": ("astra_roboharness" if geometry is not None else "astra_joint_control"),
                               "steps": backend.steps - start_step, "verification": "motor_agent_report"}
+                    if native_ik:
+                        result["implementation"] = "astra_native_absolute_wrist_ik"
                     if motor_feedback:
                         result["motor_feedback"] = motor_feedback
                     return result
@@ -445,7 +495,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                 else:
                     feedback = arm.move(command)
                 if whole_body and feedback:
-                    fields = ("ticks", "finger_contact", "hand_targets", "base_remaining_m", "base_remaining_yaw_rad")
+                    fields = ("ticks", "finger_contact", "wrist_errors", "hand_targets", "base_remaining_m", "base_remaining_yaw_rad")
                     motor_feedback["last_move"] = {
                         "sim_step": backend.steps, **{key: feedback[key] for key in fields if key in feedback},
                     }

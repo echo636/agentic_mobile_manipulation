@@ -64,7 +64,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             raise RuntimeError('GPU RGB sensor was not initialized before physics: '+name)
         return sensor
 
-    def __init__(self,*args,record_video=False,arm_executor='ideal',astra_control_scope=None,astra_joints_only=False,astra_roboharness=False,astra_wrist_cameras=False,**kwargs):
+    def __init__(self,*args,record_video=False,arm_executor='ideal',astra_control_scope=None,astra_joints_only=False,astra_roboharness=False,astra_wrist_cameras=False,astra_native_ik=False,**kwargs):
         if arm_executor not in ('ideal', 'astra'):
             raise ValueError('Unknown arm executor')
         self.arm_executor = arm_executor
@@ -78,6 +78,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         if astra_wrist_cameras and arm_executor != 'astra':
             raise ValueError('Motor cameras require the Astra arm executor')
         self.stock_motor_cameras = arm_executor == 'astra'
+        self.astra_native_ik = astra_native_ik
+        if astra_native_ik and (self.astra_control_scope != 'whole-body' or astra_joints_only or astra_roboharness):
+            raise ValueError('Native wrist IK requires the whole-body pose motor')
         self.astra_roboharness = astra_roboharness
         self.roboharness_motor = None
         self.astra_joints_only = astra_joints_only
@@ -178,7 +181,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             pitch_degrees=self.rig_pitch_degrees, radius=self.rig_radius)
         # Use the grasp posture for the first observation and navigation.
         with self._startup_stage('initialize_manipulation_arm'):
-            self._initialize_manipulation_arm()
+            if not self.astra_native_ik:
+                self._initialize_manipulation_arm()
         if arm_executor == 'astra':
             from .arm_control import JointArm
             self.joint_arm = JointArm(self, whole_body=self.astra_control_scope == 'whole-body')
@@ -1154,6 +1158,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 result['protocol'] = 'rgb_agent_astra_whole_body_joints_v3'
             if getattr(self, 'astra_roboharness', False):
                 result['protocol'] = 'astra_roboharness_rgbd_v4'
+            if getattr(self, 'astra_native_ik', False):
+                result['protocol'] = 'astra_native_absolute_wrist_ik'
         result['observation_mode']=self.mode
         result['demo_motion']=getattr(self,'demo_motion',False)
         result.update(robot_clock_record(self))
@@ -1253,6 +1259,10 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                 manipulation_navigation={'implicit_navigation': False, 'protocol': 'explicit_navigate_to'},
                 grasp_protocol={'mode': 'native_contact_triggered_assisted_grasp', 'object_pose_transfer': False},
                 placement={'mode': 'joint_motion_and_finger_release', 'verification': 'motor_agent_report'})
+            if getattr(self, 'astra_native_ik', False):
+                result['arm_control']['command'] = 'absolute_base_frame_wrist_poses_and_native_ik'
+                result['arm_control']['controllers'] = 'OmniGibson InverseKinematicsController absolute_pose'
+                result['grounding_protocol']['manipulation'] = 'parent_click_to_motor_camera_and_bearing'
             if getattr(self, 'astra_joints_only', False):
                 result['arm_control']['command'] = 'absolute_named_joint_positions_and_planar_displacement'
                 result['arm_control']['feedback'] = 'head_and_wrists_rgb_proprioception_and_anonymous_touch'
