@@ -228,9 +228,16 @@ ROBOHARNESS_SCHEMA = {"type": "object", "additionalProperties": False, "required
 
 PROBE_DEPTH_SCHEMA = _geometry_command("probe_depth", {"image_ref": {"type": "string"},
                                                       "point": _vector_schema(2)})
+WRIST_PATH_SCHEMA = _geometry_command("check_wrist_path", {
+    "hand": {"type": "string", "enum": ["left", "right"]},
+    "poses": {"type": "array", "minItems": 1, "items": {
+        "type": "object", "additionalProperties": False,
+        "required": ["position_base_m", "rotation_vector_base_rad"],
+        "properties": {"position_base_m": _vector_schema(3), "rotation_vector_base_rad": _vector_schema(3)}}}})
+SENSOR_QUERIES = {"probe_depth": PROBE_DEPTH_SCHEMA, "check_wrist_path": WRIST_PATH_SCHEMA}
 SENSOR_MOTOR_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["command"],
-                       "properties": {"command": {"anyOf": [NATIVE_IK_SCHEMA,
-                           _workspace_tool_schema("probe_depth", PROBE_DEPTH_SCHEMA)]}}}
+                       "properties": {"command": {"anyOf": [NATIVE_IK_SCHEMA, *[
+                           _workspace_tool_schema(k, v) for k, v in SENSOR_QUERIES.items()]]}}}
 
 
 def unpack_roboharness_command(result, *, allowed=ROBOHARNESS_COMMANDS):
@@ -275,7 +282,9 @@ class ArmThread:
             schema = SENSOR_MOTOR_SCHEMA
             instructions += (" With probe_depth, select a normalized pixel in a current head or wrist image. "
                              "It returns that pixel's registered surface position in the current base frame. "
-                             "It consumes no simulation steps.")
+                             "check_wrist_path estimates arm-only IK for your sequence of wrist poses at the "
+                             "current base and trunk. It reports joint margins at solved waypoints. Neither "
+                             "query moves the robot. Collision, contact and load are observed during execution.")
         self.roboharness = roboharness
         if roboharness:
             schema, instructions = ROBOHARNESS_SCHEMA, ROBOHARNESS_INSTRUCTIONS
@@ -378,7 +387,7 @@ class ArmThread:
             try:
                 result = json.loads(answer.read_text())
                 if self.sensor_motor:
-                    return unpack_roboharness_command(result, allowed=("probe_depth",))
+                    return unpack_roboharness_command(result, allowed=SENSOR_QUERIES)
                 return unpack_roboharness_command(result) if self.roboharness else result
             except (ValueError, TypeError, KeyError) as exc:
                 raise ArmClientError("Codex returned an invalid motor command") from exc

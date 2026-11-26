@@ -349,6 +349,33 @@ def probe_motor_depth(command, backend):
     return {**target, "surface_base_m": None if point is None else point.tolist()}
 
 
+def check_wrist_path(command, arm):
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+    from .roboharness_grasp import ArmChain
+
+    poses = command.get("poses")
+    if (set(command) != {"decision", "hand", "poses"} or command["hand"] not in ("left", "right")
+            or not isinstance(poses, list) or not poses):
+        raise ValueError("Select one hand and supply at least one wrist waypoint")
+    for pose in poses:
+        if (not isinstance(pose, dict) or set(pose) != {"position_base_m", "rotation_vector_base_rad"}
+                or not all(_finite_vector(v, 3) and math.hypot(*v) <= np.finfo(np.float32).max for v in pose.values())):
+            raise ValueError("Use a finite position and rotation vector in the current base frame")
+    chain = ArmChain.measure(arm, command["hand"])
+    seed = chain.q0
+    solved = []
+    for i, pose in enumerate(poses):
+        rotation = Rotation.from_rotvec(pose["rotation_vector_base_rad"]).as_matrix()
+        seed = chain.solve(pose["position_base_m"], rotation, seed)
+        if seed is None:
+            return {"solved_waypoints": solved, "first_unsolved_index": i}
+        margins = np.minimum(seed - chain.bounds[0], chain.bounds[1] - seed)
+        nearest = int(margins.argmin())
+        solved.append({"nearest_limit_joint": chain.names[nearest], "limit_margin_rad": float(margins[nearest])})
+    return {"solved_waypoints": solved, "first_unsolved_index": None}
+
+
 def execute_arm_action(backend, primitive, target, max_steps, options):
     arm = backend.joint_arm
     whole_body = getattr(backend, "astra_control_scope", "left-arm") == "whole-body"
@@ -456,12 +483,14 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                     record("model_turn", pid=agent.pid, seconds=time.monotonic() - requested_at,
                            usage=getattr(agent, "usage", None), provider_retries=getattr(agent, "provider_retries", 0))
                 backend.deadline.check()
-                if sensor_motor and isinstance(command, dict) and command.get("decision") == "probe_depth":
+                if sensor_motor and isinstance(command, dict) and command.get("decision") in ("probe_depth", "check_wrist_path"):
+                    depth_query = command["decision"] == "probe_depth"
                     try:
-                        feedback = {"pixel_measurement": probe_motor_depth(command, backend)}
+                        feedback = ({"pixel_measurement": probe_motor_depth(command, backend)} if depth_query
+                                    else {"wrist_path_estimate": check_wrist_path(command, arm)})
                     except ValueError as exc:
                         feedback = {"rejected_command": str(exc), "motion_executed": False}
-                    record("depth_probe", feedback=feedback)
+                    record("depth_probe" if depth_query else "wrist_path_query", feedback=feedback)
                     continue
                 if geometry is not None and isinstance(command, dict) and command.get("decision") in ROBOHARNESS_COMMANDS:
                     tool = command["decision"]
