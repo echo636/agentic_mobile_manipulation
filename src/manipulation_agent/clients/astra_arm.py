@@ -174,6 +174,10 @@ Read hands for current poses and commanded_wrist_poses for held targets. Named t
 torso and individual gripper fingers in native joint units. base_delta is optional relative base
 travel from the start of this move. Turn in place with yaw_rad or drive straight forward/backward
 with forward_m; left_m is always zero. Native IK follows each wrist target during the requested ticks.
+For a navigation request, turn toward a visible free route, then drive facing the direction of
+travel. Use the upright travel posture as a reference, keep carried items supported and clear
+obstacles with the whole robot. Compare fresh head RGB, measured base motion and contact after
+each move. A clicked surface stays anchored at its initially observed range in relative odometry.
 Inspect pose errors, touch, gripper feedback and fresh RGB before the next command.
 For done or blocked, use empty targets and wrist_poses, null base_delta and zero ticks.
 """ + _WHOLE_BODY_EFFECT

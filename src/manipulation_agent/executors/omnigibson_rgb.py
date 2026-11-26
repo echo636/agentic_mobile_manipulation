@@ -64,7 +64,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             raise RuntimeError('GPU RGB sensor was not initialized before physics: '+name)
         return sensor
 
-    def __init__(self,*args,record_video=False,arm_executor='ideal',astra_control_scope=None,astra_joints_only=False,astra_roboharness=False,astra_wrist_cameras=False,astra_native_ik=False,**kwargs):
+    def __init__(self,*args,record_video=False,arm_executor='ideal',astra_control_scope=None,astra_joints_only=False,astra_roboharness=False,astra_wrist_cameras=False,astra_native_ik=False,astra_sensor_motor=False,**kwargs):
         if arm_executor not in ('ideal', 'astra'):
             raise ValueError('Unknown arm executor')
         self.arm_executor = arm_executor
@@ -78,6 +78,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         if astra_wrist_cameras and arm_executor != 'astra':
             raise ValueError('Motor cameras require the Astra arm executor')
         self.stock_motor_cameras = arm_executor == 'astra'
+        self.astra_sensor_motor = astra_sensor_motor
+        if astra_sensor_motor and not astra_native_ik:
+            raise ValueError("Sensor motor requires native wrist IK")
         self.astra_native_ik = astra_native_ik
         if astra_native_ik and (self.astra_control_scope != 'whole-body' or astra_joints_only or astra_roboharness):
             raise ValueError('Native wrist IK requires the whole-body pose motor')
@@ -102,7 +105,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         self._demo_focus = None
         self.fixed_surround_rgb = True
         self.private_viewer_grounding = False
-        self.renderer_pixel_owner = os.environ.get('MAS_RENDERER_PIXEL_OWNER','0') == '1'
+        self.renderer_pixel_owner = not self.astra_sensor_motor and os.environ.get('MAS_RENDERER_PIXEL_OWNER','0') == '1'
         self._renderer_owner_annotators = {}
         self.record_video = record_video
         self.video = None
@@ -136,9 +139,13 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         self._sensor_intrinsics={}
         self.rig = {}
         super().__init__(*args,**kwargs)
-        base_z = float(self.robot.get_position_orientation()[0][2])
-        floor_z = min(self.env.scene.trav_map.floor_heights, key=lambda z: abs(z-base_z))
-        self._base_floor_clearance = base_z-floor_z
+        if self.astra_sensor_motor:
+            if self.robot.grasping_mode != 'physical':
+                raise RuntimeError('Sensor motor requires physical finger contact')
+        else:
+            base_z = float(self.robot.get_position_orientation()[0][2])
+            floor_z = min(self.env.scene.trav_map.floor_heights, key=lambda z: abs(z-base_z))
+            self._base_floor_clearance = base_z-floor_z
         self._demo_trunk_home = (self.robot.get_joint_positions()[self.robot.trunk_control_idx].clone()
                                  if self.demo_motion else None)
         # Native symbolic operations do not command trunk motion. Hold the
@@ -542,6 +549,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         local=getattr(self,'_local_operation',None)
         if local is not None:local.check()
         if self._base_target is not None:
+            if getattr(self, 'astra_sensor_motor', False):
+                raise RuntimeError('Unexpected base pose transfer in sensor motor')
             target, self._base_target = self._base_target, None
             self._transfer_base_pose(target['position'],target['orientation'])
         trunk_target = getattr(self, '_trunk_hold_target', None)
@@ -574,7 +583,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             sim._non_physics_step = native_update
             sim._render_on_step = implicit_render
         self._restore_closed_doors(closed_doors)
-        if getattr(self, 'astra_control_scope', None) == 'whole-body' and self.steps % 4 == 0:
+        if getattr(self, 'astra_control_scope', None) == 'whole-body' and not getattr(self, 'astra_sensor_motor', False) and self.steps % 4 == 0:
             from .navigation.native_retreat import remember_base_position
             remember_base_position(self)
         try:
@@ -1009,6 +1018,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         finish_pending_objects(self, remaining_steps)
 
     def _execute_visual(self,primitive,target,max_steps,**kwargs):
+        if getattr(self, 'astra_sensor_motor', False) and primitive != 'wait':
+            from .arm_control import execute_arm_action
+            return clocked_leaf(self, lambda: execute_arm_action(self, primitive, target, max_steps, kwargs))
         if getattr(self, 'arm_executor', 'ideal') == 'astra' and primitive not in {'look','wait','navigate_to'}:
             from .arm_control import execute_arm_action
             return clocked_leaf(self, lambda: execute_arm_action(self, primitive, target, max_steps, kwargs))
@@ -1016,7 +1028,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             self._demo_focus=None;self._spectator_anchor=None
         if primitive=='look':return self._turn(kwargs['yaw_degrees'],max_steps)
         if primitive=='wait':
-            if getattr(self,'_symbolic_process_wait',False):
+            if getattr(self,'_symbolic_process_wait',False) and not getattr(self,'astra_sensor_motor',False):
                 seconds=float(kwargs.get('seconds',5.0))
                 count=min(max_steps,5)
                 for _ in range(count):self._step(self.primitives._empty_action())
@@ -1193,7 +1205,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             if getattr(self, 'astra_roboharness', False):
                 result['protocol'] = 'astra_roboharness_rgbd_v4'
             if getattr(self, 'astra_native_ik', False):
-                result['protocol'] = 'astra_native_absolute_wrist_ik'
+                result['protocol'] = ('astra_physical_sensor_motor' if getattr(self, 'astra_sensor_motor', False) else 'astra_native_absolute_wrist_ik')
         result['observation_mode']=self.mode
         result['demo_motion']=getattr(self,'demo_motion',False)
         result.update(robot_clock_record(self))
@@ -1311,6 +1323,16 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                     roboharness_commit='69b811646beaf6409194fc505ee70fb45e12da44')
                 result['grounding_protocol']['manipulation'] = 'registered_rgbd_points_and_stock_arm_grasp_plans'
 
+        if getattr(self, 'astra_sensor_motor', False):
+            result.update(executor='astra_physical_sensor_motor', base_execution='model_commanded_planar_joint_drives',
+                          navigation=dict(controller='one camera-guided motor session per point or turn',
+                                          feedback='relative drive encoders, selected RGB-D pixel, own-link contact and tilt',
+                                          precomputed_walkability=False, scene_object_queries=False),
+                          grasp_protocol=dict(mode='physical', feedback='opposed finger contact and measured aperture'),
+                          grounding='visible clicked RGB-D surface in robot coordinates',
+                          private_grounding_provider='calibrated_selected_pixel',
+                          grounding_protocol=dict(manipulation='calibrated_pixel_and_bearing', navigation='calibrated_pixel_and_odometry'))
+            result['arm_control']['session']='fresh native thread per navigation, turn or manipulation'
         if getattr(self, 'stock_motor_cameras', False):
             result['arm_control']['rgb_views'] = list(MOTOR_CAMERA_PATHS)
         return result

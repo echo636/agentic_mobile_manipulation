@@ -353,6 +353,12 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
         operation["target_bearing"] = bearing
     if whole_body and getattr(backend, "motor_task_goal", None):
         operation["task_goal"] = backend.motor_task_goal
+    sensor_motor = getattr(backend, "astra_sensor_motor", False)
+    travel = None
+    if sensor_motor and primitive in {"look", "navigate_to"}:
+        from .navigation.sensor_motor import MotorNavigationGoal, camera_point_in_base
+        point = camera_point_in_base(target, backend.current_frames) if target else None
+        travel = MotorNavigationGoal(primitive, arm.measure()["base"], point, options.get("yaw_degrees", 0.))
     start_step = backend.steps
     action_id = str(uuid.uuid4())
     thread_id = None
@@ -366,7 +372,11 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
     record("start", model=MODEL, operation=operation)
     try:
         check_grip = primitive in ("grasp", "release")
-        initial_objects = _held_objects(backend.robot) if whole_body and check_grip else None
+        def occupied():
+            if sensor_motor:
+                return {hand for hand, closed in arm.parameters.hands_holding().items() if closed}
+            return _held_objects(backend.robot)
+        initial_objects = occupied() if whole_body and check_grip else None
         geometry = None
         initial_feedback = None
         thread_options = {"whole_body": whole_body, "joints_only": joints_only}
@@ -395,6 +405,13 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                 state = arm.measure()
                 images = [(f'{f["view"]} {f["image_ref"]}', *backend.image_bytes(f["image_ref"])) for f in frames]
                 observation = {"robot": state, "sim_step": backend.steps}
+                if travel is not None:
+                    observation["navigation"] = travel.feedback(state["base"])
+                    observation["navigation"]["travel_posture"] = {
+                        "trunk_joints": {n: float(v) for n, v in zip(backend.robot.trunk_joint_names,
+                            backend.robot.reset_joint_pos[backend.robot.trunk_control_idx], strict=True)},
+                        "unloaded_wrists_base": {h: p.tolist() for h,p in arm.native_wrists.rest_poses.items()},
+                    }
                 if not whole_body:
                     observation["cameras"] = backend.motor_cameras
                 if geometry is not None:
@@ -447,6 +464,10 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                 try:
                     validate_command(command, arm.command_limits if native_ik else arm.limits, whole_body=whole_body, joints_only=joints_only, native_ik=native_ik)
                 except ValueError as exc:
+                    if sensor_motor:
+                        feedback = {"rejected_command": str(exc), "motion_executed": False}
+                        record("invalid_command", reason=str(exc))
+                        continue
                     raise SkillError("arm_invalid_command", str(exc)) from exc
                 record("command", command=command)
                 decision = command["decision"]
@@ -455,7 +476,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                 if decision == "done":
                     if check_grip:
                         if whole_body:
-                            holding = _held_objects(backend.robot)
+                            holding = occupied()
                             if primitive == "grasp":
                                 confirmed = holding > initial_objects
                             elif target is None:
@@ -467,12 +488,25 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                         else:
                             confirmed = state["gripper_holding"] == (primitive == "grasp")
                         if not confirmed:
+                            if sensor_motor:
+                                feedback = {"unconfirmed": "Jaw contact and aperture do not yet confirm the requested change."}
+                                record("unconfirmed", hands=sorted(holding))
+                                continue
                             raise SkillError("arm_unconfirmed", "Gripper feedback disagrees with completion")
+                    if travel is not None and primitive == "look" and abs(travel.feedback(state["base"])["remaining_turn_rad"]) > math.radians(3):
+                        feedback = {"unconfirmed": "Measured base rotation has not reached the requested view."}
+                        continue
                     record("complete")
                     result = {"primitive": primitive, "implementation": ("astra_roboharness" if geometry is not None else "astra_joint_control"),
                               "steps": backend.steps - start_step, "verification": "motor_agent_report"}
                     if native_ik:
                         result["implementation"] = "astra_native_absolute_wrist_ik"
+                    if sensor_motor:
+                        result["implementation"] = "astra_physical_sensor_motor"
+                        if travel is not None and primitive == "navigate_to":
+                            residual = travel.feedback(state["base"]).get("horizontal_range_m")
+                            if residual is not None and residual > backend.local_limits.reach_m:
+                                result["nav_status"] = "incomplete"
                     if motor_feedback:
                         result["motor_feedback"] = motor_feedback
                     return result
@@ -494,6 +528,16 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                         feedback = {"error": str(exc)}
                         continue
                     feedback = arm.move(command, servo=servo, goals=goals)
+                elif travel is not None and command.get("base_delta") and any(command["base_delta"].values()):
+                    from .navigation.sensor_motor import TravelContactMonitor
+                    monitor = TravelContactMonitor(arm.parameters, backend.robot)
+                    try:
+                        feedback = arm.move(command, after_base_step=monitor.check)
+                    except SkillError as exc:
+                        if exc.code not in {"navigation_obstructed", "navigation_unstable"}:
+                            raise
+                        feedback = {"motion_stopped": str(exc), "steps_executed": backend.steps - monitor.start_step}
+                        record("drive_stopped", feedback=feedback)
                 else:
                     feedback = arm.move(command)
                 if whole_body and feedback:

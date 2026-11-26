@@ -61,7 +61,9 @@ class RobotParameters:
         self.backend = backend
         self.robot = backend.robot
         self.groups = groups
-        self.odom_origin = tuple(v.clone() for v in self.robot.get_position_orientation())
+        self.encoder_origin = None
+        self.odom_origin = (None if getattr(backend, "astra_sensor_motor", False) else
+                            tuple(v.clone() for v in self.robot.get_position_orientation()))
 
     @cached_property
     def hand_sites(self):
@@ -93,6 +95,9 @@ class RobotParameters:
         return point_jacobian(jacobian, link_to_base @ lever.to(link_to_base))
 
     def hands_holding(self):
+        if getattr(self.backend, 'astra_sensor_motor', False):
+            from .navigation.sensor_motor import contact_grip
+            return contact_grip(self.robot, self._contact_names(self.finger_paths, current_only=True))
         return {arm: int(self.robot.is_grasping(arm)) == 1 for arm in self.robot.arm_names}
 
     @cached_property
@@ -148,7 +153,14 @@ class RobotParameters:
         robot = self.robot
         q, dq, effort = robot.get_joint_positions(), robot.get_joint_velocities(), robot.get_joint_efforts()
         pos, quat = robot.get_position_orientation()
-        odom_pos, odom_quat = T.relative_pose_transform(pos, quat, *self.odom_origin)
+        if getattr(self.backend, 'astra_sensor_motor', False):
+            axes = q[robot.base_idx]
+            drive_pose = axes[:3], T.mat2quat(T.euler_intrinsic2mat(axes[3:6]))
+            if self.encoder_origin is None:
+                self.encoder_origin = tuple(v.clone() for v in drive_pose)
+            odom_pos, odom_quat = T.relative_pose_transform(*drive_pose, *self.encoder_origin)
+        else:
+            odom_pos, odom_quat = T.relative_pose_transform(pos, quat, *self.odom_origin)
         to_base = T.quat2mat(quat).T
         cameras = self.backend.motor_cameras
         jac = robot.get_relative_jacobian()
@@ -198,7 +210,7 @@ class RobotParameters:
                 "hands": hands, "gripper_holding": any(hand["holding"] for hand in hands.values()),
                 "control_tick_seconds": self.backend.og.sim.get_sim_step_dt()}
         result["cameras"] = cameras
-        if getattr(self.backend, "astra_joints_only", False):
+        if getattr(self.backend, "astra_joints_only", False) or getattr(self.backend, "astra_sensor_motor", False):
             base["tilt_from_upright_rad"] = math.acos(max(-1., min(1., float(to_base[2, 2]))))
             result["external_contact_links"] = sorted(self._contact_names(self.link_paths, current_only=True))
         return result
