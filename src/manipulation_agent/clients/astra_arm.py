@@ -20,7 +20,7 @@ from .types import ClientConfig
 from ..observations.motor_cameras import MOTOR_CAMERA_PATHS
 
 
-MODEL = "gpt-6.2-astra"
+MODEL = "gpt-6-astra"
 INSTRUCTIONS = """Control one simulated robot arm for the assigned operation. The attached RGB views are head, left_wrist and right_wrist.
 A parent click gives a bearing in the starting robot base and, when available, a matching motor-view pixel.
 Track that target as the arm moves. Read measured joints and the end-effector pose in the
