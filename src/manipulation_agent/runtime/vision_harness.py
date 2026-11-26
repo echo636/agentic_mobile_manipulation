@@ -203,6 +203,8 @@ class VisionHarness:
                     'Check the reported result against the returned RGB.'}
                 result['control']['manipulation'] += ' ' + HELD_TARGET_DESCRIPTION
                 result['robot'] = {'hands_holding': self.backend.joint_arm.parameters.hands_holding()}
+                if getattr(self.backend, 'astra_sensor_motor', False):
+                    result['robot']['grip_evidence'] = self.backend.joint_arm.parameters.grip_evidence()
         if 'task_notes' in self.catalog: result['notes']=self.task_notes.read()
         if self.require_tool_intent: result['tool_intent_protocol']=INTENT_PROTOCOL
         return result
@@ -361,6 +363,8 @@ class VisionHarness:
                     result['robot'] = {'hand': hand}
             if getattr(self.backend, 'astra_control_scope', None) == 'whole-body':
                 result.setdefault('robot', {})['hands_holding'] = self.backend.joint_arm.parameters.hands_holding()
+                if getattr(self.backend, 'astra_sensor_motor', False):
+                    result['robot']['grip_evidence'] = self.backend.joint_arm.parameters.grip_evidence()
             if self.auxiliary_feedback:
                 if not result.get('ok') and isinstance(result.get('error'), dict):
                     err_code = result['error'].get('code')

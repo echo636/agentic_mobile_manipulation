@@ -587,6 +587,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             from .navigation.native_retreat import remember_base_position
             remember_base_position(self)
         try:
+            if joint_arm is not None and getattr(self, 'astra_sensor_motor', False):
+                joint_arm.parameters.grip_evidence()
             self._check_placement_objects()
         finally:
             # Physics already advanced, including when a transition replaced a

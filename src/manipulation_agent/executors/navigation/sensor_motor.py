@@ -3,19 +3,11 @@ import math
 import numpy as np
 
 from ...contracts import SkillError
+from ...observations.motor_cameras import click_geometry
 
 
 def camera_point_in_base(target, frames):
-    frame = frames[target["image_ref"]]
-    calibration = frame["calibration"]
-    width, height = calibration["size_px"]
-    u, v = target["point"]
-    i, j = round(u * (width - 1)), round(v * (height - 1))
-    depth = float(frame["depth_linear"][j, i])
-    if not 0 < depth < 30:
-        return None
-    optical = np.linalg.solve(calibration["K_px"], [i + .5, j + .5, 1.]) * depth
-    return np.asarray(calibration["origin_base_m"]) + calibration["optical_to_base_rotation"] @ optical
+    return click_geometry(target, frames, allow_depth=True)[1]
 
 
 def yaw_of(base):
@@ -23,9 +15,17 @@ def yaw_of(base):
     return math.atan2(2 * (w*z + x*y), 1 - 2 * (y*y + z*z))
 
 
-def rotate_xy(xy, yaw):
-    c, s = math.cos(yaw), math.sin(yaw)
-    return np.asarray([c*xy[0] - s*xy[1], s*xy[0] + c*xy[1]])
+class CapturedSurface:
+    """A single RGB-D sample, fixed in odometry even if an object moves."""
+    def __init__(self, point_base, base):
+        from scipy.spatial.transform import Rotation
+        self.point_odom = (Rotation.from_quat(base["quaternion_odom_xyzw"]).apply(point_base)
+                           + base["position_odom_m"])
+
+    def in_base(self, base):
+        from scipy.spatial.transform import Rotation
+        return Rotation.from_quat(base["quaternion_odom_xyzw"]).inv().apply(
+            self.point_odom - base["position_odom_m"])
 
 
 class MotorNavigationGoal:
@@ -33,25 +33,23 @@ class MotorNavigationGoal:
         self.primitive = primitive
         self.initial_yaw = yaw_of(start_base)
         self.target_yaw = self.initial_yaw + math.radians(yaw_degrees)
-        self.target_xy = None
-        if point_base is not None:
-            self.target_xy = rotate_xy(point_base[:2], self.initial_yaw) + start_base["position_odom_m"][:2]
+        self.surface = CapturedSurface(point_base, start_base) if point_base is not None else None
 
     def feedback(self, base):
         yaw = yaw_of(base)
         if self.primitive == "look":
             delta = self.target_yaw - yaw
             return {"remaining_turn_rad": math.atan2(math.sin(delta), math.cos(delta))}
-        if self.target_xy is None:
+        if self.surface is None:
             return {"click_range_available": False}
-        offset = rotate_xy(self.target_xy - base["position_odom_m"][:2], -yaw)
+        offset = self.surface.in_base(base)[:2]
         return {"clicked_surface_xy_base_m": offset.tolist(),
                 "horizontal_range_m": float(np.linalg.norm(offset)),
                 "source": "original selected depth pixel and measured relative base odometry"}
 
 
-def contact_grip(robot, touching):
-    """Opposed tactile contacts and a jaw opening above the mechanical stop."""
+def jaw_samples(robot, touching):
+    """Measure jaw travel from the stop and opposed anonymous contacts."""
     q = robot.get_joint_positions()
     closed = robot.joint_lower_limits if robot._grasping_direction == "lower" else robot.joint_upper_limits
     result = {}
@@ -59,8 +57,38 @@ def contact_grip(robot, touching):
         fingers = robot.gripper_control_idx[hand]
         aperture = float((q[fingers] - closed[fingers]).abs().sum())
         pads = [link.body_name for link in robot.finger_links[hand]]
-        result[hand] = bool(len(pads) >= 2 and all(p in touching for p in pads) and aperture > .001)
+        result[hand] = aperture, bool(len(pads) >= 2 and all(p in touching for p in pads) and aperture > .001)
     return result
+
+
+def contact_grip(robot, touching):
+    return {hand: opposed for hand, (_, opposed) in jaw_samples(robot, touching).items()}
+
+
+class GripEvidence:
+    """Track uninterrupted opposed contact as the measured wrist rises in the base."""
+    def __init__(self):
+        self.start_height = None
+        self.start_step = None
+        self.last_contact_loss = None
+        self.max_rise = 0.
+
+    def sample(self, step, aperture, opposed, wrist_height):
+        if opposed:
+            if self.start_step is None:
+                self.start_height = wrist_height
+                self.start_step = step
+            self.max_rise = max(self.max_rise, wrist_height - self.start_height)
+            state = "contact_through_lift" if self.max_rise >= .03 else "contact_only"
+        else:
+            if self.start_step is not None:
+                self.last_contact_loss = step
+            self.start_step = self.start_height = None
+            self.max_rise = 0.
+            state = "no_opposed_contact"
+        return {"state": state, "jaw_aperture_m": aperture,
+                "contact_start_step": self.start_step, "last_contact_loss_step": self.last_contact_loss,
+                "max_wrist_rise_during_contact_m": self.max_rise}
 
 
 class TravelContactMonitor:

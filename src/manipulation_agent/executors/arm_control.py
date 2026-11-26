@@ -344,20 +344,21 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
     whole_body = getattr(backend, "astra_control_scope", "left-arm") == "whole-body"
     joints_only = getattr(backend, "astra_joints_only", False)
     frames = backend.arm_images
+    sensor_motor = getattr(backend, "astra_sensor_motor", False)
     motor_target = bearing = None
     if target is not None:
         motor_target, bearing = transfer_click(target, backend.current_frames, backend.motor_cameras,
-                                        allow_depth=whole_body and not joints_only)
+                                        allow_depth=whole_body and not joints_only, include_surface=sensor_motor)
     operation = {"primitive": primitive, "target": motor_target, **options}
     if bearing is not None:
         operation["target_bearing"] = bearing
     if whole_body and getattr(backend, "motor_task_goal", None):
         operation["task_goal"] = backend.motor_task_goal
-    sensor_motor = getattr(backend, "astra_sensor_motor", False)
     travel = None
+    surface = None
     if sensor_motor and primitive in {"look", "navigate_to"}:
-        from .navigation.sensor_motor import MotorNavigationGoal, camera_point_in_base
-        point = camera_point_in_base(target, backend.current_frames) if target else None
+        from .navigation.sensor_motor import MotorNavigationGoal
+        point = bearing.get("clicked_surface_at_capture_base_m") if bearing else None
         travel = MotorNavigationGoal(primitive, arm.measure()["base"], point, options.get("yaw_degrees", 0.))
     start_step = backend.steps
     action_id = str(uuid.uuid4())
@@ -374,7 +375,8 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
         check_grip = primitive in ("grasp", "release")
         def occupied():
             if sensor_motor:
-                return {hand for hand, closed in arm.parameters.hands_holding().items() if closed}
+                return {hand for hand, evidence in arm.parameters.grip_evidence().items()
+                        if evidence["state"] != "no_opposed_contact"}
             return _held_objects(backend.robot)
         initial_objects = occupied() if whole_body and check_grip else None
         geometry = None
@@ -405,6 +407,11 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                 state = arm.measure()
                 images = [(f'{f["view"]} {f["image_ref"]}', *backend.image_bytes(f["image_ref"])) for f in frames]
                 observation = {"robot": state, "sim_step": backend.steps}
+                if sensor_motor and travel is None and bearing and "clicked_surface_at_capture_base_m" in bearing:
+                    if first:
+                        from .navigation.sensor_motor import CapturedSurface
+                        surface = CapturedSurface(bearing["clicked_surface_at_capture_base_m"], state["base"])
+                    observation["original_click_in_current_base_m"] = surface.in_base(state["base"]).tolist()
                 if travel is not None:
                     observation["navigation"] = travel.feedback(state["base"])
                     observation["navigation"]["travel_posture"] = {
@@ -425,6 +432,8 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                         record("robot_model", calibration=observation["robot_model"])
                     first = False
                 record("observation", images=[f["image_ref"] for f in frames], robot=state,
+                       **({"original_click_in_current_base_m": observation["original_click_in_current_base_m"]}
+                          if surface is not None else {}),
                        **({"visual_points": observation["visual_points"]} if geometry is not None else {}),
                        **({"motion_feedback": feedback} if feedback else {}))
                 requested_at = time.monotonic()
@@ -503,6 +512,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                         result["implementation"] = "astra_native_absolute_wrist_ik"
                     if sensor_motor:
                         result["implementation"] = "astra_physical_sensor_motor"
+                        motor_feedback["grip_evidence"] = arm.parameters.grip_evidence()
                         if travel is not None and primitive == "navigate_to":
                             residual = travel.feedback(state["base"]).get("horizontal_range_m")
                             if residual is not None and residual > backend.local_limits.reach_m:

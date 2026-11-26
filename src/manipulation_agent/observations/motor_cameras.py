@@ -22,12 +22,8 @@ def optical_camera(frame, base_position, world_to_base, camera_to_world):
             "optical_to_base_rotation": rotation.tolist()}
 
 
-def transfer_click(target, frames, motor_cameras, *, allow_depth):
-    """Return a visible motor-view pixel and the parent click's calibrated bearing.
-
-    The bearing is determined by the public pixel and calibration alone. Use
-    registered depth, when enabled, only to match that same surface across views.
-    """
+def click_geometry(target, frames, *, allow_depth):
+    """Unproject one registered pixel in the base frame at exposure time."""
     import numpy as np
 
     frame = frames.get(target["image_ref"])
@@ -41,11 +37,20 @@ def transfer_click(target, frames, motor_cameras, *, allow_depth):
     ray = np.asarray(source["optical_to_base_rotation"]) @ np.linalg.solve(source["K_px"], [i+.5, j+.5, 1.])
     bearing = {"origin_base_m": origin.tolist(), "unit_direction_base": (ray / np.linalg.norm(ray)).tolist()}
     if not allow_depth:
-        return None, bearing
+        return bearing, None
     depth = float(frame["depth_linear"][j, i])
-    if not 0 < depth < 30:
+    return bearing, origin + ray * depth if 0 < depth < 30 else None
+
+
+def transfer_click(target, frames, motor_cameras, *, allow_depth, include_surface=False):
+    """Match the clicked surface across views using registered camera depth."""
+    import numpy as np
+
+    bearing, point = click_geometry(target, frames, allow_depth=allow_depth)
+    if point is None:
         return None, bearing
-    point = origin + ray * depth
+    if include_surface:
+        bearing["clicked_surface_at_capture_base_m"] = point.tolist()
     for camera in motor_cameras.values():
         local = np.asarray(camera["optical_to_base_rotation"]).T @ (point - camera["origin_base_m"])
         z = local[2]

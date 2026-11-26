@@ -62,6 +62,8 @@ class RobotParameters:
         self.robot = backend.robot
         self.groups = groups
         self.encoder_origin = None
+        self.grip_step = None
+        self.grip_readings = {}
         self.odom_origin = (None if getattr(backend, "astra_sensor_motor", False) else
                             tuple(v.clone() for v in self.robot.get_position_orientation()))
 
@@ -96,9 +98,25 @@ class RobotParameters:
 
     def hands_holding(self):
         if getattr(self.backend, 'astra_sensor_motor', False):
-            from .navigation.sensor_motor import contact_grip
-            return contact_grip(self.robot, self._contact_names(self.finger_paths, current_only=True))
+            return {arm: data["state"] == "contact_through_lift" for arm, data in self.grip_evidence().items()}
         return {arm: int(self.robot.is_grasping(arm)) == 1 for arm in self.robot.arm_names}
+
+    @cached_property
+    def grip_history(self):
+        from .navigation.sensor_motor import GripEvidence
+        return {arm: GripEvidence() for arm in self.robot.arm_names}
+
+    def grip_evidence(self):
+        from .navigation.sensor_motor import jaw_samples
+        step = self.backend.steps
+        if self.grip_step != step:
+            touching = self._contact_names(self.finger_paths, current_only=True)
+            readings = {}
+            for arm, (aperture, opposed) in jaw_samples(self.robot, touching).items():
+                z = float(self.robot.get_relative_eef_pose(arm)[0][2]) if opposed else None
+                readings[arm] = self.grip_history[arm].sample(step, aperture, opposed, z)
+            self.grip_readings, self.grip_step = readings, step
+        return self.grip_readings
 
     @cached_property
     def finger_paths(self):
@@ -198,6 +216,8 @@ class RobotParameters:
                     pads[site].update(joint_columns=[*names, finger], linear_jacobian_base=linear.tolist(),
                                       arm_delta_rad_per_cm_xyz=(.01 * damped_inverse(arm_linear)).tolist())
             hands[arm]["distal_pads"] = pads
+            if getattr(self.backend, "astra_sensor_motor", False):
+                hands[arm]["grip_evidence"] = self.grip_evidence()[arm]
             if getattr(self.backend, "astra_joints_only", False):
                 hands[arm]["distal_pad_positions_base_m"] = {k: pad["position_base_m"] for k, pad in pads.items()}
         base = {"position_odom_m": odom_pos.tolist(), "quaternion_odom_xyzw": odom_quat.tolist(),

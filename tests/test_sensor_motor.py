@@ -10,6 +10,8 @@ from manipulation_agent.executors.navigation.sensor_motor import MotorNavigation
 from manipulation_agent.executors.omnigibson_backend import configure_joint_controllers
 from manipulation_agent.executors.omnigibson_rgb import RGBBackend
 from manipulation_agent.executors import arm_control
+from manipulation_agent.executors.navigation.sensor_motor import GripEvidence
+from manipulation_agent.observations.motor_cameras import transfer_click
 
 
 def base(x=0, y=0, yaw=0):
@@ -32,6 +34,28 @@ def test_original_click_stays_in_odometry_through_a_turn_and_a_forward_drive():
 def test_look_across_yaw_wrap():
     nav = MotorNavigationGoal("look", base(yaw=math.radians(170)), None, 30)
     assert nav.feedback(base(yaw=math.radians(-170)))["remaining_turn_rad"] == pytest.approx(math.radians(10))
+
+
+def test_original_depth_available_outside_all_motor_views():
+    frame = dict(calibration=dict(size_px=[3, 3], K_px=np.eye(3), origin_base_m=[1, 0, 0],
+                                  optical_to_base_rotation=np.eye(3)), depth_linear=np.ones((3, 3)))
+    click = dict(point=[0., 0.], image_ref="side")
+    pixel, bearing = transfer_click(click, {"side": frame}, {}, allow_depth=True, include_surface=True)
+    assert pixel is None and bearing["clicked_surface_at_capture_base_m"] == [1.5, .5, 1.]
+    frame["depth_linear"][0, 0] = np.nan
+    _, bearing = transfer_click(click, {"side": frame}, {}, allow_depth=True, include_surface=True)
+    assert "clicked_surface_at_capture_base_m" not in bearing
+
+
+def test_lift_evidence_resets_on_contact_loss_and_regrasp():
+    history = GripEvidence()
+    assert history.sample(10, .08, True, .12)["state"] == "contact_only"
+    assert history.sample(11, .08, True, .13)["state"] == "contact_only"
+    assert history.sample(12, .08, True, .16)["state"] == "contact_through_lift"
+    lost = history.sample(13, 0., False, None)
+    assert lost["state"] == "no_opposed_contact" and lost["last_contact_loss_step"] == 13
+    fresh = history.sample(14, .08, True, .18)
+    assert fresh["state"] == "contact_only" and fresh["contact_start_step"] == 14
 
 
 def test_grip_uses_opposed_contact_and_aperture_without_object_identity():

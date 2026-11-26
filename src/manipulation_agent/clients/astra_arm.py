@@ -178,6 +178,11 @@ For a navigation request, turn toward a visible free route, then drive facing th
 travel. Use the upright travel posture as a reference, keep carried items supported and clear
 obstacles with the whole robot. Compare fresh head RGB, measured base motion and contact after
 each move. A clicked surface stays anchored at its initially observed range in relative odometry.
+When supplied, clicked_surface_at_capture_base_m is the measured surface at the initial exposure.
+original_click_in_current_base_m expresses that same historical point after measured base motion.
+grip_evidence describes anonymous jaw contacts. contact_only means the two pads currently touch.
+contact_through_lift means that contact persisted across a measured wrist rise. Check moving
+objects against fresh RGB. last_contact_loss_step records when opposed contact ended.
 Inspect pose errors, touch, gripper feedback and fresh RGB before the next command.
 For done or blocked, use empty targets and wrist_poses, null base_delta and zero ticks.
 """ + _WHOLE_BODY_EFFECT
