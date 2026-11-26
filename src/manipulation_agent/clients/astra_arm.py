@@ -283,6 +283,8 @@ class ArmThread:
             schema = SENSOR_MOTOR_SCHEMA
             instructions += (" With probe_depth, select a normalized pixel in a current head or wrist image. "
                              "It returns that pixel's registered surface position in the current base frame. "
+                             "While holding a load, a move with both trunk and wrist targets smoothly advances "
+                             "each requested wrist pose over its ticks. Unmentioned wrists hold their setpoints. "
                              "check_wrist_path estimates IK at your wrist waypoints in the current base. "
                              "With include_trunk=false it holds the trunk fixed. With true it also returns "
                              "trunk targets for each solved waypoint of the selected hand. The trunk is shared "

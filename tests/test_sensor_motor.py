@@ -19,6 +19,21 @@ def base(x=0, y=0, yaw=0):
             "quaternion_odom_xyzw": [0., 0., math.sin(yaw/2), math.cos(yaw/2)]}
 
 
+def test_loaded_wrist_profile_tracks_short_rotation_across_pi_and_preserves_endpoint():
+    from scipy.spatial.transform import Rotation
+    from manipulation_agent.executors.native_wrist_ik import smooth_wrist_reference
+
+    start = torch.tensor([0., 0., .1, 0., 0., math.radians(179)])
+    goal = torch.tensor([0., 0., .2, 0., 0., math.radians(-179)])
+    samples = smooth_wrist_reference(start, goal, 4)
+    assert samples[:, 2].tolist() == pytest.approx([.115625, .15, .184375, .2])
+    rotations = Rotation.from_rotvec(torch.vstack((start, samples))[:, 3:].numpy())
+    increments = (rotations[:-1].inv() * rotations[1:]).magnitude()
+    assert sum(increments) == pytest.approx(math.radians(2), abs=1e-6)
+    assert torch.equal(samples[-1], goal)
+    assert torch.equal(smooth_wrist_reference(start, goal, 1)[0], goal)
+
+
 def test_original_click_stays_in_odometry_through_a_turn_and_a_forward_drive():
     calibration = dict(size_px=[3, 3], K_px=[[5, 0, 1.5], [0, 5, 1.5], [0, 0, 1]],
                        origin_base_m=[.1, 0, 1.], optical_to_base_rotation=[[0,0,1],[-1,0,0],[0,-1,0]])

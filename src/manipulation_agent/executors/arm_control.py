@@ -233,6 +233,7 @@ class JointArm:
         distance = turn = 0.
         touches = {}
         wrist_goals = None
+        wrist_profiles = {}
         if self.native_wrists is not None:
             wrist_goals = self.native_wrists.goals.copy()
             for pose in command.get("wrist_poses", []):
@@ -240,6 +241,13 @@ class JointArm:
                 if not target.isfinite().all() or not target[3:].norm().isfinite():
                     raise SkillError("arm_invalid_command", "Wrist pose exceeds controller precision")
                 wrist_goals[pose["hand"]] = target
+            if (getattr(self.backend, "astra_sensor_motor", False) and command.get("wrist_poses")
+                    and named.intersection(robot.trunk_joint_names) and any(self.parameters.hands_holding().values())):
+                from .native_wrist_ik import smooth_wrist_reference
+                for pose in command["wrist_poses"]:
+                    hand = pose["hand"]
+                    wrist_profiles[hand] = smooth_wrist_reference(
+                        self.native_wrists.goals[hand], wrist_goals[hand], command["ticks"])
         action = self.action_from_joints(q, wrist_goals)
         self.backend.deadline.check()
         previous = self.controller_target, self.setpoints, self.trunk_profile
@@ -257,6 +265,9 @@ class JointArm:
         self.controller_target, self.setpoints = action[self.action_indices].clone(), setpoints
         try:
             for tick in range(command["ticks"]):
+                tick_goals = wrist_goals
+                if wrist_profiles:
+                    tick_goals = wrist_goals | {hand: poses[tick] for hand, poses in wrist_profiles.items()}
                 ramp_positions = {}
                 if ramp and tick < ramp_ticks:
                     fraction = smoothstep((tick + 1) / ramp_ticks)
@@ -276,7 +287,7 @@ class JointArm:
                 if self.parameters is not None or track_base:
                     # The base drive consumes body-relative distances. Reconvert even a
                     # stationary endpoint as the arm, trunk and base respond to contact.
-                    action = self.action_from_joints(q, wrist_goals)
+                    action = self.action_from_joints(q, tick_goals)
                     self.controller_target = action[self.action_indices].clone()
                 step_before = self.backend.steps
                 try:
@@ -286,9 +297,9 @@ class JointArm:
                             contact = touches.setdefault(name, {"first_tick": tick + 1, "ticks": 0})
                             contact.update(last_tick=tick + 1, ticks=contact["ticks"] + 1)
                 finally:
-                    if wrist_goals is not None and self.backend.steps > step_before:
-                        self.native_wrists.goals = wrist_goals
-                    if ramp and self.backend.steps > step_before:
+                    if tick_goals is not None and self.backend.steps > step_before:
+                        self.native_wrists.goals = tick_goals
+                    if (ramp or wrist_profiles) and self.backend.steps > step_before:
                         self.setpoints.update(ramp_positions)
                         last_executed_target = self.controller_target
                     if track_base and self.backend.steps > step_before:
@@ -301,7 +312,7 @@ class JointArm:
         except Exception:
             if self.backend.steps == before:
                 self.controller_target, self.setpoints, self.trunk_profile = previous
-            elif ramp:
+            elif ramp or wrist_profiles:
                 self.controller_target = last_executed_target
             raise
         finally:

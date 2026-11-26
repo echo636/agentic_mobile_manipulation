@@ -9,6 +9,21 @@ def measured_pose(robot, hand):
     return torch.cat((position, T.quat2axisangle(quaternion)))
 
 
+def smooth_wrist_reference(start, goal, ticks):
+    """Base-frame translation and shortest-arc rotation over one controller move."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation, Slerp
+
+    poses = np.stack([start.detach().cpu().numpy(), goal.detach().cpu().numpy()])
+    phase = np.arange(1, ticks + 1, dtype=float) / ticks
+    weight = phase * phase * (3. - 2. * phase)
+    positions = poses[0, :3] + weight[:, None] * (poses[1, :3] - poses[0, :3])
+    rotations = Slerp([0., 1.], Rotation.from_rotvec(poses[:, 3:]))(weight)
+    references = goal.new_tensor(np.column_stack([positions, rotations.as_rotvec()]))
+    references[-1] = goal
+    return references
+
+
 class NativeWristIK:
     def __init__(self, robot):
         from omnigibson.controllers import ControllerView
