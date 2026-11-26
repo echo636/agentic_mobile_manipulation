@@ -355,14 +355,16 @@ def check_wrist_path(command, arm):
     from .roboharness_grasp import ArmChain
 
     poses = command.get("poses")
-    if (set(command) != {"decision", "hand", "poses"} or command["hand"] not in ("left", "right")
+    include_trunk = command.get("include_trunk", False)
+    if (set(command) - {"include_trunk"} != {"decision", "hand", "poses"} or type(include_trunk) is not bool
+            or command["hand"] not in ("left", "right")
             or not isinstance(poses, list) or not poses):
         raise ValueError("Select one hand and supply at least one wrist waypoint")
     for pose in poses:
         if (not isinstance(pose, dict) or set(pose) != {"position_base_m", "rotation_vector_base_rad"}
                 or not all(_finite_vector(v, 3) and math.hypot(*v) <= np.finfo(np.float32).max for v in pose.values())):
             raise ValueError("Use a finite position and rotation vector in the current base frame")
-    chain = ArmChain.measure(arm, command["hand"])
+    chain = ArmChain.measure(arm, command["hand"], include_trunk=include_trunk)
     seed = chain.q0
     solved = []
     for i, pose in enumerate(poses):
@@ -372,7 +374,12 @@ def check_wrist_path(command, arm):
             return {"solved_waypoints": solved, "first_unsolved_index": i}
         margins = np.minimum(seed - chain.bounds[0], chain.bounds[1] - seed)
         nearest = int(margins.argmin())
-        solved.append({"nearest_limit_joint": chain.names[nearest], "limit_margin_rad": float(margins[nearest])})
+        row = {"nearest_limit_joint": chain.names[nearest], "limit_margin_rad": float(margins[nearest])}
+        if include_trunk:
+            trunk = arm.backend.robot.trunk_joint_names
+            row["trunk_targets"] = [{"joint": name, "position": float(q)} for name, q in
+                                    zip(trunk, seed[:len(trunk)], strict=True)]
+        solved.append(row)
     return {"solved_waypoints": solved, "first_unsolved_index": None}
 
 

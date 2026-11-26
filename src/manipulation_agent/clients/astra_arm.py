@@ -230,6 +230,7 @@ PROBE_DEPTH_SCHEMA = _geometry_command("probe_depth", {"image_ref": {"type": "st
                                                       "point": _vector_schema(2)})
 WRIST_PATH_SCHEMA = _geometry_command("check_wrist_path", {
     "hand": {"type": "string", "enum": ["left", "right"]},
+    "include_trunk": {"type": "boolean"},
     "poses": {"type": "array", "minItems": 1, "items": {
         "type": "object", "additionalProperties": False,
         "required": ["position_base_m", "rotation_vector_base_rad"],
@@ -282,8 +283,10 @@ class ArmThread:
             schema = SENSOR_MOTOR_SCHEMA
             instructions += (" With probe_depth, select a normalized pixel in a current head or wrist image. "
                              "It returns that pixel's registered surface position in the current base frame. "
-                             "check_wrist_path estimates arm-only IK for your sequence of wrist poses at the "
-                             "current base and trunk. It reports joint margins at solved waypoints. Neither "
+                             "check_wrist_path estimates IK at your wrist waypoints in the current base. "
+                             "With include_trunk=false it holds the trunk fixed. With true it also returns "
+                             "trunk targets for each solved waypoint of the selected hand. The trunk is shared "
+                             "by both arms. It reports joint margins at solved waypoints. Neither "
                              "query moves the robot. Collision, contact and load are observed during execution.")
         self.roboharness = roboharness
         if roboharness:

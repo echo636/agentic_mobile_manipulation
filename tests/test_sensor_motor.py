@@ -80,7 +80,7 @@ def test_wrist_path_checks_waypoints_in_order_without_actuating(monkeypatch):
     tool[0, 3] = .1
     chain = ArmChain(("joint",), np.array([0.]), np.array([[-1.], [1.]]),
                      np.array([[0., 0., 1.]]), np.eye(4)[None], tool, np.zeros((2, 3)))
-    monkeypatch.setattr(ArmChain, "measure", lambda arm, side: chain)
+    monkeypatch.setattr(ArmChain, "measure", lambda arm, side, *, include_trunk: chain)
     poses = [dict(position_base_m=[.1, 0., 0.], rotation_vector_base_rad=[0., 0., 0.]),
              dict(position_base_m=[2., 0., 0.], rotation_vector_base_rad=[0., 0., 0.])]
     query = dict(decision="check_wrist_path", hand="right", poses=poses)
@@ -88,6 +88,9 @@ def test_wrist_path_checks_waypoints_in_order_without_actuating(monkeypatch):
     assert estimate == {"solved_waypoints": [{"nearest_limit_joint": "joint", "limit_margin_rad": 1.}],
                         "first_unsolved_index": 1}
     assert arm_control.check_wrist_path({**query, "poses": poses[:1]}, None)["first_unsolved_index"] is None
+    arm = SimpleNamespace(backend=SimpleNamespace(robot=SimpleNamespace(trunk_joint_names=["joint"])))
+    assisted = arm_control.check_wrist_path({**query, "poses": poses[:1], "include_trunk": True}, arm)
+    assert assisted["solved_waypoints"][0]["trunk_targets"] == [{"joint": "joint", "position": 0.}]
 
 
 def test_lift_evidence_resets_on_contact_loss_and_regrasp():

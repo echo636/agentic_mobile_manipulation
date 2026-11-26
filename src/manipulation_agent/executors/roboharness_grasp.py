@@ -40,10 +40,11 @@ class ArmChain:
     pads: np.ndarray
 
     @classmethod
-    def measure(cls, arm, side):
+    def measure(cls, arm, side, *, include_trunk=False):
         robot = arm.backend.robot
-        names = tuple(robot.arm_joint_names[side])
-        q0 = array(robot.get_joint_positions()[robot.arm_control_idx[side]])
+        names = tuple(robot.trunk_joint_names if include_trunk else ()) + tuple(robot.arm_joint_names[side])
+        indices = [arm.indices[name] for name in names] if include_trunk else robot.arm_control_idx[side]
+        q0 = array(robot.get_joint_positions()[indices])
         base_from_world = np.linalg.inv(pose_matrix(*robot.get_position_orientation()))
         previous = np.eye(4)
         links, axes = [], []
