@@ -192,9 +192,8 @@ def test_manipulation_base_adjustment_reports_new_chassis_contact(tmp_path, monk
     backend.astra_native_ik = backend.astra_sensor_motor = True
     arm.command_limits = arm.limits
     arm.parameters.backend = backend
-    arm.parameters.link_paths = {"base": "chassis"}
     arm.parameters.grip_evidence = lambda: {hand: {"state": "no_opposed_contact"} for hand in backend.items}
-    arm.parameters._contact_names = lambda paths, current_only: {"chassis"} if backend.steps else set()
+    arm.parameters.drive_contact_links = lambda: {"chassis"} if backend.steps else set()
     backend.robot.get_position_orientation = lambda: ([0, 0, 0], [0, 0, 0, 1])
     arm.measure = lambda: {"base": {"position_odom_m": [0, 0, 0], "quaternion_odom_xyzw": [0, 0, 0, 1]}}
 
@@ -797,6 +796,35 @@ def test_contact_feedback_preserves_brief_touches_and_reports_only_robot_links(m
                         SimpleNamespace(RigidContactAPI=SimpleNamespace(get_contact_pairs=pairs)))
     assert params.touching_fingers() == {"finger"}
     assert params._contact_names(params.link_paths, current_only=True) == {"base"}
+
+
+def test_new_wheel_side_contact_is_detected_while_wheel_is_already_supported(monkeypatch):
+    import numpy as np
+    from manipulation_agent.contracts import SkillError
+    from manipulation_agent.executors.navigation.sensor_motor import TravelContactMonitor
+    from manipulation_agent.executors.robot_parameters import RobotParameters
+
+    params = RobotParameters.__new__(RobotParameters)
+    wheel = SimpleNamespace(prim_path="/r/w", body_name="wheel",
+                            get_position_orientation=lambda: (np.array([0., 0., .08]), None))
+    params.robot = SimpleNamespace(prim_path="/r", scene=SimpleNamespace(idx=0), links={"wheel": wheel},
+        floor_touching_base_link_names=["wheel"], get_position_orientation=lambda: (None, [0, 0, 0, 1]))
+    params.backend = SimpleNamespace(steps=0, og=SimpleNamespace(sim=SimpleNamespace(get_physics_dt=lambda: .01)))
+    pairs = {(wheel.prim_path, "a")}
+    counts = np.array([[1, 1]])
+    view = SimpleNamespace(get_contact_data=lambda dt: (None, np.array([[0, 0, 0], [.08, 0, .08]]),
+        np.array([[0, 0, 1], [-1, 0, 0]]), None, counts, np.array([[0, 1]])))
+    api = SimpleNamespace(get_contact_pairs=lambda *a, **k: pairs, _CONTACT_VIEW={0: view},
+                          _PATH_TO_ROW_IDX={0: {wheel.prim_path: 0}}, _PATH_TO_COL_IDX={0: {"a": 0, "b": 1}})
+    monkeypatch.setitem(sys.modules, "omnigibson.utils.usd_utils", SimpleNamespace(RigidContactAPI=api))
+    monitor = TravelContactMonitor(params, params.robot)
+    assert not monitor.initial
+    pairs.add((wheel.prim_path, "b"))
+    with pytest.raises(SkillError, match="wheel"):
+        monitor.check()
+    counts[0, 1] = 0
+    with pytest.raises(SkillError, match="wheel"):
+        monitor.check()
 
 
 def test_pad_jacobian_uses_native_inertial_origin_and_preserves_finger_slide():

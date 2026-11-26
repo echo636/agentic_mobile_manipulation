@@ -91,6 +91,22 @@ class GripEvidence:
                 "max_wrist_rise_during_contact_m": self.max_rise}
 
 
+DRIVE_UPRIGHT_COS = math.cos(math.radians(12.))
+
+
+def supports_wheel(hub, points, normals):
+    """All touch normals point up within the drive envelope and meet the wheel underneath."""
+    if not points or len(points) != len(normals):
+        return False
+    for point, normal in zip(points, normals, strict=True):
+        below_hub = [a - b for a, b in zip(hub, point, strict=True)]
+        for direction in (below_hub, normal):
+            length = math.hypot(*direction)
+            if not (length > 0 and direction[2] / length >= DRIVE_UPRIGHT_COS):
+                return False
+    return True
+
+
 class TravelContactMonitor:
     def __init__(self, parameters, robot):
         self.parameters = parameters
@@ -99,12 +115,12 @@ class TravelContactMonitor:
         self.initial = self.contacts()
 
     def contacts(self):
-        return self.parameters._contact_names(self.parameters.link_paths, current_only=False)
+        return self.parameters.drive_contact_links()
 
     def check(self):
         q = self.robot.get_position_orientation()[1]
         up = 1. - 2. * (float(q[0])**2 + float(q[1])**2)
-        if up < math.cos(math.radians(12.)):
+        if up < DRIVE_UPRIGHT_COS:
             raise SkillError("navigation_unstable", "Body tilt exceeds the driving envelope")
         contacts = self.contacts()
         new = contacts - self.initial

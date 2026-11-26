@@ -126,12 +126,46 @@ class RobotParameters:
     def link_paths(self):
         return {link.prim_path: link.body_name for link in self.robot.links.values()}
 
-    def _contact_names(self, paths, *, current_only):
+    def _external_contact_pairs(self, paths, *, current_only):
         from omnigibson.utils.usd_utils import RigidContactAPI
         pairs = RigidContactAPI.get_contact_pairs(self.robot.scene.idx, set(paths),
                                                   with_set=None, current_only=current_only)
         root = self.robot.prim_path.rstrip("/")
-        return {paths[path] for path, other in pairs if other != root and not other.startswith(root + "/")}
+        return [(path, other) for path, other in pairs if other != root and not other.startswith(root + "/")]
+
+    def _contact_names(self, paths, *, current_only):
+        return {paths[path] for path, _ in self._external_contact_pairs(paths, current_only=current_only)}
+
+    def drive_contact_links(self):
+        """Return external touches except upward support under calibrated wheel hubs."""
+        from omnigibson.utils.usd_utils import RigidContactAPI
+        from .navigation.sensor_motor import supports_wheel
+
+        paths = self.link_paths
+        wheels = self.robot.floor_touching_base_link_names
+        pairs = self._external_contact_pairs(paths, current_only=False)
+        contacts = {paths[path] for path, _ in pairs if paths[path] not in wheels}
+        wheel_pairs = [(path, other) for path, other in pairs if paths[path] in wheels]
+        if not wheel_pairs:
+            return contacts
+        scene = self.robot.scene.idx
+        # Collider handles only select tactile samples. Names, classes and poses of other bodies
+        # are never used to classify a contact or exposed to the motor.
+        view = RigidContactAPI._CONTACT_VIEW[scene]
+        _, points, normals, _, counts, starts = view.get_contact_data(dt=self.backend.og.sim.get_physics_dt())
+        for path, other in wheel_pairs:
+            link = paths[path]
+            row = RigidContactAPI._PATH_TO_ROW_IDX[scene][path]
+            col = RigidContactAPI._PATH_TO_COL_IDX[scene][other]
+            count, start = int(counts[row, col]), int(starts[row, col])
+            end = start + count
+            if count <= 0 or start < 0 or end > min(len(points), len(normals)):
+                contacts.add(link)
+                continue
+            hub = self.robot.links[link].get_position_orientation()[0].tolist()
+            if not supports_wheel(hub, points[start:end].tolist(), normals[start:end].tolist()):
+                contacts.add(link)
+        return contacts
 
     def touching_fingers(self):
         """External finger contacts anywhere in the last control tick."""

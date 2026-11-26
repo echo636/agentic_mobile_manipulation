@@ -34,6 +34,20 @@ def test_loaded_wrist_profile_tracks_short_rotation_across_pi_and_preserves_endp
     assert torch.equal(smooth_wrist_reference(start, goal, 1)[0], goal)
 
 
+def test_wheel_support_requires_every_touch_under_hub_with_upward_normal():
+    from manipulation_agent.executors.navigation.sensor_motor import supports_wheel
+
+    hub = [0., 0., .08]
+    floor = [.0005, -.0006, .0036]
+    up = [0., 0., 1.]
+    assert supports_wheel(hub, [floor], [up])
+    assert not supports_wheel(hub, [floor, [.075, 0., .08]], [up, [-1., 0., 0.]])
+    assert not supports_wheel(hub, [[.075, 0., .075]], [up])
+    assert not supports_wheel(hub, [floor], [[0., 0., -1.]])
+    assert not supports_wheel(hub, [floor], [[float("nan"), 0., 1.]])
+    assert not supports_wheel(hub, [], [])
+
+
 def test_original_click_stays_in_odometry_through_a_turn_and_a_forward_drive():
     calibration = dict(size_px=[3, 3], K_px=[[5, 0, 1.5], [0, 5, 1.5], [0, 0, 1]],
                        origin_base_m=[.1, 0, 1.], optical_to_base_rotation=[[0,0,1],[-1,0,0],[0,-1,0]])
