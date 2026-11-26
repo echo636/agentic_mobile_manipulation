@@ -423,6 +423,8 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                         if evidence["state"] != "no_opposed_contact"}
             return _held_objects(backend.robot)
         initial_objects = occupied() if whole_body and check_grip else None
+        initial_lift_contacts = ({h for h, v in arm.parameters.hands_holding().items() if v}
+                                 if sensor_motor and primitive == "grasp" else set())
         geometry = None
         initial_feedback = None
         thread_options = {"whole_body": whole_body, "joints_only": joints_only}
@@ -543,6 +545,11 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                             holding = occupied()
                             if primitive == "grasp":
                                 confirmed = holding > initial_objects
+                                if sensor_motor and holding == initial_objects:
+                                    # A fresh grasp session can start with the pads already touching.
+                                    # Lifting with that hand provides new evidence without adding a hand.
+                                    lifted = {h for h, v in arm.parameters.hands_holding().items() if v}
+                                    confirmed = lifted > initial_lift_contacts
                             elif target is None:
                                 confirmed = not holding
                             else:

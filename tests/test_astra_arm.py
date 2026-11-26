@@ -157,6 +157,35 @@ def test_motor_assigns_both_hands_within_one_parent_action(tmp_path, monkeypatch
     h.backend._ground.assert_not_called()
 
 
+def test_new_sensor_session_can_finish_lifting_a_previously_contacted_item(tmp_path, monkeypatch):
+    h = harness(tmp_path, TwoHandFixture)
+    backend, arm = h.backend, h.backend.joint_arm
+    backend.astra_native_ik = backend.astra_sensor_motor = True
+    evidence = {"left": {"state": "contact_only"}, "right": {"state": "no_opposed_contact"}}
+    arm.parameters.grip_evidence = lambda: evidence
+    arm.parameters.hands_holding = lambda: {hand: v["state"] == "contact_through_lift" for hand, v in evidence.items()}
+    arm.command_limits = arm.limits
+    arm.measure = lambda: {"base": {"position_odom_m": [0, 0, 0], "quaternion_odom_xyzw": [0, 0, 0, 1]}}
+    def lift(command):
+        evidence["left"] = {"state": "contact_through_lift"}
+        backend.steps += command["ticks"]
+    arm.move = lift
+    done = {**DONE, "base_delta": None, "wrist_poses": []}
+    commands = iter([done, {**whole_body_move(), "wrist_poses": []}, done])
+    observations = []
+    @contextmanager
+    def thread(deadline, **options):
+        assert options["sensor_motor"]
+        def decide(obs, images):
+            observations.append(obs)
+            return next(commands)
+        yield SimpleNamespace(decide=decide, thread_id="fixture", pid=1)
+    monkeypatch.setattr(arm_control, "start_arm_thread", thread)
+    result = visual_action(h, "grasp", "secure-in-contact")
+    assert result["ok"] and result["robot"]["hands_holding"]["left"]
+    assert "unconfirmed" in observations[1]["motion_feedback"]
+
+
 def test_public_two_hand_grasp_and_selective_release(tmp_path, monkeypatch):
     h = harness(tmp_path, TwoHandFixture)
     done = {**DONE, "base_delta": None}
