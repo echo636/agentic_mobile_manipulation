@@ -620,6 +620,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                         if exc.code not in {"navigation_obstructed", "navigation_unstable"}:
                             raise
                         feedback = {"motion_stopped": str(exc), "steps_executed": backend.steps - monitor.start_step}
+                        motor_feedback["last_drive_stop"] = {"sim_step": backend.steps, "code": exc.code, **feedback}
                         record("drive_stopped", feedback=feedback)
                 else:
                     feedback = arm.move(command)

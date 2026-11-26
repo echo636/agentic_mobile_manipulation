@@ -220,6 +220,8 @@ def test_manipulation_base_adjustment_reports_new_chassis_contact(tmp_path, monk
     assert result["error"]["code"] == "arm_blocked"
     feedback = observations[1]["motion_feedback"]
     assert feedback["steps_executed"] == 1 and "chassis" in feedback["motion_stopped"]
+    assert result["error"]["motor_feedback"]["last_drive_stop"] == {
+        "sim_step": 1, "code": "navigation_obstructed", **feedback}
 
 
 def test_public_two_hand_grasp_and_selective_release(tmp_path, monkeypatch):
