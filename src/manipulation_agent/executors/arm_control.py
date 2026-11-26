@@ -339,6 +339,16 @@ def _held_objects(robot):
     return {obj for obj in transport_grasps(robot).values() if obj is not None}
 
 
+def probe_motor_depth(command, backend):
+    from ..observations.motor_cameras import click_geometry
+    target = {k: v for k, v in command.items() if k != "decision"}
+    _check_rgb_point(target)
+    if target["image_ref"] not in {frame["image_ref"] for frame in backend.arm_images}:
+        raise ValueError("Use a current head or wrist image_ref")
+    _, point = click_geometry(target, backend.current_frames, allow_depth=True)
+    return {**target, "surface_base_m": None if point is None else point.tolist()}
+
+
 def execute_arm_action(backend, primitive, target, max_steps, options):
     arm = backend.joint_arm
     whole_body = getattr(backend, "astra_control_scope", "left-arm") == "whole-body"
@@ -385,6 +395,8 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
         native_ik = getattr(backend, "astra_native_ik", False)
         if native_ik:
             thread_options["native_ik"] = True
+        if sensor_motor:
+            thread_options["sensor_motor"] = True
         if getattr(backend, "astra_roboharness", False):
             from .roboharness_motor import RoboHarnessMotor
             if backend.roboharness_motor is None:
@@ -444,6 +456,13 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                     record("model_turn", pid=agent.pid, seconds=time.monotonic() - requested_at,
                            usage=getattr(agent, "usage", None), provider_retries=getattr(agent, "provider_retries", 0))
                 backend.deadline.check()
+                if sensor_motor and isinstance(command, dict) and command.get("decision") == "probe_depth":
+                    try:
+                        feedback = {"pixel_measurement": probe_motor_depth(command, backend)}
+                    except ValueError as exc:
+                        feedback = {"rejected_command": str(exc), "motion_executed": False}
+                    record("depth_probe", feedback=feedback)
+                    continue
                 if geometry is not None and isinstance(command, dict) and command.get("decision") in ROBOHARNESS_COMMANDS:
                     tool = command["decision"]
                     record("geometry_request", command=command)

@@ -239,7 +239,12 @@ class VisionHarness:
                 time.monotonic()-self.agent_steps_exhausted_at>=FINISH_GRACE_SECONDS)
 
     def _public_hand_state(self):
-        """Robot's own gripper proprioception ('empty' or 'holding_item'), zero object identity."""
+        """Anonymous hand feedback for the optional action and memory summaries."""
+        if getattr(self.backend, 'astra_sensor_motor', False):
+            states = {v['state'] for v in self.backend.joint_arm.parameters.grip_evidence().values()}
+            if 'contact_through_lift' in states:
+                return 'holding_item'
+            return 'contact_only' if 'contact_only' in states else 'empty'
         getter = getattr(self.backend, '_get_held', None)
         if getter is None:
             return None

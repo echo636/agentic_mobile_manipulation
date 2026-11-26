@@ -226,13 +226,20 @@ ROBOHARNESS_SCHEMA = {"type": "object", "additionalProperties": False, "required
                           _workspace_tool_schema(k, v) for k, v in ROBOHARNESS_COMMANDS.items()]]}}}
 
 
-def unpack_roboharness_command(result):
+PROBE_DEPTH_SCHEMA = _geometry_command("probe_depth", {"image_ref": {"type": "string"},
+                                                      "point": _vector_schema(2)})
+SENSOR_MOTOR_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["command"],
+                       "properties": {"command": {"anyOf": [NATIVE_IK_SCHEMA,
+                           _workspace_tool_schema("probe_depth", PROBE_DEPTH_SCHEMA)]}}}
+
+
+def unpack_roboharness_command(result, *, allowed=ROBOHARNESS_COMMANDS):
     command = result["command"]
     if "decision" in command:
         return command
     (name, arguments), = command.items()
-    if name not in ROBOHARNESS_COMMANDS or not isinstance(arguments, dict):
-        raise ValueError("Unknown RoboHarness command")
+    if name not in allowed or not isinstance(arguments, dict):
+        raise ValueError("Unknown motor command")
     return {**arguments, "decision": name}
 
 
@@ -249,7 +256,7 @@ PROVIDER_RETRY_DELAYS = (30, 60)
 
 
 class ArmThread:
-    def __init__(self, directory, deadline, *, whole_body=False, joints_only=False, roboharness=False, native_ik=False):
+    def __init__(self, directory, deadline, *, whole_body=False, joints_only=False, roboharness=False, native_ik=False, sensor_motor=False):
         self.directory = directory
         self.deadline = deadline
         self.thread_id = None
@@ -263,6 +270,12 @@ class ArmThread:
                                     else (WHOLE_BODY_SCHEMA, WHOLE_BODY_INSTRUCTIONS))
         if native_ik:
             schema, instructions = NATIVE_IK_SCHEMA, NATIVE_IK_INSTRUCTIONS
+        self.sensor_motor = sensor_motor
+        if sensor_motor:
+            schema = SENSOR_MOTOR_SCHEMA
+            instructions += (" With probe_depth, select a normalized pixel in a current head or wrist image. "
+                             "It returns that pixel's registered surface position in the current base frame. "
+                             "It consumes no simulation steps.")
         self.roboharness = roboharness
         if roboharness:
             schema, instructions = ROBOHARNESS_SCHEMA, ROBOHARNESS_INSTRUCTIONS
@@ -364,16 +377,19 @@ class ArmThread:
                     raise ArmClientError(f"Codex arm turn failed (exit {proc.returncode})")
             try:
                 result = json.loads(answer.read_text())
+                if self.sensor_motor:
+                    return unpack_roboharness_command(result, allowed=("probe_depth",))
                 return unpack_roboharness_command(result) if self.roboharness else result
             except (ValueError, TypeError, KeyError) as exc:
                 raise ArmClientError("Codex returned an invalid motor command") from exc
 
 
 @contextmanager
-def start_arm_thread(deadline, *, whole_body=False, joints_only=False, roboharness=False, native_ik=False):
+def start_arm_thread(deadline, *, whole_body=False, joints_only=False, roboharness=False, native_ik=False, sensor_motor=False):
     with tempfile.TemporaryDirectory(prefix="manip-arm-") as directory:
         try:
-            agent = ArmThread(Path(directory), deadline, whole_body=whole_body, joints_only=joints_only, roboharness=roboharness, native_ik=native_ik)
+            agent = ArmThread(Path(directory), deadline, whole_body=whole_body, joints_only=joints_only,
+                              roboharness=roboharness, native_ik=native_ik, sensor_motor=sensor_motor)
         except (OSError, ValueError) as exc:
             raise ArmClientError("Could not prepare the Codex arm client") from exc
         yield agent

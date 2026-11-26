@@ -47,6 +47,33 @@ def test_original_depth_available_outside_all_motor_views():
     assert "clicked_surface_at_capture_base_m" not in bearing
 
 
+def test_depth_probe_accepts_only_current_motor_views_and_returns_a_surface():
+    from manipulation_agent.clients.astra_arm import unpack_roboharness_command
+
+    frame = dict(calibration=dict(size_px=[3, 3], K_px=np.eye(3), origin_base_m=[0, 0, 0],
+                                  optical_to_base_rotation=np.eye(3)), depth_linear=np.ones((3, 3)))
+    backend = SimpleNamespace(arm_images=[{"image_ref": "wrist2"}],
+                              current_frames={"wrist2": frame, "parent": frame}, steps=7)
+    query = {"image_ref": "wrist2", "point": [.5, .5]}
+    command = unpack_roboharness_command({"command": {"probe_depth": query}}, allowed=("probe_depth",))
+    assert arm_control.probe_motor_depth(command, backend) == {**query, "surface_base_m": [1.5, 1.5, 1.]}
+    assert backend.steps == 7
+    for ref in ("parent", "old_wrist"):
+        with pytest.raises(ValueError, match="current"):
+            arm_control.probe_motor_depth({**command, "image_ref": ref}, backend)
+
+
+def test_sensor_summary_uses_only_physical_hand_readings():
+    from manipulation_agent.runtime.vision_harness import VisionHarness
+    sample = {"right": {"state": "contact_only"}}
+    arm = SimpleNamespace(parameters=SimpleNamespace(grip_evidence=lambda: sample))
+    harness = SimpleNamespace(backend=SimpleNamespace(astra_sensor_motor=True, joint_arm=arm,
+                                                      _get_held=Mock(side_effect=AssertionError)))
+    assert VisionHarness._public_hand_state(harness) == "contact_only"
+    sample["right"]["state"] = "contact_through_lift"
+    assert VisionHarness._public_hand_state(harness) == "holding_item"
+
+
 def test_lift_evidence_resets_on_contact_loss_and_regrasp():
     history = GripEvidence()
     assert history.sample(10, .08, True, .12)["state"] == "contact_only"
