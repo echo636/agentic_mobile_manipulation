@@ -600,7 +600,7 @@ def execute_arm_action(backend, primitive, target, max_steps, options):
                         feedback = {"error": str(exc)}
                         continue
                     feedback = arm.move(command, servo=servo, goals=goals)
-                elif travel is not None and command.get("base_delta") and any(command["base_delta"].values()):
+                elif sensor_motor and any((command.get("base_delta") or {}).values()):
                     from .navigation.sensor_motor import TravelContactMonitor
                     monitor = TravelContactMonitor(arm.parameters, backend.robot)
                     try:

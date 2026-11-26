@@ -186,6 +186,43 @@ def test_new_sensor_session_can_finish_lifting_a_previously_contacted_item(tmp_p
     assert "unconfirmed" in observations[1]["motion_feedback"]
 
 
+def test_manipulation_base_adjustment_reports_new_chassis_contact(tmp_path, monkeypatch):
+    h = harness(tmp_path, TwoHandFixture)
+    backend, arm = h.backend, h.backend.joint_arm
+    backend.astra_native_ik = backend.astra_sensor_motor = True
+    arm.command_limits = arm.limits
+    arm.parameters.backend = backend
+    arm.parameters.link_paths = {"base": "chassis"}
+    arm.parameters.grip_evidence = lambda: {hand: {"state": "no_opposed_contact"} for hand in backend.items}
+    arm.parameters._contact_names = lambda paths, current_only: {"chassis"} if backend.steps else set()
+    backend.robot.get_position_orientation = lambda: ([0, 0, 0], [0, 0, 0, 1])
+    arm.measure = lambda: {"base": {"position_odom_m": [0, 0, 0], "quaternion_odom_xyzw": [0, 0, 0, 1]}}
+
+    def drive(command, *, after_base_step=None):
+        for _ in range(command["ticks"]):
+            backend.steps += 1
+            if after_base_step is not None:
+                after_base_step()
+    arm.move = drive
+    observations = []
+    commands = iter([
+        {**whole_body_move(), "wrist_poses": [], "base_delta": {"forward_m": .05, "left_m": 0, "yaw_rad": 0}},
+        {**DONE, "decision": "blocked", "base_delta": None, "wrist_poses": []},
+    ])
+
+    @contextmanager
+    def thread(deadline, **options):
+        def decide(obs, images):
+            observations.append(obs)
+            return next(commands)
+        yield SimpleNamespace(decide=decide, thread_id="fixture", pid=1)
+    monkeypatch.setattr(arm_control, "start_arm_thread", thread)
+    result = visual_action(h, "toggle_on", "drive-during-press")
+    assert result["error"]["code"] == "arm_blocked"
+    feedback = observations[1]["motion_feedback"]
+    assert feedback["steps_executed"] == 1 and "chassis" in feedback["motion_stopped"]
+
+
 def test_public_two_hand_grasp_and_selective_release(tmp_path, monkeypatch):
     h = harness(tmp_path, TwoHandFixture)
     done = {**DONE, "base_delta": None}
