@@ -154,3 +154,22 @@ def test_public_dispatch_requires_motor_even_without_a_scene(primitive, monkeypa
     target = {"image_ref":"rgb", "point":[.5,.4]} if primitive != "look" else None
     assert RGBBackend._execute_visual(backend, primitive, target, 200) == motor.return_value
     motor.assert_called_once_with(backend, primitive, target, 200, {})
+
+
+def test_loaded_palm_matches_only_the_stationary_inner_patch_of_the_same_grip():
+    from manipulation_agent.executors.navigation.sensor_motor import PalmPressurePatch
+
+    pads = [[0, -.04, -.08], [0, .04, -.08]]
+    def patch(points=((0., 0., 0.),), normals=((0., 0., 1.),), forces=(1.,), grip=17):
+        return PalmPressurePatch.from_samples(grip, pads, points, normals, forces)
+
+    reference = patch()
+    assert reference.matches(patch(points=[[.003, 0, 0]], forces=[1.2]))
+    assert not reference.matches(patch(grip=18))
+    assert not reference.matches(patch(forces=[3.]))
+    assert not reference.matches(patch(points=[[.003, 0, 0], [.009, 0, 0]],
+                                       normals=[[0, 0, 1]] * 2, forces=[.5, .5]))
+    assert not reference.matches(patch(normals=[[.23, 0, .97]]))
+    for unknown in (patch(points=[[0, .03, 0]]), patch(normals=[[0, 0, -1]]),
+                    patch(normals=[[1, 0, 0]]), patch(forces=[]), patch(forces=[np.nan])):
+        assert unknown is None and not reference.matches(unknown)

@@ -136,34 +136,93 @@ class RobotParameters:
     def _contact_names(self, paths, *, current_only):
         return {paths[path] for path, _ in self._external_contact_pairs(paths, current_only=current_only)}
 
-    def drive_contact_links(self):
-        """Return external touches except upward support under calibrated wheel hubs."""
-        from omnigibson.utils.usd_utils import RigidContactAPI
-        from .navigation.sensor_motor import supports_wheel
+    @cached_property
+    def palm_links(self):
+        robot = self.robot
+        return {name: hand for hand in robot.arm_names for name in robot.gripper_link_names[hand]
+                if name not in robot.finger_link_names[hand]}
 
-        paths = self.link_paths
-        wheels = self.robot.floor_touching_base_link_names
-        pairs = self._external_contact_pairs(paths, current_only=False)
-        contacts = {paths[path] for path, _ in pairs if paths[path] not in wheels}
-        wheel_pairs = [(path, other) for path, other in pairs if paths[path] in wheels]
-        if not wheel_pairs:
-            return contacts
+    @cached_property
+    def stationary_palm_patches(self):
+        return {}
+
+    def _tactile_samples(self, pairs):
+        from omnigibson.utils.usd_utils import RigidContactAPI
         scene = self.robot.scene.idx
-        # Collider handles only select tactile samples. Names, classes and poses of other bodies
-        # are never used to classify a contact or exposed to the motor.
         view = RigidContactAPI._CONTACT_VIEW[scene]
-        _, points, normals, _, counts, starts = view.get_contact_data(dt=self.backend.og.sim.get_physics_dt())
-        for path, other in wheel_pairs:
-            link = paths[path]
+        forces, points, normals, _, counts, starts = view.get_contact_data(dt=self.backend.og.sim.get_physics_dt())
+        # Collider handles select tactile samples only. Group by robot link before comparing forces.
+        samples = {}
+        for path, other in pairs:
+            link = self.link_paths[path]
             row = RigidContactAPI._PATH_TO_ROW_IDX[scene][path]
             col = RigidContactAPI._PATH_TO_COL_IDX[scene][other]
             count, start = int(counts[row, col]), int(starts[row, col])
             end = start + count
             if count <= 0 or start < 0 or end > min(len(points), len(normals)):
-                contacts.add(link)
+                samples[link] = None
                 continue
-            hub = self.robot.links[link].get_position_orientation()[0].tolist()
-            if not supports_wheel(hub, points[start:end].tolist(), normals[start:end].tolist()):
+            sample = samples.setdefault(link, ([], [], []))
+            if sample is not None:
+                sample[0].extend(points[start:end].tolist())
+                sample[1].extend(normals[start:end].tolist())
+                if forces is not None and end <= len(forces):
+                    sample[2].extend(forces[start:end].tolist())
+        return samples
+
+    def _palm_patch(self, link, sample, evidence):
+        from .hand_servo import world_frame
+        from .navigation.sensor_motor import PalmPressurePatch
+        import numpy as np
+        hand = self.palm_links[link]
+        if not sample or evidence[hand]["state"] != "contact_through_lift":
+            return None
+        origin, rotation = world_frame(self.robot.links[link])
+        origin = origin.tolist()
+        rotation = np.asarray(rotation.tolist())
+        pads = [self.hand_sites.site_position(hand, site).tolist() for site in ("finger1", "finger2")]
+        points, normals, forces = sample
+        return PalmPressurePatch.from_samples(evidence[hand]["contact_start_step"],
+            (np.asarray(pads) - origin) @ rotation, (np.asarray(points) - origin) @ rotation,
+            np.asarray(normals) @ rotation, forces)
+
+    def sample_stationary_palms(self):
+        evidence = self.grip_evidence()
+        candidates = {link: hand for link, hand in self.palm_links.items()
+                      if evidence[hand]["state"] == "contact_through_lift"
+                      and (link not in self.stationary_palm_patches or
+                           self.stationary_palm_patches[link].grip_start != evidence[hand]["contact_start_step"])}
+        if not candidates:
+            return
+        paths = {self.robot.links[n].prim_path for n in candidates}
+        pairs = self._external_contact_pairs(paths, current_only=True)
+        if not pairs:
+            return
+        for link, sample in self._tactile_samples(pairs).items():
+            palm = self.robot.links[link]
+            if float(palm.get_linear_velocity().norm()) > .015 or float(palm.get_angular_velocity().norm()) > .1:
+                continue
+            patch = self._palm_patch(link, sample, evidence)
+            if patch is not None:
+                self.stationary_palm_patches[link] = patch
+
+    def drive_contact_links(self):
+        """Exclude wheel support and a matching pressure patch from the same sustained grip."""
+        from .navigation.sensor_motor import supports_wheel
+        paths = self.link_paths
+        wheels = self.robot.floor_touching_base_link_names
+        references = self.stationary_palm_patches
+        pairs = self._external_contact_pairs(paths, current_only=False)
+        classified = [(p, other) for p, other in pairs if paths[p] in wheels or paths[p] in references]
+        contacts = {paths[p] for p, _ in pairs if paths[p] not in wheels and paths[p] not in references}
+        if classified:
+            for link, sample in self._tactile_samples(classified).items():
+                if link in wheels:
+                    hub = self.robot.links[link].get_position_orientation()[0].tolist()
+                    if sample and supports_wheel(hub, sample[0], sample[1]):
+                        continue
+                elif references[link].matches(self._palm_patch(link, sample, self.grip_evidence())):
+                    continue
                 contacts.add(link)
         return contacts
 

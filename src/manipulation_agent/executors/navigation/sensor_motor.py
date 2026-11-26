@@ -107,6 +107,48 @@ def supports_wheel(hub, points, normals):
     return True
 
 
+class PalmPressurePatch:
+    """Tactile reference measured on a stationary, loaded palm, in its own frame."""
+    def __init__(self, grip_start, points, normals, force):
+        self.grip_start = grip_start
+        self.points = points
+        self.normals = normals
+        self.force = force
+
+    @classmethod
+    def from_samples(cls, grip_start, pad_positions, points, normals, forces):
+        if not len(points) or len(points) != len(normals) or len(points) != len(forces):
+            return None
+        pads = np.asarray(pad_positions, dtype=float)
+        points = np.asarray(points, dtype=float)
+        normals = np.asarray(normals, dtype=float)
+        force = float(np.abs(forces).sum())
+        mid = pads.mean(axis=0)
+        depth, opening = np.linalg.norm(mid), np.linalg.norm(pads[0] - pads[1])
+        if not (np.isfinite(force) and force > 0 and depth > 0 and opening > 0):
+            return None
+        toward_pads = mid / depth
+        # Restrict the reference to the central, inward-facing part of the palm.
+        # A side swipe, back-of-hand touch or missing taxel can never establish a reference.
+        radial = points - np.outer(points @ toward_pads, toward_pads)
+        lengths = np.linalg.norm(normals, axis=1)
+        if not (np.all(lengths > 0) and np.all(np.linalg.norm(radial, axis=1) < opening / 4)
+                and np.all(np.abs(points @ toward_pads) < depth / 4)):
+            return None
+        normals = normals / lengths[:, None]
+        if not np.all(normals @ -toward_pads >= math.cos(math.radians(15))):
+            return None
+        return cls(grip_start, points, normals, force)
+
+    def matches(self, current):
+        if (current is None or current.grip_start != self.grip_start
+                or current.force > self.force + max(.5, .25 * self.force)):
+            return False
+        separation = np.linalg.norm(current.points[:, None] - self.points, axis=2)
+        alignment = current.normals @ self.normals.T
+        return bool(np.all(np.any((separation <= .004) & (alignment >= math.cos(math.radians(10))), axis=1)))
+
+
 class TravelContactMonitor:
     def __init__(self, parameters, robot):
         self.parameters = parameters

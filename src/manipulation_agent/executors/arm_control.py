@@ -230,6 +230,8 @@ class JointArm:
             base_start = list(prev_base)
             dt = self.backend.og.sim.get_sim_step_dt()
             duration = base_move_duration(prev_base, goal, command["ticks"] * dt)
+        stationary_hold = (getattr(self.backend, "astra_sensor_motor", False) and not track_base
+                           and not named and not command.get("wrist_poses") and not goals)
         distance = turn = 0.
         touches = {}
         wrist_goals = None
@@ -292,6 +294,8 @@ class JointArm:
                 step_before = self.backend.steps
                 try:
                     self.backend._step(action)
+                    if stationary_hold:
+                        self.parameters.sample_stationary_palms()
                     if self.parameters is not None:
                         for name in self.parameters.touching_fingers():
                             contact = touches.setdefault(name, {"first_tick": tick + 1, "ticks": 0})
