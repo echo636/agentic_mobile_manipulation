@@ -16,7 +16,7 @@ The shared delivery chest is at home. Fulfill every line; minimize time until al
 Only the listed operation IDs exist. A start visits its named furnace and loads all the posted raw
 material and fuel. A collect visits its named station and picks up the posted products (waiting
 for readiness if necessary). A deliver deposits those products at home. Furnaces run while the
-player is elsewhere. One smelt takes 10 seconds per item. The player can carry both orders.
+player is elsewhere. One smelt takes 10 seconds per item. The requested products fit together in the player inventory.
 Build the task graph from the observed order. For each operation return its location, direct
 physical prerequisites, active interaction duration (use 0.5 seconds excluding walking and
 waiting), and any background processing time after it returns. Locations are 'home' and the
