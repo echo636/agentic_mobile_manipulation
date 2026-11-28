@@ -11,6 +11,12 @@ from pathlib import Path
 from .types import ParsedEvents
 
 
+def sticky_route_unavailable(message):
+    return ('OPENAI_PERMANENT_STICKY_ACCOUNT_UNAVAILABLE' in message
+            and not any(marker in message for marker in ('401 Unauthorized', '403 Forbidden',
+                                                         'refresh token was revoked')))
+
+
 def rate_limit_error(events):
     """Resume only after the latest terminal provider failure is transient."""
     terminal = next((event for event in reversed(events)

@@ -15,7 +15,7 @@ import tomllib
 from uuid import UUID
 
 from .codex import CodexAdapter
-from .events import rate_limit_error
+from .events import rate_limit_error, sticky_route_unavailable
 from .types import ClientConfig
 from ..observations.motor_cameras import MOTOR_CAMERA_PATHS
 
@@ -255,6 +255,24 @@ def unpack_roboharness_command(result, *, allowed=ROBOHARNESS_COMMANDS):
 class ArmClientError(RuntimeError):
     """Model client failure without raw provider payloads."""
 
+    def __init__(self, message, *, category="arm_client", exit_code=None):
+        super().__init__(message)
+        self.category = category
+        self.exit_code = exit_code
+
+
+def motor_error_record(exc):
+    """Private diagnostics. Exception messages can contain prompts, URLs or credentials."""
+    cause = exc
+    while cause is not None and not isinstance(cause, OSError):
+        cause = cause.__cause__
+    return {
+        "error_type": type(exc).__name__,
+        "category": getattr(exc, "category", "os_error" if isinstance(cause, OSError) else "motor_service"),
+        "errno": cause.errno if cause is not None else None,
+        "exit_code": getattr(exc, "exit_code", None),
+    }
+
 
 class _TransientArmError(ArmClientError):
     """The native CLI reported a temporary provider failure."""
@@ -289,7 +307,10 @@ class ArmThread:
                              "With include_trunk=false it holds the trunk fixed. With true it also returns "
                              "trunk targets for each solved waypoint of the selected hand. The trunk is shared "
                              "by both arms. It reports joint margins at solved waypoints. Neither "
-                             "query moves the robot. Collision, contact and load are observed during execution.")
+                             "query moves the robot. Collision, contact and load are observed during execution. "
+                             "For base moves, base_reference_fraction reports the fraction of the requested "
+                             "displacement scheduled in these ticks; base_reference_ticks is the full profile "
+                             "duration in ticks. The remaining displacement is measured by odometry.")
         self.roboharness = roboharness
         if roboharness:
             schema, instructions = ROBOHARNESS_SCHEMA, ROBOHARNESS_INSTRUCTIONS
@@ -384,18 +405,26 @@ class ArmThread:
                             self.usage = {k: v for k, v in event["usage"].items()
                                           if k.endswith("tokens") and type(v) is int}
                 except (KeyError, TypeError, ValueError) as exc:
-                    raise ArmClientError("Invalid Codex CLI event") from exc
-                if proc.returncode and rate_limit_error([terminal]):
-                    raise _TransientArmError("Codex arm turn interrupted by the model service")
+                    raise ArmClientError("Invalid Codex CLI event", category="invalid_event") from exc
+                if proc.returncode and terminal.get("type") == "turn.failed":
+                    message = str(terminal.get("message") or terminal.get("error") or "")
+                    if sticky_route_unavailable(message):
+                        raise ArmClientError("Motor model route unavailable", category="provider_sticky_route",
+                                             exit_code=proc.returncode)
+                    if rate_limit_error([terminal]):
+                        raise _TransientArmError("Codex arm turn interrupted by the model service",
+                                                 category="provider_transient", exit_code=proc.returncode)
                 if proc.returncode or not self.thread_id or not answer.is_file():
-                    raise ArmClientError(f"Codex arm turn failed (exit {proc.returncode})")
+                    raise ArmClientError(f"Codex arm turn failed (exit {proc.returncode})",
+                                         category="cli_exit" if proc.returncode else "missing_result",
+                                         exit_code=proc.returncode)
             try:
                 result = json.loads(answer.read_text())
                 if self.sensor_motor:
                     return unpack_roboharness_command(result, allowed=SENSOR_QUERIES)
                 return unpack_roboharness_command(result) if self.roboharness else result
             except (ValueError, TypeError, KeyError) as exc:
-                raise ArmClientError("Codex returned an invalid motor command") from exc
+                raise ArmClientError("Codex returned an invalid motor command", category="invalid_command") from exc
 
 
 @contextmanager

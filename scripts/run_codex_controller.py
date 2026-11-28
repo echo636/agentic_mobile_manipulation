@@ -23,7 +23,7 @@ if _SRC_ROOT not in sys.path:
 from manipulation_agent.observations.motor_cameras import MOTOR_CAMERA_PATHS
 from manipulation_agent.task_objective import with_scoring_objective
 from manipulation_agent.clients import ClientConfig, get_adapter
-from manipulation_agent.clients.events import rate_limit_error, write_derived_events
+from manipulation_agent.clients.events import rate_limit_error, sticky_route_unavailable, write_derived_events
 
 from manipulation_agent.tools import tool_specs
 from manipulation_agent.tools.intent import PROTOCOL as INTENT_PROTOCOL, LEGACY_PROTOCOL
@@ -169,9 +169,7 @@ def provider_recovery_mode(events, *, resumes, forks, max_resumes, max_forks):
     if not terminal or terminal.get('type') != 'turn.failed':
         return None
     message = str(terminal.get('message') or terminal.get('error') or '')
-    if (forks < max_forks and 'OPENAI_PERMANENT_STICKY_ACCOUNT_UNAVAILABLE' in message
-            and not any(value in message for value in ('401 Unauthorized', '403 Forbidden',
-                                                       'refresh token was revoked'))):
+    if forks < max_forks and sticky_route_unavailable(message):
         pending = {}
         for event in events:
             item = event.get('item') or {}

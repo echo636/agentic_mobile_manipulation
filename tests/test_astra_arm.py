@@ -502,6 +502,29 @@ def test_whole_body_moves_each_controller_and_does_not_repeat_a_base_delta():
     assert be.robot_clock.travel_m - charged == pytest.approx(math.dist(q[:2].tolist(), before[:2].tolist()))
 
 
+def test_sensor_motor_reports_short_and_full_base_profiles():
+    be, arm, q, calls = whole_body_drives()
+    be.astra_sensor_motor = True
+    base_delta = {"forward_m": 0, "left_m": 0, "yaw_rad": .6}
+    result = arm.move({"targets": [], "ticks": 10, "base_delta": base_delta})
+    assert result["base_reference_ticks"] == 45
+    assert result["base_reference_fraction"] == pytest.approx(arm_control.smoothstep(10 / 45))
+    assert q[2].item() == pytest.approx(.6 * result["base_reference_fraction"])
+    assert len(calls) == 10
+    result = arm.move({"targets": [], "ticks": 30, "base_delta": {**base_delta, "yaw_rad": -.05}})
+    assert result["base_reference_fraction"] == 1
+    assert result["base_reference_ticks"] == 30
+    assert result["base_remaining_yaw_rad"] == pytest.approx(0, abs=1e-6)
+
+
+def test_motor_error_diagnostics_exclude_provider_and_os_messages():
+    error = ArmClientError("private provider payload", category="cli_exit", exit_code=1)
+    error.__cause__ = OSError(28, "private filesystem path")
+    assert astra_arm.motor_error_record(error) == {
+        "error_type": "ArmClientError", "category": "cli_exit", "exit_code": 1, "errno": 28}
+    assert astra_arm.motor_error_record(OSError(28, "private path"))["category"] == "os_error"
+
+
 def test_timed_joint_targets_share_phase_and_hold_untargeted_fingers():
     _, arm, _, calls = whole_body_drives()
     cmd = {"decision": "move", "targets": [{"joint": "L", "position": .8}, {"joint": "R", "position": -.7},

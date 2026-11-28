@@ -323,6 +323,9 @@ class JointArm:
                                      turn_seconds=turn / TURN_RATE_RAD_S)
         feedback = {"finger_contact": touches, "ticks": command["ticks"]} if self.parameters is not None else {}
         if track_base:
+            if getattr(self.backend, "astra_sensor_motor", False):
+                feedback["base_reference_fraction"] = smoothstep(command["ticks"] * dt / duration)
+                feedback["base_reference_ticks"] = math.ceil(duration / dt - 1e-9)
             feedback["base_remaining_m"] = math.dist(prev_base[:2], goal[:2])
             feedback["base_remaining_yaw_rad"] = angle(goal[2] - prev_base[2])
         if wrist_goals is not None:
