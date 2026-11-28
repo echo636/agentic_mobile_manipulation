@@ -29,6 +29,50 @@ function inventory() {
     .map(n => [n, bot.inventory.items().filter(i => i.name === n).reduce((s, i) => s+i.count, 0)]))
 }
 
+// Cuberite 1.12 sends authoritative slots instead of vanilla transaction confirmations.
+let actionNumber = 0
+function click(window, slot, button = 0, mode = 0) {
+  const stack = window.slots[slot]
+  const item = stack ? {blockId:stack.type, itemCount:stack.count, itemDamage:stack.metadata, nbtData:stack.nbt} : {blockId:-1}
+  actionNumber = actionNumber % 32767 + 1
+  bot._client.write('window_click', {windowId:window.id, slot, mouseButton:button, mode, action:actionNumber, item})
+}
+
+function carried(window, name) {
+  return window.slots.slice(window.inventoryStart).reduce((n,s) => n+(s?.name===name ? s.count : 0),0)
+}
+
+async function transfer(block, open, window, name, count, fromPlayer, furnaceSlot) {
+  const a = fromPlayer ? window.inventoryStart : 0
+  const b = fromPlayer ? window.inventoryEnd : window.inventoryStart
+  const source = window.slots.findIndex((s,i) => i>=a && i<b && s?.name===name && s.count>=count)
+  if (source<0) throw Error('Missing stack of '+name+' x'+count)
+  const held = carried(window,name)
+  const amount = window.slots[source].count
+  if (furnaceSlot === undefined && amount === count) {
+    click(window,source,0,1) // normal shift-left-click
+  } else {
+    const dest = furnaceSlot ?? window.slots.findIndex((s,i) => !s && (fromPlayer ? i<window.inventoryStart : i>=window.inventoryStart))
+    if (dest<0 || window.slots[dest]) throw Error('No empty destination for '+name)
+    click(window,source)
+    await bot.waitForTicks(2)
+    if (amount === count) click(window,dest)
+    else {
+      for (let i=0;i<count;i++) { click(window,dest,1); await bot.waitForTicks(2) }
+      click(window,source)
+    }
+  }
+  await bot.waitForTicks(3)
+  window.close()
+  await bot.waitForTicks(2)
+  const verified = await open(block)
+  const expected = held + (fromPlayer ? -count : count)
+  if (carried(verified,name)!==expected) {
+    throw Error('Reopened window shows wrong carried count of '+name+': '+carried(verified,name)+' vs '+expected)
+  }
+  return verified
+}
+
 async function execute(step) {
   const [kind, label] = step.split('_')
   const job = order.jobs.find(j => j.station === label)
@@ -37,30 +81,26 @@ async function execute(step) {
   await bot.pathfinder.goto(new goals.GoalBlock(x, 80, 8))
   const block = bot.blockAt(new Vec3(x, 80, 9))
   if (!block) throw Error('Station is outside the loaded world')
-  const item = name => bot.registry.itemsByName[name].id
   if (kind === 'deliver' || job.skill === 'fetch') {
     if (block.name !== 'chest') throw Error('Expected a chest at the posted station')
     const chest = await bot.openContainer(block)
-    try {
-      if (kind === 'deliver') await chest.deposit(item(job.output), null, job.count)
-      else await chest.withdraw(item(job.output), null, job.count)
-    } finally { chest.close() }
+    const verified = await transfer(block,bot.openContainer,chest,job.output,job.count,kind==='deliver')
+    verified.close()
   } else {
     if (!['furnace','lit_furnace'].includes(block.name)) throw Error('Expected a furnace')
-    const furnace = await bot.openFurnace(block)
-    try {
-      if (kind === 'start') {
-        await furnace.putInput(item(job.input), null, job.count)
-        await furnace.putFuel(item('coal'), null, 1)
-      } else {
-        while ((furnace.outputItem()?.count || 0) < job.count) {
-          if (furnace.inputItem()?.name !== job.input) throw Error('Furnace has no remaining order input')
-          await bot.waitForTicks(2)
-        }
-        if (furnace.outputItem().name !== job.output) throw Error('Unexpected furnace output')
-        await furnace.takeOutput()
+    let furnace = await bot.openFurnace(block)
+    if (kind === 'start') {
+      furnace = await transfer(block,bot.openFurnace,furnace,job.input,job.count,true,0)
+      furnace = await transfer(block,bot.openFurnace,furnace,'coal',1,true,1)
+    } else {
+      while ((furnace.outputItem()?.count || 0) < job.count) {
+        if (furnace.inputItem()?.name !== job.input) throw Error('Furnace has no remaining order input')
+        await bot.waitForTicks(2)
       }
-    } finally { furnace.close() }
+      if (furnace.outputItem().name !== job.output) throw Error('Unexpected furnace output')
+      furnace = await transfer(block,bot.openFurnace,furnace,job.output,job.count,false)
+    }
+    furnace.close()
   }
   await bot.waitForTicks(2)
 }
