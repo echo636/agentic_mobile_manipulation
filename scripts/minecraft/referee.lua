@@ -28,7 +28,7 @@ local function setup(player)
     w:SetBlock(Vector3i(case.home,80,9),54,2)
     player:TeleportToCoords(case.home+0.5,80,8.5)
     prepared=true
-    LOG("MC_FIXTURE_READY")
+    LOG("MC_FIXTURE_READY floor="..w:GetBlock(case.home,79,8).." chest="..w:GetBlock(case.home,80,9))
 end
 
 local function inspect(w)

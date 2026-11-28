@@ -78,6 +78,7 @@ async function main() {
   movements.scafoldingBlocks = []
   bot.pathfinder.setMovements(movements)
   const pos = bot.entity.position
+  emit({event:'start_location', position:pos, feetColumn:[77,78,79,80,81].map(y=>bot.blockAt(new Vec3(order.home,y,8))?.name), station:bot.blockAt(new Vec3(order.home,80,9))?.name})
   if (Math.abs(pos.x-order.home-0.5)>1 || Math.abs(pos.y-80)>1 || Math.abs(pos.z-8.5)>1) throw Error('Player not at starting station')
   emit({event:'observation', inventory:inventory(), position:pos, order})
   const command = await inputs.next()
