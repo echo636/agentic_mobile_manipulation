@@ -7,7 +7,7 @@ local function setup(player)
     local w = player:GetWorld()
     for x=0,15 do
         for z=6,11 do
-            w:SetBlock(Vector3i(x,79,z),1,0)
+            w:SetBlock(Vector3i(x,79,z),5,0)
             for y=80,83 do w:SetBlock(Vector3i(x,y,z),0,0) end
         end
     end
@@ -28,7 +28,7 @@ local function setup(player)
     w:SetBlock(Vector3i(case.home,80,9),54,2)
     player:TeleportToCoords(case.home+0.5,80,8.5)
     prepared=true
-    LOG("MC_FIXTURE_READY floor="..w:GetBlock(case.home,79,8).." chest="..w:GetBlock(case.home,80,9))
+    LOG("MC_FIXTURE_READY floor="..w:GetBlock(Vector3i(case.home,79,8)).." chest="..w:GetBlock(Vector3i(case.home,80,9)))
 end
 
 local function inspect(w)
