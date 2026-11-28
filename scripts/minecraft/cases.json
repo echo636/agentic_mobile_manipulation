@@ -62,5 +62,41 @@
         "skill": "fetch"
       }
     ]
+  },
+  {
+    "id": "workshop_delivery",
+    "home": 8,
+    "jobs": [
+      {
+        "station": "supply",
+        "x": 11,
+        "output": "emerald",
+        "count": 1,
+        "skill": "fetch"
+      },
+      {
+        "station": "west",
+        "x": 2,
+        "input": "cobblestone",
+        "output": "stone",
+        "count": 3,
+        "skill": "smelt"
+      },
+      {
+        "station": "store",
+        "x": 5,
+        "output": "diamond",
+        "count": 1,
+        "skill": "fetch"
+      },
+      {
+        "station": "east",
+        "x": 14,
+        "input": "sand",
+        "output": "glass",
+        "count": 2,
+        "skill": "smelt"
+      }
+    ]
   }
 ]
