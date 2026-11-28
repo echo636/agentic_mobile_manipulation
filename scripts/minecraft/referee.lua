@@ -58,7 +58,7 @@ function Initialize(plugin)
         if not prepared then
             local w=cRoot:Get():GetDefaultWorld()
             w:QueueTask(function()
-                w:DoWithPlayer("Workshop", setup)
+                cRoot:Get():FindAndDoWithPlayer("Workshop", setup)
             end)
         end
         return true

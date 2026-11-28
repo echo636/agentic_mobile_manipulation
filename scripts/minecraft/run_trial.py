@@ -83,7 +83,7 @@ def cuberite_world(install, work, order):
         "[Worlds]\nDefaultWorld=world\n[Plugins]\nWorkshopReferee=1\n[RCON]\nEnabled=0\n")
     (work/"webadmin.ini").write_text("[WebAdmin]\nEnabled=0\n")
     (work/"world").mkdir()
-    (work/"world/world.ini").write_text("[SpawnPosition]\nX=8\nY=80\nZ=8\nPregenerateDistance=1\n"
+    (work/"world/world.ini").write_text("[SpawnPosition]\nX=8\nY=80\nZ=8\nPregenerateDistance=4\n"
         "[Seed]\nSeed=301\n[General]\nGamemode=0\n[Monsters]\nAnimalsOn=0\nTypes=\n"
         "[Generator]\nShapeGen=HeightMap\nHeightGen=Flat\nFlatHeight=79\nCompositionGen=SameBlock\nFinishers=\n")
 
