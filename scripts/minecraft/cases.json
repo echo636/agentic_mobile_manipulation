@@ -1,0 +1,66 @@
+[
+  {
+    "id": "stone_long",
+    "home": 8,
+    "jobs": [
+      {
+        "station": "west",
+        "x": 2,
+        "input": "cobblestone",
+        "output": "stone",
+        "count": 3,
+        "skill": "smelt"
+      },
+      {
+        "station": "east",
+        "x": 14,
+        "input": "sand",
+        "output": "glass",
+        "count": 1,
+        "skill": "smelt"
+      }
+    ]
+  },
+  {
+    "id": "glass_long",
+    "home": 8,
+    "jobs": [
+      {
+        "station": "west",
+        "x": 2,
+        "input": "cobblestone",
+        "output": "stone",
+        "count": 1,
+        "skill": "smelt"
+      },
+      {
+        "station": "east",
+        "x": 14,
+        "input": "sand",
+        "output": "glass",
+        "count": 3,
+        "skill": "smelt"
+      }
+    ]
+  },
+  {
+    "id": "corridor",
+    "home": 2,
+    "jobs": [
+      {
+        "station": "near",
+        "x": 8,
+        "output": "diamond",
+        "count": 1,
+        "skill": "fetch"
+      },
+      {
+        "station": "far",
+        "x": 14,
+        "output": "emerald",
+        "count": 1,
+        "skill": "fetch"
+      }
+    ]
+  }
+]

@@ -1,0 +1,72 @@
+-- Private Cuberite fixture and scorer. Only the console can invoke these commands.
+local ids = {stone=1, cobblestone=4, sand=12, glass=20, coal=263, diamond=264, emerald=388}
+local case = dofile("fixture.lua")
+local prepared = false
+
+local function setup(player)
+    local w = player:GetWorld()
+    for x=0,15 do
+        for z=6,11 do
+            w:SetBlock(x,79,z,1,0)
+            for y=80,83 do w:SetBlock(x,y,z,0,0) end
+        end
+    end
+    local inv = player:GetInventory()
+    inv:Clear()
+    for _,j in ipairs(case.jobs) do
+        if j.skill == "smelt" then
+            w:SetBlock(j.x,80,9,61,2)
+            inv:AddItem(cItem(ids[j.input],j.count))
+            inv:AddItem(cItem(ids.coal,1))
+        else
+            w:SetBlock(j.x,80,9,54,2)
+            w:DoWithChestAt(j.x,80,9,function(chest)
+                chest:GetContents():SetSlot(0,cItem(ids[j.output],j.count))
+            end)
+        end
+    end
+    w:SetBlock(case.home,80,9,54,2)
+    player:TeleportToCoords(case.home+0.5,80,8.5)
+    prepared=true
+    LOG("MC_FIXTURE_READY")
+end
+
+local function inspect(w)
+    local counts, unexpected = {}, 0
+    for _,j in ipairs(case.jobs) do counts[ids[j.output]]=0 end
+    assert(w:DoWithChestAt(case.home,80,9,function(chest)
+        local grid=chest:GetContents()
+        for i=0,grid:GetNumSlots()-1 do
+            local item=grid:GetSlot(i)
+            if not item:IsEmpty() then
+                if counts[item.m_ItemType] ~= nil then
+                    counts[item.m_ItemType]=counts[item.m_ItemType]+item.m_ItemCount
+                else
+                    unexpected=unexpected+item.m_ItemCount
+                end
+            end
+        end
+    end))
+    local row="MC_CHEST "..w:GetWorldAge().." "..unexpected
+    for _,j in ipairs(case.jobs) do row=row.." "..counts[ids[j.output]] end
+    LOG(row)
+end
+
+function Initialize(plugin)
+    plugin:SetName("WorkshopReferee")
+    cPluginManager:BindConsoleCommand("trialprepare",function()
+        if not prepared then
+            local w=cRoot:Get():GetDefaultWorld()
+            w:QueueTask(function()
+                w:DoWithPlayer("Workshop", setup)
+            end)
+        end
+        return true
+    end,"Prepare private trial before timing")
+    cPluginManager:BindConsoleCommand("trialscore",function()
+        local w=cRoot:Get():GetDefaultWorld()
+        w:QueueTask(function() inspect(w) end)
+        return true
+    end,"Read delivery chest and server clock")
+    return true
+end
