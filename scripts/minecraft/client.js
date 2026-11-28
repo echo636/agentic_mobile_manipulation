@@ -67,11 +67,12 @@ async function execute(step) {
 
 async function main() {
   await once(bot, 'spawn')
+  await bot.waitForChunksToLoad()
   emit({event:'spawn'})
   // The referee prepares a fresh world and releases the trial through stdin.
   const ready = await inputs.next()
   if (ready.done || ready.value !== 'ready') throw Error('Missing trial start')
-  await bot.waitForTicks(5)
+  await bot.waitForTicks(12)
   const movements = new Movements(bot)
   movements.canDig = movements.allowParkour = movements.allowSprinting = false
   movements.scafoldingBlocks = []

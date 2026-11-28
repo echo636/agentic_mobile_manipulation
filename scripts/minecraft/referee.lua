@@ -7,25 +7,25 @@ local function setup(player)
     local w = player:GetWorld()
     for x=0,15 do
         for z=6,11 do
-            w:SetBlock(x,79,z,1,0)
-            for y=80,83 do w:SetBlock(x,y,z,0,0) end
+            w:SetBlock(Vector3i(x,79,z),1,0)
+            for y=80,83 do w:SetBlock(Vector3i(x,y,z),0,0) end
         end
     end
     local inv = player:GetInventory()
     inv:Clear()
     for _,j in ipairs(case.jobs) do
         if j.skill == "smelt" then
-            w:SetBlock(j.x,80,9,61,2)
+            w:SetBlock(Vector3i(j.x,80,9),61,2)
             inv:AddItem(cItem(ids[j.input],j.count))
             inv:AddItem(cItem(ids.coal,1))
         else
-            w:SetBlock(j.x,80,9,54,2)
+            w:SetBlock(Vector3i(j.x,80,9),54,2)
             w:DoWithChestAt(j.x,80,9,function(chest)
                 chest:GetContents():SetSlot(0,cItem(ids[j.output],j.count))
             end)
         end
     end
-    w:SetBlock(case.home,80,9,54,2)
+    w:SetBlock(Vector3i(case.home,80,9),54,2)
     player:TeleportToCoords(case.home+0.5,80,8.5)
     prepared=true
     LOG("MC_FIXTURE_READY")
@@ -34,7 +34,9 @@ end
 local function inspect(w)
     local counts, unexpected = {}, 0
     for _,j in ipairs(case.jobs) do counts[ids[j.output]]=0 end
-    assert(w:DoWithChestAt(case.home,80,9,function(chest)
+    local inspected=false
+    w:DoWithChestAt(case.home,80,9,function(chest)
+        inspected=true
         local grid=chest:GetContents()
         for i=0,grid:GetNumSlots()-1 do
             local item=grid:GetSlot(i)
@@ -46,7 +48,8 @@ local function inspect(w)
                 end
             end
         end
-    end))
+    end)
+    assert(inspected,"Delivery chest unavailable in loaded world")
     local row="MC_CHEST "..w:GetWorldAge().." "..unexpected
     for _,j in ipairs(case.jobs) do row=row.." "..counts[ids[j.output]] end
     LOG(row)
