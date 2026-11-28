@@ -101,9 +101,10 @@ def trial(args):
         port=handle.getsockname()[1]
     record=dict(case=args.case,policy=args.policy,backend="Cuberite",protocol="1.12.2",seed=301,
                 host=socket.gethostname(),python=sys.executable,node=shutil.which("node"),gpu=None,
-                output=str(work),status="running",passed=None,started=time.time(),source=args.source)
+                unit=os.environ.get("TRIAL_UNIT"), runner_pid=os.getpid(),output=str(work),status="running",passed=None,started=time.time(),source=args.source)
     dump(work/"validation.json",record)
     server=player=None
+    started_actions=False
     try:
         cuberite_world(args.install.resolve(),serverdir,order)
         server=Child(["./Cuberite","--no-output-buffering","-p",str(port)],serverdir,work/"server.log")
@@ -126,11 +127,13 @@ def trial(args):
         if extra or any(slots): raise RuntimeError("Delivery chest was not empty before the trial")
         t0=time.monotonic()
         ops=None
-        if args.policy=="model-graph":
+        record.update(initial_delivery=slots,start_tick=begin)
+        if args.policy in ("model-graph","model-direct"):
             # Files are the transport for a model on a separate machine. Only public input leaves this process.
             request_id=uuid.uuid4().hex
-            dump(work/"model_request.json",dict(request_id=request_id,observation=obs,
-                 skills=[op["id"] for op in actions(order)]))
+            public_order = {key:value for key,value in order.items() if key != "id"}
+            dump(work/"model_request.json",dict(request_id=request_id,observation={**obs,"order":public_order},
+                 skills=sorted(op["id"] for op in actions(order))))
             response=work/"model_response.json"
             while not response.is_file():time.sleep(0.25)
             message=json.loads(response.read_text())
@@ -143,6 +146,7 @@ def trial(args):
         dump(work/"plan.json",schedule)
         execution_tick,_,_=inspect()
         execution_start=time.monotonic()
+        started_actions=True
         player.send(json.dumps(schedule))
         row=json.loads(player.until('"event":"finished"', timeout=None))
         end,extra,slots=inspect()
@@ -156,9 +160,19 @@ def trial(args):
         player.send("scored")
         player.proc.wait(timeout=10)
     except Exception as exc:
-        record.update(status="blocked" if record["passed"] is None else record["status"],
-                      error=f"{type(exc).__name__}: {exc}")
-        raise
+        record["error"]=f"{type(exc).__name__}: {exc}"
+        if started_actions and record["passed"] is None and server.proc.poll() is None:
+            try:
+                end,extra,slots=inspect()
+                expected=[job["count"] for job in order["jobs"]]
+                record.update(passed=slots==expected and extra==0,delivery=slots,expected=expected,
+                              unexpected_items=extra,end_tick=end,execution_start_tick=execution_tick,
+                              elapsed_ticks=end-begin,execution_ticks=end-execution_tick,
+                              elapsed_s=time.monotonic()-t0,execution_s=time.monotonic()-execution_start)
+            except Exception as score_error:
+                record["scoring_error"]=str(score_error)
+        record["status"]="blocked" if record["passed"] is None else ("passed" if record["passed"] else "failed")
+        if record["passed"] is None: raise
     finally:
         if player: player.close()
         if server: server.close("stop")
@@ -173,7 +187,7 @@ if __name__=="__main__":
     ap.add_argument("--output",type=Path,required=True)
     ap.add_argument("--source",required=True)
     ap.add_argument("--case",choices=[x["id"] for x in json.loads((HERE/"cases.json").read_text())],required=True)
-    ap.add_argument("--policy",choices=["serial","graph","model-graph"],required=True)
+    ap.add_argument("--policy",choices=["serial","graph","model-graph","model-direct"],required=True)
     args=ap.parse_args()
     result=trial(args)
     print(json.dumps(result),flush=True)

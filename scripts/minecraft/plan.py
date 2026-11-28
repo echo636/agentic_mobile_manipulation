@@ -47,7 +47,7 @@ def solve(order, operators):
 
 def plan(order, policy, operators=None):
     ops = actions(order) if operators is None else operators
-    if policy == "serial":
+    if policy in ("serial", "model-direct"):
         return {"steps": [op["id"] for op in ops]}
     return solve(order, ops)
 
