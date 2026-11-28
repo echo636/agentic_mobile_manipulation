@@ -33,7 +33,7 @@ function inventory() {
 let actionNumber = 0
 function click(window, slot, button = 0, mode = 0) {
   const stack = window.slots[slot]
-  const item = stack ? {blockId:stack.type, itemCount:stack.count, itemDamage:stack.metadata, nbtData:stack.nbt} : {blockId:-1}
+  const item = stack ? stack.constructor.toNotch(stack) : {blockId:-1}
   actionNumber = actionNumber % 32767 + 1
   bot._client.write('window_click', {windowId:window.id, slot, mouseButton:button, mode, action:actionNumber, item})
 }
