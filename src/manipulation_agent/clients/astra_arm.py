@@ -165,7 +165,7 @@ NATIVE_IK_SCHEMA = {
             "properties": {"hand": {"type": "string", "enum": ["left", "right"]},
                            "position_base_m": _vector_schema(3), "rotation_vector_base_rad": _vector_schema(3)}}}},
 }
-NATIVE_IK_INSTRUCTIONS = """Control the R1 Pro for one operation. Inspect head and both wrist RGB images,
+_NATIVE_POSE_INSTRUCTIONS = """Control the R1 Pro for one operation. Inspect head and both wrist RGB images,
 the parent's clicked target and bearing, and the measured robot state. Command either or both wrists
 in the same move. wrist_poses are absolute end-effector positions in metres and axis-angle rotation
 vectors in radians in the current robot base (+X forward, +Y left, +Z up). The vector direction is
@@ -184,8 +184,10 @@ grip_evidence describes anonymous jaw contacts. contact_only means the two pads 
 contact_through_lift means that contact persisted across a measured wrist rise. Check moving
 objects against fresh RGB. last_contact_loss_step records when opposed contact ended.
 Inspect pose errors, touch, gripper feedback and fresh RGB before the next command.
-For done or blocked, use empty targets and wrist_poses, null base_delta and zero ticks.
-""" + _WHOLE_BODY_EFFECT
+"""
+NATIVE_IK_INSTRUCTIONS = (_NATIVE_POSE_INSTRUCTIONS +
+    "For done or blocked, use empty targets and wrist_poses, null base_delta and zero ticks.\n" +
+    _WHOLE_BODY_EFFECT)
 
 ROBOHARNESS_INSTRUCTIONS = WHOLE_BODY_INSTRUCTIONS + """
 You can also use the RoboHarness RGB-D tracker and grasp-pose sampler on this stock robot.
@@ -236,9 +238,21 @@ WRIST_PATH_SCHEMA = _geometry_command("check_wrist_path", {
         "required": ["position_base_m", "rotation_vector_base_rad"],
         "properties": {"position_base_m": _vector_schema(3), "rotation_vector_base_rad": _vector_schema(3)}}}})
 SENSOR_QUERIES = {"probe_depth": PROBE_DEPTH_SCHEMA, "check_wrist_path": WRIST_PATH_SCHEMA}
-SENSOR_MOTOR_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["command"],
-                       "properties": {"command": {"anyOf": [NATIVE_IK_SCHEMA, *[
-                           _workspace_tool_schema(k, v) for k, v in SENSOR_QUERIES.items()]]}}}
+SENSOR_MOVE_SCHEMA = {
+    **NATIVE_IK_SCHEMA, "properties": {
+        **NATIVE_IK_SCHEMA["properties"], "decision": {"type": "string", "enum": ["move"]},
+        "ticks": {"type": "integer", "minimum": 1, "maximum": MAX_COMMAND_TICKS},
+    },
+}
+SENSOR_TERMINALS = ("done", "blocked")
+SENSOR_MOTOR_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["command"],
+    "properties": {"command": {"anyOf": [
+        SENSOR_MOVE_SCHEMA,
+        *[_workspace_tool_schema(k, _geometry_command(k, {})) for k in SENSOR_TERMINALS],
+        *[_workspace_tool_schema(k, v) for k, v in SENSOR_QUERIES.items()],
+    ]}},
+}
 
 
 def unpack_roboharness_command(result, *, allowed=ROBOHARNESS_COMMANDS):
@@ -250,6 +264,13 @@ def unpack_roboharness_command(result, *, allowed=ROBOHARNESS_COMMANDS):
         raise ValueError("Unknown motor command")
     return {**arguments, "decision": name}
 
+
+def unpack_sensor_command(result):
+    command = result["command"]
+    for name in SENSOR_TERMINALS:
+        if command == {name: {}}:
+            return {"decision": name, "targets": [], "wrist_poses": [], "base_delta": None, "ticks": 0}
+    return unpack_roboharness_command(result, allowed=SENSOR_QUERIES)
 
 
 class ArmClientError(RuntimeError):
@@ -299,6 +320,9 @@ class ArmThread:
         self.sensor_motor = sensor_motor
         if sensor_motor:
             schema = SENSOR_MOTOR_SCHEMA
+            instructions = (_NATIVE_POSE_INSTRUCTIONS +
+                f"A move uses 1 to {MAX_COMMAND_TICKS} control ticks. For done or blocked, "
+                "return the matching command with an empty object.\n" + _WHOLE_BODY_EFFECT)
             instructions += (" With probe_depth, select a normalized pixel in a current head or wrist image. "
                              "It returns that pixel's registered surface position in the current base frame. "
                              "While holding a load, a move with both trunk and wrist targets smoothly advances "
@@ -421,7 +445,7 @@ class ArmThread:
             try:
                 result = json.loads(answer.read_text())
                 if self.sensor_motor:
-                    return unpack_roboharness_command(result, allowed=SENSOR_QUERIES)
+                    return unpack_sensor_command(result)
                 return unpack_roboharness_command(result) if self.roboharness else result
             except (ValueError, TypeError, KeyError) as exc:
                 raise ArmClientError("Codex returned an invalid motor command", category="invalid_command") from exc

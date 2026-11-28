@@ -101,8 +101,10 @@ def validate_command(command, limits, *, whole_body=False, joints_only=False, na
         if targets or hand_targets or wrists or ticks != 0 or command.get("base_delta") is not None:
             raise ValueError("A terminal decision takes no movement and zero ticks")
         return
-    if decision != "move" or not 1 <= ticks <= MAX_COMMAND_TICKS:
-        raise ValueError("Invalid move or tick count")
+    if decision != "move":
+        raise ValueError("Expected move, done, or blocked")
+    if not 1 <= ticks <= MAX_COMMAND_TICKS:
+        raise ValueError(f"A move requires 1 to {MAX_COMMAND_TICKS} control ticks")
     delta = command.get("base_delta")
     if delta is not None:
         if not isinstance(delta, dict) or set(delta) != {"forward_m", "left_m", "yaw_rad"}:

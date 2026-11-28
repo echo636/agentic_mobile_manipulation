@@ -154,3 +154,24 @@ def test_public_dispatch_requires_motor_even_without_a_scene(primitive, monkeypa
     target = {"image_ref":"rgb", "point":[.5,.4]} if primitive != "look" else None
     assert RGBBackend._execute_visual(backend, primitive, target, 200) == motor.return_value
     motor.assert_called_once_with(backend, primitive, target, 200, {})
+
+def test_sensor_schema_and_executor_agree_on_zero_tick_decisions():
+    from jsonschema import Draft202012Validator
+    from manipulation_agent.clients.astra_arm import MAX_COMMAND_TICKS, SENSOR_MOTOR_SCHEMA, unpack_sensor_command
+    from manipulation_agent.executors.arm_control import validate_command
+
+    schema = Draft202012Validator(SENSOR_MOTOR_SCHEMA)
+    move = {"decision": "move", "base_delta": {"forward_m": 0, "left_m": 0, "yaw_rad": 1.2},
+            "targets": [], "wrist_poses": [], "ticks": 0}
+    for ticks in (0, 1, MAX_COMMAND_TICKS, MAX_COMMAND_TICKS + 1):
+        item = {"command": {**move, "ticks": ticks}}
+        assert schema.is_valid(item) == (1 <= ticks <= MAX_COMMAND_TICKS)
+        if schema.is_valid(item):
+            validate_command(unpack_sensor_command(item), {}, whole_body=True, native_ik=True)
+    for name in ("done", "blocked"):
+        item = {"command": {name: {}}}
+        assert schema.is_valid(item)
+        assert not schema.is_valid({"command": {name: {"ticks": 2}}})
+        validate_command(unpack_sensor_command(item), {}, whole_body=True, native_ik=True)
+    query = {"command": {"probe_depth": {"image_ref": "head", "point": [.4, .6]}}}
+    assert schema.is_valid(query) and unpack_sensor_command(query)["decision"] == "probe_depth"
