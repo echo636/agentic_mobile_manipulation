@@ -388,6 +388,21 @@ def main(argv=None, *, allow_client=False):
             place_hint = place_instructions(names=names_on, ret=ret_on)
             if place_hint:
                 instructions += '\n' + place_hint + '\n'
+        vista_vm_on = _switch_on('--vista-visual-memory')
+        vista_notes_on = _switch_on('--vista-notes')
+        vista_po_on = _switch_on('--vista-predict-observe')
+        if vista_vm_on or vista_notes_on or vista_po_on:
+            from manipulation_agent.agent.vista_harness import vista_catalog, vista_instructions
+            catalog = vista_catalog(catalog, visual_memory=vista_vm_on, notes=vista_notes_on)
+            vista_hint = vista_instructions(
+                visual_memory=vista_vm_on, notes=vista_notes_on, predict_observe=vista_po_on
+            )
+            if vista_hint:
+                instructions += '\n' + vista_hint + '\n'
+            if (vista_vm_on or vista_notes_on) and '--vista-state-dir' not in raw_mcp_args:
+                raw_mcp_args = [*raw_mcp_args, '--vista-state-dir',
+                                str((args.output / 'vista_state').resolve())]
+                args.mcp_args_json = json.dumps(raw_mcp_args)
     planner_config = None
     mcp_env_vars = ()
     judge_relay_config = None
@@ -599,6 +614,27 @@ def main(argv=None, *, allow_client=False):
                 progress_note=(last_agent_message(segment_events)
                                if args.handoff_progress_note == 'on' else None),
             )
+            vista_dir = args.output / 'vista_state'
+            vista_extra = []
+            if (vista_dir / 'vista_notes.json').is_file():
+                from manipulation_agent.agent.vista_harness import VistaNotes
+                notes_block = VistaNotes(vista_dir / 'vista_notes.json').handoff_block()
+                if notes_block:
+                    vista_extra.append(notes_block)
+            if (vista_dir / 'visual_memory_index.json').is_file():
+                from manipulation_agent.agent.vista_harness import VisualMemoryStore
+                vm_block = VisualMemoryStore(vista_dir / 'visual_memory_index.json').compact_handoff_index(tail=16)
+                if vm_block:
+                    vista_extra.append(vm_block)
+            if vista_extra:
+                resume_prompt = (
+                    resume_prompt.replace(
+                        'Prior historical RGB frames were dropped to prevent context bloat and single-session image limits.',
+                        'Prior historical RGB frames are preserved in lossless external visual memory (not lost); '
+                        'call visual_history and inspect_views(question, views) at 0 action cost to inspect any earlier frame.'
+                    )
+                    + '\n\n' + '\n\n'.join(vista_extra)
+                )
             resume_project = adapter.prepare_handoff(project, resume_prompt)
         else:
             stance_note = None

@@ -52,6 +52,17 @@ from .agent.place_options import load_memory as place_load_memory, save_memory a
 from .agent.receipt_next_step import next_step as receipt_next_step
 from .agent.failure_memory import FailureMemory
 from .agent.stance_repeat import StanceRepeatGuard
+from .agent.vista_harness import (
+    INSPECT_VIEWS_TOOL,
+    READ_NOTES_TOOL,
+    UPDATE_NOTES_TOOL,
+    VISUAL_HISTORY_TOOL,
+    VISTA_TOOL_NAMES,
+    VisualMemoryStore,
+    VistaNotes,
+    vista_catalog,
+    vista_instructions,
+)
 from .tools.zoom_select import ZOOM_LIMIT, ZOOM_TOOL, compose_region, two_step_catalog, zoom_image, zoom_to_full
 
 # v12b (--two-step-select only): correct call shapes quoted in rejection messages.
@@ -323,7 +334,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         finish_evidence_judge=None, finish_evidence_dir=None, finish_evidence_state=None,
                         stance_repeat_guard=False, stance_repeat_state=None, echo_full_frame=False,
                         two_step_select=False, place_names=False, place_return=False, place_memory_state=None,
-                        receipt_next_step_on=False):
+                        receipt_next_step_on=False, vista_visual_memory=False, vista_notes=False,
+                        vista_predict_observe=False, vista_state_dir=None):
     """Freeze the bridge catalog and register it without changing its schemas.
 
     SDK Tool/FuncMetadata support schemas from external catalogs. The permissive
@@ -379,6 +391,17 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
         evidence = FinishEvidence(judge=judge, log_dir=finish_evidence_dir, crop=evidence_crops,
                                   state_path=finish_evidence_state)
     segment_steps = 0
+    _vista_root = Path(vista_state_dir) if vista_state_dir else None
+    vista_memory = (
+        VisualMemoryStore((_vista_root / 'visual_memory_index.json') if _vista_root else None)
+        if vista_visual_memory
+        else None
+    )
+    vista_note_store = (
+        VistaNotes((_vista_root / 'vista_notes.json') if _vista_root else None)
+        if vista_notes
+        else None
+    )
     bridge_has_task_graph = any(spec['name'] == 'plan_task_graph' for spec in catalog)
     local_task_graph = (
         TaskGraphSession()
@@ -519,6 +542,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                 finally:
                     if isinstance(result, dict):
                         result.pop(PRIVATE_ODOMETRY_KEY, None)   # bridge -> memory only, never to the model
+                if vista_memory is not None and isinstance(result, dict):
+                    vista_memory.observe(name, observe_args if isinstance(observe_args, dict) else arguments, result)
                 if receipt_next_step_on:
                     receipt_next_step(result, name, forward_args)
                 if failures is not None and isinstance(result, dict):
@@ -539,6 +564,16 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     if step_used:
                         segment_steps += 1
                         if segment_steps == rolling_handoff_steps:
+                            _vista_handoff_tail = ''
+                            if vista_note_store is not None:
+                                _vista_handoff_tail += (
+                                    ' Before ending this turn, call update_notes to save your latest scene_map '
+                                    '(with key image_ref bookmarks) and working checklist.'
+                                )
+                            if vista_memory is not None:
+                                _vista_handoff_tail += (
+                                    ' All prior RGB frames remain archived in visual_history / inspect_views.'
+                                )
                             result['rolling_handoff'] = {
                                 'due': True,
                                 'segment_steps': segment_steps,
@@ -546,6 +581,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                                     'Rolling context checkpoint reached. If the task is not yet complete, end this '
                                     'turn briefly without calling finish so the controller can continue in a fresh '
                                     'context window with state_memory.'
+                                    + _vista_handoff_tail
                                     + (HANDOFF_NOTE_REQUEST if handoff_note else '')
                                 ),
                             }
@@ -705,13 +741,14 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
         catalog = two_step_catalog(catalog)
     catalog = state_memory_catalog(catalog, enabled=state_memory)
     catalog = place_catalog(catalog, names=place_names, ret=place_return)
+    catalog = vista_catalog(catalog, visual_memory=vista_visual_memory, notes=vista_notes)
     registered = [Tool(
         fn=wrap(spec['name']), name=spec['name'], description=spec.get('description', ''),
         parameters=deepcopy(spec['inputSchema']), is_async=True,
         fn_metadata=FuncMetadata(arg_model=BridgeArguments),
         annotations=types.ToolAnnotations(**spec['annotations']) if spec.get('annotations') else None,
         meta=deepcopy(spec.get('_meta')),
-    ) for spec in catalog if spec['name'] != ZOOM_TOOL['name']]
+    ) for spec in catalog if spec['name'] != ZOOM_TOOL['name'] and spec['name'] not in VISTA_TOOL_NAMES]
     if two_step_select:
         async def invoke_zoom(**arguments):
             async with lock:
@@ -797,6 +834,89 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
             annotations=types.ToolAnnotations(**tg_spec['annotations']) if tg_spec.get('annotations') else None,
             meta=deepcopy(tg_spec.get('_meta')),
         ))
+    if vista_memory is not None:
+        async def invoke_visual_history(**arguments):
+            async with lock:
+                if argument_tolerance:
+                    from .tools.tolerance import unwrap
+                    unwrapped, _ = unwrap(arguments)
+                    if isinstance(unwrapped, dict):
+                        arguments = unwrapped
+                payload = vista_memory.query_history(
+                    start_step=arguments.get('start_step'),
+                    end_step=arguments.get('end_step'),
+                    limit=arguments.get('limit'),
+                )
+                return [types.TextContent(type='text', text=json.dumps(without_wall_clock(payload), ensure_ascii=False))]
+
+        async def invoke_inspect_views(**arguments):
+            async with lock:
+                if argument_tolerance:
+                    from .tools.tolerance import unwrap
+                    unwrapped, _ = unwrap(arguments)
+                    if isinstance(unwrapped, dict):
+                        arguments = unwrapped
+
+                def _fetch_archived(ref):
+                    return fetch(url.rstrip('/') + '/image/' + quote(ref, safe=''))
+
+                # For byte-capped clients (agy <= 10KB/image), send each tile individually so each gets full budget;
+                # for uncapped clients (codex/claude), combine multi-view requests into one contact sheet.
+                payload, images_out = await asyncio.to_thread(
+                    vista_memory.inspect,
+                    arguments,
+                    _fetch_archived,
+                    combine_sheet=(max_inline_image_bytes == 0),
+                )
+                content = [types.TextContent(type='text', text=json.dumps(without_wall_clock(payload), ensure_ascii=False))]
+                for caption, img_bytes in images_out:
+                    enc_bytes, enc_mime = encode_within_byte_limit(img_bytes, 'image/jpeg', max_inline_image_bytes)
+                    content.append(types.TextContent(type='text', text=caption))
+                    content.append(types.ImageContent(
+                        type='image', data=base64.b64encode(enc_bytes).decode(), mimeType=enc_mime,
+                        _meta={'codex/imageDetail': 'original'}))
+                return content
+
+        registered.append(Tool(
+            fn=invoke_visual_history, name=VISUAL_HISTORY_TOOL['name'], description=VISUAL_HISTORY_TOOL['description'],
+            parameters=deepcopy(VISUAL_HISTORY_TOOL['inputSchema']), is_async=True,
+            fn_metadata=FuncMetadata(arg_model=BridgeArguments)))
+        registered.append(Tool(
+            fn=invoke_inspect_views, name=INSPECT_VIEWS_TOOL['name'], description=INSPECT_VIEWS_TOOL['description'],
+            parameters=deepcopy(INSPECT_VIEWS_TOOL['inputSchema']), is_async=True,
+            fn_metadata=FuncMetadata(arg_model=BridgeArguments)))
+    if vista_note_store is not None:
+        async def invoke_read_notes(**arguments):
+            async with lock:
+                payload = vista_note_store.read()
+                return [types.TextContent(type='text', text=json.dumps(without_wall_clock(payload), ensure_ascii=False))]
+
+        async def invoke_update_notes(**arguments):
+            async with lock:
+                if argument_tolerance:
+                    from .tools.tolerance import unwrap
+                    unwrapped, _ = unwrap(arguments)
+                    if isinstance(unwrapped, dict):
+                        arguments = unwrapped
+                step_now = (
+                    vista_memory.step if vista_memory is not None
+                    else (proxy_memory.steps_observed if proxy_memory is not None else segment_steps)
+                )
+                payload = vista_note_store.update(
+                    scene_map=arguments.get('scene_map'),
+                    working=arguments.get('working'),
+                    step=step_now,
+                )
+                return [types.TextContent(type='text', text=json.dumps(without_wall_clock(payload), ensure_ascii=False))]
+
+        registered.append(Tool(
+            fn=invoke_read_notes, name=READ_NOTES_TOOL['name'], description=READ_NOTES_TOOL['description'],
+            parameters=deepcopy(READ_NOTES_TOOL['inputSchema']), is_async=True,
+            fn_metadata=FuncMetadata(arg_model=BridgeArguments)))
+        registered.append(Tool(
+            fn=invoke_update_notes, name=UPDATE_NOTES_TOOL['name'], description=UPDATE_NOTES_TOOL['description'],
+            parameters=deepcopy(UPDATE_NOTES_TOOL['inputSchema']), is_async=True,
+            fn_metadata=FuncMetadata(arg_model=BridgeArguments)))
     mcp_instructions = (
         'One shared simulator episode. All clients share image revisions, budgets and closure. '
         'Select targets from the latest RGB. Tool completion is not task success.'
@@ -804,6 +924,11 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
     place_hint = place_instructions(names=place_names, ret=place_return)
     if place_hint:
         mcp_instructions += ' ' + place_hint
+    vista_hint = vista_instructions(
+        visual_memory=vista_visual_memory, notes=vista_notes, predict_observe=vista_predict_observe
+    )
+    if vista_hint:
+        mcp_instructions += ' ' + vista_hint
     return FastMCP(
         'manipulation-agentic-system', tools=registered, host=host, port=port,
         instructions=mcp_instructions,
@@ -841,7 +966,8 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
               failure_look_again=False, failure_memory=False, place_look_again=False, finish_evidence=False,
               finish_evidence_judge=None, finish_evidence_dir=None, finish_evidence_state=None,
               stance_repeat_guard=False, stance_repeat_state=None, echo_full_frame=False, two_step_select=False,
-              place_names=False, place_return=False, place_memory_state=None, receipt_next_step_on=False):
+              place_names=False, place_return=False, place_memory_state=None, receipt_next_step_on=False,
+              vista_visual_memory=False, vista_notes=False, vista_predict_observe=False, vista_state_dir=None):
     server = await create_server(url, host=host, port=port, finish_guard=finish_guard, guard_state=guard_state,
                                  enable_click_echo=enable_click_echo,
                                  max_inline_image_bytes=max_inline_image_bytes,
@@ -857,7 +983,9 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
                                  stance_repeat_guard=stance_repeat_guard, stance_repeat_state=stance_repeat_state,
                                  echo_full_frame=echo_full_frame, two_step_select=two_step_select,
                                  place_names=place_names, place_return=place_return,
-                                 place_memory_state=place_memory_state, receipt_next_step_on=receipt_next_step_on)
+                                 place_memory_state=place_memory_state, receipt_next_step_on=receipt_next_step_on,
+                                 vista_visual_memory=vista_visual_memory, vista_notes=vista_notes,
+                                 vista_predict_observe=vista_predict_observe, vista_state_dir=vista_state_dir)
     _startup('serving')
     if transport == 'stdio' and argument_tolerance:
         await run_stdio_parsing_string_arguments(server)
@@ -927,6 +1055,14 @@ def main():
                         help='with --place-names/--place-return: file keeping the proxy state_memory across restarts')
     parser.add_argument('--two-step-select', choices=('off', 'on'), default='off',
                         help='harness option (v12): zoom tool; act may target a point in the newest zoomed image')
+    parser.add_argument('--vista-visual-memory', choices=('off', 'on'), default='off',
+                        help='harness option (h6_vista): lossless visual memory index + visual_history + inspect_views')
+    parser.add_argument('--vista-notes', choices=('off', 'on'), default='off',
+                        help='harness option (h6_vista): persistent free-form Markdown notes read_notes/update_notes')
+    parser.add_argument('--vista-predict-observe', choices=('off', 'on'), default='off',
+                        help='harness option (h6_vista): concise environment-neutral predict-then-observe prompt')
+    parser.add_argument('--vista-state-dir', default=None,
+                        help='directory keeping VISTA visual memory index and dual notes across restarts')
     args = parser.parse_args()
     asyncio.run(run(args.bridge, transport=args.transport, host=args.host, port=args.port,
                     finish_guard=args.finish_guard == 'on', guard_state=args.guard_state,
@@ -951,7 +1087,11 @@ def main():
                     two_step_select=args.two_step_select == 'on',
                     place_names=args.place_names == 'on', place_return=args.place_return == 'on',
                     place_memory_state=args.place_memory_state,
-                    receipt_next_step_on=args.receipt_next_step == 'on'))
+                    receipt_next_step_on=args.receipt_next_step == 'on',
+                    vista_visual_memory=args.vista_visual_memory == 'on',
+                    vista_notes=args.vista_notes == 'on',
+                    vista_predict_observe=args.vista_predict_observe == 'on',
+                    vista_state_dir=args.vista_state_dir))
 
 
 if __name__ == '__main__':

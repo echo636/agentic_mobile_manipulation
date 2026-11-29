@@ -1,0 +1,313 @@
+"""Pure CPU unit & MCP proxy integration tests for VISTA embodied visual memory & dual-note harness."""
+from __future__ import annotations
+
+import asyncio
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+
+from PIL import Image
+
+from manipulation_agent.agent.vista_harness import (
+    MAX_INSPECTS_PER_STEP,
+    VisualMemoryStore,
+    VistaNotes,
+    normalize_region,
+    vista_catalog,
+    vista_instructions,
+)
+from manipulation_agent.mcp_server import create_server
+
+
+def _make_rgb(color: tuple[int, int, int], size: int = 512) -> bytes:
+    buf = io.BytesIO()
+    Image.new('RGB', (size, size), color).save(buf, format='JPEG', quality=90)
+    return buf.getvalue()
+
+
+def _obs(revision: int, prefix: str | None = None) -> dict:
+    # Mirrors real OmniGibson 1-based capture_index vs 0-based revision!
+    idx = revision + 1
+    p = prefix or f'rgb-{idx:05d}'
+    return {
+        'revision': revision,
+        'observation_mode': 'rgb_only',
+        'images': [
+            {'view': v, 'image_ref': f'{p}-{v}', 'mime_type': 'image/jpeg', 'sha256': '0' * 64}
+            for v in ('front', 'back', 'left', 'right')
+        ],
+    }
+
+
+class TestVistaHarnessUnit(unittest.TestCase):
+    def test_default_off_does_not_mutate_catalog_or_instructions(self):
+        base = [{'name': 'act', 'inputSchema': {'type': 'object', 'properties': {}}}]
+        self.assertEqual(vista_catalog(base, visual_memory=False, notes=False), base)
+        self.assertEqual(vista_instructions(visual_memory=False, notes=False, predict_observe=False), '')
+
+    def test_zero_domain_or_task_specific_words_in_prompts_and_schemas(self):
+        cat = vista_catalog([], visual_memory=True, notes=True)
+        blob = (json.dumps(cat) + '\n' + vista_instructions(visual_memory=True, notes=True, predict_observe=True)).lower()
+        for forbidden in ('microwave', 'hotdog', 'fridge', 'tray', 'washer', 'dryer', 'kiln', 'pantry', 'apple', 'knife'):
+            self.assertNotIn(forbidden, blob)
+
+    def test_normalize_region_clamps_swaps_and_expands_tiny_boxes(self):
+        self.assertEqual(normalize_region(None), [0.0, 0.0, 1.0, 1.0])
+        r = normalize_region([0.8, 0.9, 0.2, 0.1])
+        self.assertEqual(r, [0.2, 0.1, 0.8, 0.9])
+        tiny = normalize_region([0.5, 0.5, 0.51, 0.51])
+        self.assertGreaterEqual(tiny[2] - tiny[0], 0.139)
+        self.assertGreaterEqual(tiny[3] - tiny[1], 0.139)
+
+    def test_visual_memory_archive_inspect_anti_loop_and_persistence(self):
+        raw_frames = {
+            'rgb-00001-front': _make_rgb((180, 40, 40)),
+            'rgb-00001-back': _make_rgb((40, 180, 40)),
+            'rgb-00002-front': _make_rgb((40, 40, 180)),
+            'rgb-00002-left': _make_rgb((180, 180, 40)),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / 'vm.json'
+            vm = VisualMemoryStore(state_path)
+            vm.observe('initialize', {}, {'initialized': True, 'observation': _obs(0)})
+            vm.observe(
+                'act',
+                {'primitive': 'navigate_to', 'name_here': 'counter', 'target': {'image_ref': 'rgb-00001-front', 'point': [0.5, 0.5]}},
+                {'ok': True, 'observation': _obs(1), 'execution_budget': {'steps_used': 1}},
+            )
+
+            # History query
+            hist = vm.query_history()
+            self.assertTrue(hist['ok'])
+            self.assertEqual(hist['total_archived_entries'], 2)
+            self.assertIn('rgb-00001-front', hist['timeline'][0])
+            self.assertIn('@counter', hist['timeline'][1])
+
+            # Cross-time + spatial inspect with contact sheet
+            payload, imgs = vm.inspect(
+                {
+                    'question': 'Compare earlier and current front views',
+                    'views': [
+                        {'label': 'before', 'image_ref': 'rgb-00001-front', 'region': [0.2, 0.2, 0.8, 0.8]},
+                        {'label': 'now', 'image_ref': 'rgb-00002-front', 'region': [0.4, 0.4, 0.7, 0.7]},
+                    ],
+                },
+                lambda ref: raw_frames[ref],
+                combine_sheet=True,
+            )
+            self.assertTrue(payload['ok'])
+            self.assertEqual(len(imgs), 1)
+            self.assertFalse(payload['views'][0]['is_current'])
+            self.assertTrue(payload['views'][1]['is_current'])
+            self.assertTrue(payload['views'][1]['grid_full_image_coords'])
+
+            # Duplicate exact request rejected (prevents zoom loop)
+            dup_payload, dup_imgs = vm.inspect(
+                {
+                    'question': 'Repeat exact same views',
+                    'views': [
+                        {'label': 'before', 'image_ref': 'rgb-00001-front', 'region': [0.2, 0.2, 0.8, 0.8]},
+                        {'label': 'now', 'image_ref': 'rgb-00002-front', 'region': [0.4, 0.4, 0.7, 0.7]},
+                    ],
+                },
+                lambda ref: raw_frames[ref],
+                combine_sheet=False,
+            )
+            self.assertFalse(dup_payload['ok'])
+            self.assertEqual(dup_payload['error']['code'], 'duplicate_inspect_request')
+            self.assertEqual(dup_imgs, [])
+
+            # Separate tile mode (for agy byte-limited clients)
+            p2, imgs2 = vm.inspect(
+                {
+                    'question': 'Inspect two regions separately',
+                    'views': [
+                        {'label': 'a', 'image_ref': 'rgb-00002-front', 'region': [0.0, 0.0, 0.5, 0.5]},
+                        {'label': 'b', 'image_ref': 'rgb-00002-left', 'region': [0.5, 0.5, 1.0, 1.0]},
+                    ],
+                },
+                lambda ref: raw_frames[ref],
+                combine_sheet=False,
+            )
+            self.assertTrue(p2['ok'])
+            self.assertEqual(len(imgs2), 2)
+
+            # Hit per-step cap
+            p3, _ = vm.inspect(
+                {'question': 'Third call', 'views': [{'label': 'c', 'image_ref': 'rgb-00001-back'}]},
+                lambda ref: raw_frames[ref],
+            )
+            self.assertTrue(p3['ok'])
+            self.assertEqual(p3['inspects_remaining_before_act'], 0)
+            p4, _ = vm.inspect(
+                {'question': 'Fourth call should fail', 'views': [{'label': 'd', 'image_ref': 'rgb-00002-left'}]},
+                lambda ref: raw_frames[ref],
+            )
+            self.assertFalse(p4['ok'])
+            self.assertEqual(p4['error']['code'], 'inspect_limit_reached')
+
+            # Reload from disk survives proxy restarts / rolling handoffs
+            reloaded = VisualMemoryStore(state_path)
+            self.assertEqual(reloaded.step, 1)
+            self.assertEqual(reloaded.stance, 1)
+            self.assertEqual(reloaded.inspects_since_step, MAX_INSPECTS_PER_STEP)
+            self.assertIn('rgb-00001-front', reloaded.known_refs)
+            self.assertIn('Archived visual memory', reloaded.compact_handoff_index())
+
+            # Next real action resets inspect quota
+            reloaded.observe('look', {'yaw_degrees': 30}, {'ok': True, 'observation': _obs(2), 'execution_budget': {'steps_used': 2}})
+            self.assertEqual(reloaded.inspects_since_step, 0)
+
+    def test_vista_notes_persistence_and_handoff_block(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / 'notes.json'
+            notes = VistaNotes(p)
+            r1 = notes.update(scene_map='- Start area: rgb-00001-front', working='- [ ] Item A', step=3)
+            self.assertTrue(r1['ok'])
+            r2 = notes.update(working='- [x] Item A (rgb-00005-front)\n- [ ] Item B', step=5)
+            self.assertTrue(r2['ok'])
+            reloaded = VistaNotes(p)
+            cur = reloaded.read()
+            self.assertIn('rgb-00001-front', cur['scene_map'])
+            self.assertIn('[x] Item A', cur['working'])
+            self.assertEqual(cur['updated_at_step'], 5)
+            hb = reloaded.handoff_block()
+            self.assertIn('SCENE_MAP.md', hb)
+            self.assertIn('WORKING.md', hb)
+
+
+class TestVistaMcpProxyIntegration(unittest.TestCase):
+    def test_mcp_proxy_registers_and_runs_vista_tools(self):
+        import hashlib
+
+        img_a = _make_rgb((100, 150, 200))
+        img_b = _make_rgb((200, 120, 80))
+        sha_a = hashlib.sha256(img_a).hexdigest()
+        sha_b = hashlib.sha256(img_b).hexdigest()
+        images_by_ref = {
+            'rgb-00001-front': img_a,
+            'rgb-00001-back': img_a,
+            'rgb-00001-left': img_a,
+            'rgb-00001-right': img_a,
+            'rgb-00002-front': img_b,
+            'rgb-00002-back': img_b,
+            'rgb-00002-left': img_b,
+            'rgb-00002-right': img_b,
+        }
+        shas = {k: (sha_a if '00001' in k else sha_b) for k in images_by_ref}
+        rev_box = {'rev': 0}
+
+        def make_obs(rev):
+            idx = rev + 1
+            return {
+                'revision': rev,
+                'observation_mode': 'rgb_only',
+                'images': [
+                    {'view': v, 'image_ref': f'rgb-{idx:05d}-{v}', 'mime_type': 'image/jpeg', 'sha256': shas[f'rgb-{idx:05d}-{v}']}
+                    for v in ('front', 'back', 'left', 'right')
+                ],
+            }
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                if self.path == '/healthz':
+                    body = json.dumps({
+                        'ready': True,
+                        'closed': False,
+                        'tools': [
+                            {'name': 'initialize', 'inputSchema': {'type': 'object', 'properties': {}}},
+                            {'name': 'look', 'inputSchema': {'type': 'object', 'properties': {'revision': {'type': 'integer'}, 'yaw_degrees': {'type': 'number'}}}},
+                            {'name': 'act', 'inputSchema': {'type': 'object', 'properties': {'primitive': {'type': 'string'}, 'revision': {'type': 'integer'}, 'target': {'type': ['object', 'null']}}}},
+                            {'name': 'finish', 'inputSchema': {'type': 'object', 'properties': {'outcome': {'type': 'string'}, 'reason': {'type': 'string'}}}},
+                        ],
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path.startswith('/image/'):
+                    ref = self.path.removeprefix('/image/')
+                    data = images_by_ref[ref]
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'image/jpeg')
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_POST(self):
+                length = int(self.headers.get('Content-Length', '0'))
+                req = json.loads(self.rfile.read(length))
+                name = req['name']
+                if name == 'initialize':
+                    resp = {'initialized': True, 'observation': make_obs(rev_box['rev'])}
+                else:
+                    rev_box['rev'] += 1
+                    resp = {'ok': True, 'observation': make_obs(rev_box['rev']), 'execution_budget': {'steps_used': rev_box['rev']}}
+                body = json.dumps(resp).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        port = httpd.server_port
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                async def run_check():
+                    server = await create_server(
+                        f'http://127.0.0.1:{port}',
+                        vista_visual_memory=True,
+                        vista_notes=True,
+                        vista_predict_observe=True,
+                        vista_state_dir=td,
+                    )
+                    tools = {tool.name: tool for tool in server._tool_manager.list_tools()}
+                    for expected in ('visual_history', 'inspect_views', 'read_notes', 'update_notes'):
+                        self.assertIn(expected, tools)
+
+                    await tools['initialize'].fn()
+                    await tools['look'].fn(revision=0, yaw_degrees=30)
+
+                    hist_blocks = await tools['visual_history'].fn()
+                    hist_data = json.loads(hist_blocks[0].text)
+                    self.assertEqual(hist_data['total_archived_entries'], 2)
+
+                    insp_blocks = await tools['inspect_views'].fn(
+                        question='Verify archived frame vs current',
+                        views=[
+                            {'label': 'old', 'image_ref': 'rgb-00001-front'},
+                            {'label': 'now', 'image_ref': 'rgb-00002-front', 'region': [0.25, 0.25, 0.75, 0.75]},
+                        ],
+                    )
+                    insp_data = json.loads(insp_blocks[0].text)
+                    self.assertTrue(insp_data['ok'])
+                    self.assertTrue(any(getattr(b, 'type', None) == 'image' for b in insp_blocks))
+
+                    up_blocks = await tools['update_notes'].fn(scene_map='Start: rgb-00001-front', working='- [ ] step 1')
+                    self.assertTrue(json.loads(up_blocks[0].text)['ok'])
+                    rd_blocks = await tools['read_notes'].fn()
+                    rd_data = json.loads(rd_blocks[0].text)
+                    self.assertEqual(rd_data['scene_map'], 'Start: rgb-00001-front')
+
+                asyncio.run(run_check())
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
+if __name__ == '__main__':
+    unittest.main()
