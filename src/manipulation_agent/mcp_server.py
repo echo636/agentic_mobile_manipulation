@@ -328,7 +328,7 @@ def loopback_host(value):
 
 async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=False, guard_state=None,
                         enable_click_echo=False, max_inline_image_bytes=0, state_memory=False,
-                        rolling_handoff_steps=0, planning_mode='off', handoff_note=False,
+                        rolling_handoff_steps=0, rolling_handoff_images=0, planning_mode='off', handoff_note=False,
                         selection_assist=False, argument_tolerance=False, failure_look_again=False,
                         failure_memory=False, place_look_again=False, finish_evidence=False,
                         finish_evidence_judge=None, finish_evidence_dir=None, finish_evidence_state=None,
@@ -391,6 +391,38 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
         evidence = FinishEvidence(judge=judge, log_dir=finish_evidence_dir, crop=evidence_crops,
                                   state_path=finish_evidence_state)
     segment_steps = 0
+    segment_images = 0
+    handoff_due_emitted = False
+
+    def _handoff_limit_hit(extra_images: int = 0) -> bool:
+        return (
+            (rolling_handoff_steps > 0 and segment_steps >= rolling_handoff_steps)
+            or (rolling_handoff_images > 0 and (segment_images + extra_images) >= rolling_handoff_images)
+        )
+
+    def _handoff_due_payload(projected_images: int) -> dict:
+        _vista_handoff_tail = ''
+        if vista_note_store is not None:
+            _vista_handoff_tail += (
+                ' Before ending this turn, call update_notes to save your latest scene_map '
+                '(with key image_ref bookmarks) and working checklist.'
+            )
+        if vista_memory is not None:
+            _vista_handoff_tail += (
+                ' All prior RGB frames remain archived in visual_history / inspect_views.'
+            )
+        return {
+            'due': True,
+            'segment_steps': segment_steps,
+            'segment_images': projected_images,
+            'message': (
+                'Rolling context checkpoint reached. If the task is not yet complete, end this '
+                'turn briefly without calling finish so the controller can continue in a fresh '
+                'context window with state_memory.'
+                + _vista_handoff_tail
+                + (HANDOFF_NOTE_REQUEST if handoff_note else '')
+            ),
+        }
     _vista_root = Path(vista_state_dir) if vista_state_dir else None
     vista_memory = (
         VisualMemoryStore((_vista_root / 'visual_memory_index.json') if _vista_root else None)
@@ -425,8 +457,12 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     arguments = unwrapped
 
             async def call():
-                nonlocal segment_steps, arguments
-                if rolling_handoff_steps > 0 and name in ('act', 'look') and segment_steps >= rolling_handoff_steps:
+                nonlocal segment_steps, segment_images, handoff_due_emitted, arguments
+                if name in ('act', 'look') and _handoff_limit_hit():
+                    reason_detail = (
+                        f'{segment_steps} act/look steps ({segment_images} images)'
+                        if rolling_handoff_images > 0 else f'{segment_steps} act/look steps'
+                    )
                     checkpoint = {
                         'ok': False,
                         'error': {
@@ -434,7 +470,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                             'action_step_used': False,
                             'world_may_have_changed': False,
                             'message': (
-                                f'Rolling context checkpoint reached after {segment_steps} act/look steps in this '
+                                f'Rolling context checkpoint reached after {reason_detail} in this '
                                 'session. Stop calling tools and end this turn briefly now (do NOT call finish); '
                                 'the controller will immediately continue this live episode in a fresh context '
                                 'window with your state_memory.'
@@ -558,33 +594,19 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     if proxy_memory is not None:
                         local_task_graph.sync_from_state_memory(proxy_memory)
                     local_task_graph.observe_public_action(name, arguments if isinstance(arguments, dict) else None, result)
-                if rolling_handoff_steps > 0 and name in ('act', 'look') and isinstance(result, dict):
+                if (rolling_handoff_steps > 0 or rolling_handoff_images > 0) and name in ('act', 'look') and isinstance(result, dict):
                     step_used = not (isinstance(result.get('error'), dict)
                                      and result['error'].get('action_step_used') is False)
                     if step_used:
                         segment_steps += 1
-                        if segment_steps == rolling_handoff_steps:
-                            _vista_handoff_tail = ''
-                            if vista_note_store is not None:
-                                _vista_handoff_tail += (
-                                    ' Before ending this turn, call update_notes to save your latest scene_map '
-                                    '(with key image_ref bookmarks) and working checklist.'
-                                )
-                            if vista_memory is not None:
-                                _vista_handoff_tail += (
-                                    ' All prior RGB frames remain archived in visual_history / inspect_views.'
-                                )
-                            result['rolling_handoff'] = {
-                                'due': True,
-                                'segment_steps': segment_steps,
-                                'message': (
-                                    'Rolling context checkpoint reached. If the task is not yet complete, end this '
-                                    'turn briefly without calling finish so the controller can continue in a fresh '
-                                    'context window with state_memory.'
-                                    + _vista_handoff_tail
-                                    + (HANDOFF_NOTE_REQUEST if handoff_note else '')
-                                ),
-                            }
+                        obs_now = result.get('observation') if isinstance(result.get('observation'), dict) else {}
+                        obs_imgs = (
+                            len(obs_now.get('images') or [])
+                            if obs_now.get('observation_mode') == 'rgb_only' else 0
+                        )
+                        if not handoff_due_emitted and _handoff_limit_hit(extra_images=obs_imgs):
+                            handoff_due_emitted = True
+                            result['rolling_handoff'] = _handoff_due_payload(segment_images + obs_imgs)
                 content = [types.TextContent(type='text', text=json.dumps(without_wall_clock(result), ensure_ascii=False))]
                 adjustment = result.get('selection_adjustment') if isinstance(result, dict) else None
                 if (selection_assist and pre_source is not None and isinstance(adjustment, dict)
@@ -700,6 +722,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         content.append(types.ImageContent(
                             type='image', data=base64.b64encode(out_data).decode(), mimeType=out_mime,
                             _meta={'codex/imageDetail': 'original'}))
+                segment_images += sum(1 for item in content if isinstance(item, types.ImageContent))
                 return content
             # Finish must reach bridge.request_finish while an action is pending.
             # The bridge sets only stop intent here; simulator access and scoring
@@ -850,6 +873,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                 return [types.TextContent(type='text', text=json.dumps(without_wall_clock(payload), ensure_ascii=False))]
 
         async def invoke_inspect_views(**arguments):
+            nonlocal segment_images, handoff_due_emitted
             async with lock:
                 if argument_tolerance:
                     from .tools.tolerance import unwrap
@@ -868,6 +892,11 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     _fetch_archived,
                     combine_sheet=(max_inline_image_bytes == 0),
                 )
+                projected_images = segment_images + len(images_out)
+                if (rolling_handoff_images > 0 and not handoff_due_emitted
+                        and projected_images >= rolling_handoff_images and isinstance(payload, dict)):
+                    handoff_due_emitted = True
+                    payload['rolling_handoff'] = _handoff_due_payload(projected_images)
                 content = [types.TextContent(type='text', text=json.dumps(without_wall_clock(payload), ensure_ascii=False))]
                 for caption, img_bytes in images_out:
                     enc_bytes, enc_mime = encode_within_byte_limit(img_bytes, 'image/jpeg', max_inline_image_bytes)
@@ -875,6 +904,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     content.append(types.ImageContent(
                         type='image', data=base64.b64encode(enc_bytes).decode(), mimeType=enc_mime,
                         _meta={'codex/imageDetail': 'original'}))
+                segment_images = projected_images
                 return content
 
         registered.append(Tool(
@@ -962,6 +992,7 @@ async def run_stdio_parsing_string_arguments(server):
 
 async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, finish_guard=False, guard_state=None,
               enable_click_echo=False, max_inline_image_bytes=0, state_memory=False, rolling_handoff_steps=0,
+              rolling_handoff_images=0,
               planning_mode='off', handoff_note=False, selection_assist=False, argument_tolerance=False,
               failure_look_again=False, failure_memory=False, place_look_again=False, finish_evidence=False,
               finish_evidence_judge=None, finish_evidence_dir=None, finish_evidence_state=None,
@@ -973,6 +1004,7 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
                                  max_inline_image_bytes=max_inline_image_bytes,
                                  state_memory=state_memory,
                                  rolling_handoff_steps=rolling_handoff_steps,
+                                 rolling_handoff_images=rolling_handoff_images,
                                  planning_mode=planning_mode, handoff_note=handoff_note,
                                  selection_assist=selection_assist, argument_tolerance=argument_tolerance,
                                  failure_look_again=failure_look_again, failure_memory=failure_memory,
@@ -1016,6 +1048,8 @@ def main():
                         help='harness option: attach structured public state memory and enable memory-aware finish guard')
     parser.add_argument('--rolling-handoff-steps', type=int, default=0,
                         help='harness option: pause session after N act/look steps for rolling context handoff (0=off)')
+    parser.add_argument('--rolling-handoff-images', type=int, default=0,
+                        help='harness option: pause session after M inline images sent in this segment for rolling context handoff (0=off)')
     parser.add_argument('--planning-mode', choices=('off', 'task_graph'), default='off',
                         help='harness option: general precondition and cost-aware task graph planner (default off)')
     parser.add_argument('--handoff-progress-note', choices=('off', 'on'), default='off',
@@ -1070,6 +1104,7 @@ def main():
                     max_inline_image_bytes=max(0, int(args.max_inline_image_bytes)),
                     state_memory=args.state_memory == 'on',
                     rolling_handoff_steps=max(0, int(args.rolling_handoff_steps)),
+                    rolling_handoff_images=max(0, int(args.rolling_handoff_images)),
                     planning_mode=args.planning_mode,
                     handoff_note=args.handoff_progress_note == 'on',
                     selection_assist=args.selection_assist == 'on',

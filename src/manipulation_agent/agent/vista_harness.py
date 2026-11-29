@@ -131,7 +131,8 @@ UPDATE_NOTES_TOOL: dict[str, Any] = {
         'Save concise updates to your persistent Markdown notes (0 action steps). Pass scene_map and/or working '
         'strings to replace those notes (omit or pass null to keep unchanged). Include useful image_ref bookmarks '
         '(e.g. before closing an enclosure or upon spotting key items) so you can inspect them later even after '
-        'context resets.'
+        'context resets. Only mark an item [x] in working or record a final placement in scene_map after directly '
+        'confirming it in the latest RGB or public receipt; leave unverified items [ ].'
     ),
     'inputSchema': {
         'type': 'object',
@@ -201,7 +202,9 @@ def vista_instructions(*, visual_memory: bool = False, notes: bool = False,
         parts.append(
             'Persistent notes (0 action steps): use update_notes / read_notes to maintain concise Markdown notes in '
             'scene_map (observed areas, items, closed-enclosure contents, and key image_ref bookmarks) and working '
-            '(checklist of required goals and next actions). Update notes at milestones and before context handoffs.'
+            '(checklist of required goals and next actions). Update notes at milestones and before context handoffs. '
+            'Only mark an item [x] or record a final placement after verifying it in the latest RGB or public receipt; '
+            'if fresh RGB ever disagrees with earlier notes, trust the fresh RGB and correct your notes.'
         )
     return '\n'.join(parts)
 
@@ -861,7 +864,13 @@ class VistaNotes:
     def handoff_block(self) -> str:
         parts: list[str] = []
         if self.scene_map:
-            parts.append('=== Persistent SCENE_MAP.md (your own notes & image_ref bookmarks) ===\n' + self.scene_map)
+            parts.append(
+                '=== Persistent SCENE_MAP.md (self-authored notes & image_ref bookmarks; '
+                'if fresh RGB conflicts with earlier notes, trust fresh RGB) ===\n' + self.scene_map
+            )
         if self.working:
-            parts.append('=== Persistent WORKING.md (your active checklist & plan) ===\n' + self.working)
+            parts.append(
+                '=== Persistent WORKING.md (self-authored checklist; '
+                're-verify [x] items against fresh RGB/receipts before finishing) ===\n' + self.working
+            )
         return '\n\n'.join(parts)

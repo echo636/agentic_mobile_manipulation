@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 CLOSED_CLAIM_OFFSET = 1000   # judge claim index of the "is closed now" check paired with item <index>
-MAX_ROUNDS = 3            # checklist request + up to two evidence checks that may send work back
+MAX_ROUNDS = 5            # checklist request + up to four evidence checks that may send work back
 RESERVE_MIN_STEPS = 10
 _PT = r'(?:\|\s*\[?\s*(?P<{x}>[01](?:\.\d+)?)\s*,\s*(?P<{y}>[01](?:\.\d+)?)\s*\]?)?\s*'
 LINE_RE = re.compile(

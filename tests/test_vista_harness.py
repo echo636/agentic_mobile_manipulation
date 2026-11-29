@@ -308,6 +308,150 @@ class TestVistaMcpProxyIntegration(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_rolling_handoff_images_triggers_on_inspect_and_blocks_next_act(self):
+        """Image-budget rolling handoff triggers across act/look + inspect_views and blocks subsequent act/look."""
+        import asyncio
+        import hashlib
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        from manipulation_agent.mcp_server import create_server
+
+        img_bytes = _make_rgb((120, 160, 200))
+        sha = hashlib.sha256(img_bytes).hexdigest()
+        rev_box = {'rev': 0}
+
+        def make_obs(rev):
+            idx = rev + 1
+            return {
+                'revision': rev,
+                'observation_mode': 'rgb_only',
+                'images': [
+                    {'view': v, 'image_ref': f'rgb-{idx:05d}-{v}', 'mime_type': 'image/jpeg', 'sha256': sha}
+                    for v in ('front', 'back', 'left', 'right')
+                ],
+            }
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                if self.path == '/healthz':
+                    body = json.dumps({
+                        'ready': True,
+                        'closed': False,
+                        'tools': [
+                            {'name': 'initialize', 'inputSchema': {'type': 'object', 'properties': {}}},
+                            {'name': 'look', 'inputSchema': {'type': 'object', 'properties': {'revision': {'type': 'integer'}, 'yaw_degrees': {'type': 'number'}}}},
+                            {'name': 'act', 'inputSchema': {'type': 'object', 'properties': {'primitive': {'type': 'string'}, 'revision': {'type': 'integer'}, 'target': {'type': ['object', 'null']}}}},
+                            {'name': 'finish', 'inputSchema': {'type': 'object', 'properties': {'outcome': {'type': 'string'}, 'reason': {'type': 'string'}}}},
+                        ],
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path.startswith('/image/'):
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'image/jpeg')
+                    self.send_header('Content-Length', str(len(img_bytes)))
+                    self.end_headers()
+                    self.wfile.write(img_bytes)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_POST(self):
+                length = int(self.headers.get('Content-Length', '0'))
+                req = json.loads(self.rfile.read(length))
+                if req['name'] == 'initialize':
+                    resp = {'initialized': True, 'observation': make_obs(rev_box['rev'])}
+                else:
+                    rev_box['rev'] += 1
+                    resp = {'ok': True, 'observation': make_obs(rev_box['rev']), 'execution_budget': {'steps_used': rev_box['rev']}}
+                body = json.dumps(resp).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        port = httpd.server_port
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                async def run_check():
+                    # Limit = 9 images: initialize sends 4, look sends 4 (total 8 < 9), inspect_views sends 2 (total 10 >= 9).
+                    server = await create_server(
+                        f'http://127.0.0.1:{port}',
+                        rolling_handoff_steps=20,
+                        rolling_handoff_images=9,
+                        max_inline_image_bytes=9600,
+                        vista_visual_memory=True,
+                        vista_notes=True,
+                        vista_state_dir=td,
+                    )
+                    tools = {tool.name: tool for tool in server._tool_manager.list_tools()}
+                    await tools['initialize'].fn()
+                    look1 = json.loads((await tools['look'].fn(revision=0, yaw_degrees=30))[0].text)
+                    self.assertNotIn('rolling_handoff', look1)
+
+                    insp = json.loads((await tools['inspect_views'].fn(
+                        question='Check two frames',
+                        views=[
+                            {'label': 'a', 'image_ref': 'rgb-00001-front'},
+                            {'label': 'b', 'image_ref': 'rgb-00002-front'},
+                        ],
+                    ))[0].text)
+                    self.assertTrue(insp['ok'])
+                    self.assertTrue(insp.get('rolling_handoff', {}).get('due'))
+                    self.assertEqual(insp['rolling_handoff']['segment_images'], 10)
+
+                    # update_notes is still allowed after image limit is hit, while look/act hits checkpoint.
+                    up = json.loads((await tools['update_notes'].fn(working='- [ ] continue after handoff'))[0].text)
+                    self.assertTrue(up['ok'])
+                    look2 = json.loads((await tools['look'].fn(revision=1, yaw_degrees=30))[0].text)
+                    self.assertFalse(look2['ok'])
+                    self.assertEqual(look2['error']['code'], 'rolling_handoff_checkpoint')
+
+                asyncio.run(run_check())
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_vista_notes_handoff_truth_precedence_and_controller_image_handoff_due(self):
+        import importlib.util
+        with tempfile.TemporaryDirectory() as td:
+            notes = VistaNotes(Path(td) / 'notes.json')
+            notes.update(scene_map='table: item', working='- [x] done', step=5)
+            block = notes.handoff_block()
+            self.assertIn('trust fresh RGB', block)
+            self.assertIn('re-verify [x]', block)
+
+        ctrl_path = Path(__file__).resolve().parents[1] / 'scripts' / 'run_codex_controller.py'
+        spec = importlib.util.spec_from_file_location('run_codex_controller_testmod', ctrl_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        fake_events = [{
+            'type': 'item.completed',
+            'item': {
+                'type': 'mcp_tool_call',
+                'tool': 'inspect_views',
+                'result': {'content': [{'type': 'text', 'text': json.dumps({'ok': True, 'rolling_handoff': {'due': True}})}]},
+            },
+        }]
+        self.assertTrue(mod.rolling_handoff_due(
+            fake_events, returncode=0, finish_received=False, timed_out=False,
+            rolling_handoff_steps=35, rolling_handoff_images=100, handoffs=0,
+        ))
+        self.assertTrue(mod.rolling_handoff_due(
+            fake_events, returncode=0, finish_received=False, timed_out=False,
+            rolling_handoff_steps=0, rolling_handoff_images=100, handoffs=0,
+        ))
+
 
 if __name__ == '__main__':
     unittest.main()
