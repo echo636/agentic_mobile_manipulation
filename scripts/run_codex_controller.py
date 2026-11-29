@@ -134,13 +134,14 @@ def latest_steps_remaining(events):
 
 
 def rolling_handoff_due(events, *, returncode, finish_received, timed_out, rolling_handoff_steps,
-                        rolling_handoff_images=0, cleanup_reason=None, handoffs=0, max_handoffs=40):
-    """True when the segment reached its rolling step/image window without finishing the episode."""
+                        rolling_handoff_images=0, thread_robot_calls=0, cleanup_reason=None, handoffs=0, max_handoffs=40):
+    """True when the segment or current thread reached its rolling step/image window without finishing."""
     if (rolling_handoff_steps <= 0 and rolling_handoff_images <= 0) or finish_received or timed_out or handoffs >= max_handoffs:
         return False
     if cleanup_reason == 'rolling_handoff_step_limit':
         return True
-    step_hit = rolling_handoff_steps > 0 and segment_robot_calls(events) >= rolling_handoff_steps
+    seg_calls = segment_robot_calls(events)
+    step_hit = rolling_handoff_steps > 0 and max(seg_calls, int(thread_robot_calls)) >= rolling_handoff_steps
     return returncode == 0 and (step_hit or saw_rolling_handoff_checkpoint(events))
 
 
@@ -581,6 +582,7 @@ def main(argv=None, *, allow_client=False):
         episode_memory.ingest_compat_events(segment_events, namespace='segment0')
     continuations=[]
     resume_count = fork_count = nudge_count = handoff_count = 0
+    thread_robot_calls = segment_robot_calls(segment_events)
     for attempt in itertools.count(1):
         remaining=(None if metadata['effective_timeout_seconds'] is None else
                    metadata['effective_timeout_seconds']-(time.monotonic()-policy_started_monotonic))
@@ -590,12 +592,19 @@ def main(argv=None, *, allow_client=False):
                 segment_events, returncode=process.returncode, finish_received=process.finish_received,
                 timed_out=process.timed_out, rolling_handoff_steps=args.rolling_handoff_steps,
                 rolling_handoff_images=args.rolling_handoff_images,
+                thread_robot_calls=thread_robot_calls,
                 cleanup_reason=process.cleanup_reason, handoffs=handoff_count):
             mode = 'handoff'
         if mode is None and client in {'codex', 'claude', 'agy'} and unfinished_turn_nudge(
                 segment_events, returncode=process.returncode, finish_received=process.finish_received,
                 timed_out=process.timed_out, nudges=nudge_count, max_nudges=args.unfinished_turn_nudges):
-            mode = 'nudge'
+            # If the current thread is already near the rolling step cap (>=75%), upgrade a same-thread
+            # nudge into a clean rolling handoff so restarting the proxy never lets one session bloat past the cap.
+            if (args.rolling_handoff_steps > 0 and handoff_count < 40
+                    and thread_robot_calls >= max(1, (args.rolling_handoff_steps * 3) // 4)):
+                mode = 'handoff'
+            else:
+                mode = 'nudge'
         backoff = 0 if mode in {'nudge', 'handoff'} else args.resume_backoff_seconds
         if ((process.returncode == 0 and mode not in {'nudge', 'handoff'}) or process.finish_received or process.timed_out or
                 (not thread_id and mode != 'handoff') or mode is None or
@@ -681,8 +690,10 @@ def main(argv=None, *, allow_client=False):
         process.finish_received=resumed.finish_received
         process.cleanup_reason=resumed.cleanup_reason
         process.duration_seconds=time.monotonic()-policy_started_monotonic
+        seg_calls_now = segment_robot_calls(segment_events)
         if mode == 'fork':
             fork_count += 1
+            thread_robot_calls += seg_calls_now
             if not continued_thread or continued_thread == thread_id:
                 metadata['provider_recovery']['state']='fork_identity_unconfirmed'
                 write_json(args.output/'controller.json',metadata)
@@ -690,11 +701,14 @@ def main(argv=None, *, allow_client=False):
             thread_id = continued_thread
         elif mode == 'handoff':
             handoff_count += 1
+            thread_robot_calls = seg_calls_now
             if continued_thread:
                 thread_id = continued_thread
         elif mode == 'nudge':
-            nudge_count = 0 if segment_robot_calls(segment_events) else nudge_count + 1
+            thread_robot_calls += seg_calls_now
+            nudge_count = 0 if seg_calls_now else nudge_count + 1
         else:
+            thread_robot_calls += seg_calls_now
             resume_count += 1
     if continuations:
         metadata['rate_limit_continuations']=continuations

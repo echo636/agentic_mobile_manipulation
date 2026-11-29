@@ -27,6 +27,8 @@ from pathlib import Path
 CLOSED_CLAIM_OFFSET = 1000   # judge claim index of the "is closed now" check paired with item <index>
 MAX_ROUNDS = 5            # checklist request + up to four evidence checks that may send work back
 RESERVE_MIN_STEPS = 10
+_LOCOMOTION_PRIMITIVES = frozenset({'navigate_to', 'return_to'})
+_SAME_ZONE_RADIUS_M = 2.5  # manipulations within 2.5 m of where a photo was taken invalidate that photo
 _PT = r'(?:\|\s*\[?\s*(?P<{x}>[01](?:\.\d+)?)\s*,\s*(?P<{y}>[01](?:\.\d+)?)\s*\]?)?\s*'
 LINE_RE = re.compile(
     r'^\s*(?:[-*]\s*)?(?:ITEM\s*\d*\s*[:.)-]\s*)?(?P<item>[^|]+?)\s*\|\s*(?P<ref>rgb-\d+-[a-z]+|none|receipt)\s*'
@@ -37,12 +39,14 @@ REQUEST = (
     'finish(outcome=achieved) was not accepted yet. Before finishing, list every item the instruction requires and '
     'show image evidence for each. Call finish(outcome=achieved) again with a reason made of one line per item, '
     'exactly:\n  ITEM: <what x count -> where> | <image_ref> | <x>, <y>\n'
-    'The image_ref must come from an observation returned by your last act or later (use look, or move and look, so '
-    'the item and where it is are visible), and the point must be on that item. Write "| none" if you cannot show it. '
+    'Each image_ref must come from an observation taken at that place at or after your last manipulation there '
+    '(moving with navigate_to/return_to or calling look does not invalidate earlier photos of untouched rooms, so '
+    'you may cite earlier verified room image_refs from visual_history or your scene_map), and the point must be on '
+    'that item. Write "| none" if you cannot show it. '
     'The cited points will be cropped and checked one by one. For something you put inside an enclosure and then '
     'closed, you may cite the image taken after putting it in and before closing (point on the item), followed by '
-    'a fresh image showing that the enclosure is closed now:\n'
-    '  ITEM: <what x count -> where> | <image_ref before closing> | <x>, <y> | <fresh image_ref> | <x>, <y>\n'
+    'an image showing that the enclosure is closed now:\n'
+    '  ITEM: <what x count -> where> | <image_ref before closing> | <x>, <y> | <closed image_ref> | <x>, <y>\n'
     'For non-visual robot states confirmed by public action receipts (such as empty hand or a completed toggle_off), '
     'you may write "| receipt".')
 JUDGE_INSTRUCTIONS = (
@@ -186,6 +190,9 @@ class FinishEvidence:
         self.enclosures = {}
         self.preclose_used = 0
         self.ref_to_revision: dict[str, int] = {}
+        self.ref_to_location: dict[str, str] = {}
+        self.ref_to_xy: dict[str, list[float]] = {}
+        self.manip_history: list[dict] = []
         self.last_hand_state: str | None = None
         self.toggle_off_count = 0
         self.toggle_on_count = 0
@@ -212,6 +219,16 @@ class FinishEvidence:
                 self.enclosures = state['enclosures']
             if isinstance(state.get('ref_to_revision'), dict):
                 self.ref_to_revision = {str(k).lower(): int(v) for k, v in state['ref_to_revision'].items()}
+            if isinstance(state.get('ref_to_location'), dict):
+                self.ref_to_location = {str(k).lower(): str(v) for k, v in state['ref_to_location'].items()}
+            if isinstance(state.get('ref_to_xy'), dict):
+                self.ref_to_xy = {
+                    str(k).lower(): [float(v[0]), float(v[1])]
+                    for k, v in state['ref_to_xy'].items()
+                    if isinstance(v, list) and len(v) == 2
+                }
+            if isinstance(state.get('manip_history'), list):
+                self.manip_history = [m for m in state['manip_history'] if isinstance(m, dict)]
             if isinstance(state.get('memory'), dict):
                 self.memory = StateMemory.from_dict(state['memory'])
             if state.get('obs_heading') is not None:
@@ -237,6 +254,9 @@ class FinishEvidence:
                 'enclosures': self.enclosures,
                 'preclose_used': self.preclose_used,
                 'ref_to_revision': self.ref_to_revision,
+                'ref_to_location': self.ref_to_location,
+                'ref_to_xy': self.ref_to_xy,
+                'manip_history': self.manip_history,
                 'last_hand_state': self.last_hand_state,
                 'toggle_off_count': self.toggle_off_count,
                 'toggle_on_count': self.toggle_on_count,
@@ -330,6 +350,29 @@ class FinishEvidence:
         n = len(self.first_checklist or [])
         return max(RESERVE_MIN_STEPS, 2 * n)
 
+    def _required_fresh_rev(self, ref) -> int:
+        """Spatial-locality freshness floor: locomotion and distant-room actions do not stale untouched room photos."""
+        if not ref:
+            return int(self.fresh_after)
+        key = str(ref).lower()
+        ref_xy = self.ref_to_xy.get(key)
+        ref_loc = self.ref_to_location.get(key)
+        if ref_xy is None and ref_loc is None:
+            return int(self.fresh_after)
+        req = 0
+        for entry in self.manip_history:
+            m_rev = int(entry.get('rev') or 0)
+            m_xy = entry.get('xy')
+            m_loc = entry.get('loc')
+            if ref_xy is not None and isinstance(m_xy, list) and len(m_xy) == 2:
+                dx = ref_xy[0] - float(m_xy[0])
+                dy = ref_xy[1] - float(m_xy[1])
+                if (dx * dx + dy * dy) <= (_SAME_ZONE_RADIUS_M * _SAME_ZONE_RADIUS_M):
+                    req = max(req, m_rev)
+            elif m_loc == ref_loc:
+                req = max(req, m_rev)
+        return req
+
     def observe(self, name, result, arguments=None):
         """Track budget, freshness and own enclosure records; returns a one-time reminder text or None."""
         if not isinstance(result, dict):
@@ -341,11 +384,20 @@ class FinishEvidence:
         obs = result.get('observation')
         if isinstance(obs, dict) and isinstance(obs.get('revision'), int):
             rev = obs['revision']
+            loc = str(self.memory.current_location or '__default__')
+            stance = getattr(self.memory, '_obs_stance', None)
+            xy = [float(stance[0]), float(stance[1])] if isinstance(stance, list) and len(stance) == 2 else None
             for img in (obs.get('images') or []):
                 if isinstance(img, dict) and isinstance(img.get('image_ref'), str):
-                    self.ref_to_revision[img['image_ref'].lower()] = rev
-            if name == 'act':
+                    key = img['image_ref'].lower()
+                    self.ref_to_revision[key] = rev
+                    self.ref_to_location[key] = loc
+                    if xy is not None:
+                        self.ref_to_xy[key] = xy
+            prim = str(arguments.get('primitive') or '') if isinstance(arguments, dict) else ''
+            if name == 'act' and prim not in _LOCOMOTION_PRIMITIVES:
                 self.fresh_after = rev
+                self.manip_history.append({'rev': rev, 'loc': loc, 'xy': xy})
         note = None
         if (name in ('act', 'look') and not self.reminded and isinstance(self.steps_remaining, int)
                 and self.steps_remaining > 0 and self.steps_remaining <= self.reserve()):
@@ -397,10 +449,14 @@ class FinishEvidence:
             status, preclose = None, None
             if it['image_ref'] is None or it['point'] is None:
                 status = 'no_evidence'
-            elif rev is None or rev < self.fresh_after:
+            elif (it.get('closed_image_ref') is not None
+                  or rev is None
+                  or rev < self._required_fresh_rev(it['image_ref'])):
                 rev2 = self._ref_revision(it.get('closed_image_ref')) if it.get('closed_image_ref') else None
                 preclose = self.preclose_window(rev) if rev is not None else None
-                if preclose is None or rev2 is None or rev2 < self.fresh_after or it.get('closed_point') is None:
+                if (preclose is None or rev2 is None
+                        or rev2 < self._required_fresh_rev(it.get('closed_image_ref'))
+                        or it.get('closed_point') is None):
                     status, preclose = 'stale_image', None
             if status is None:
                 try:

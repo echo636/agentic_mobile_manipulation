@@ -451,6 +451,72 @@ class TestVistaMcpProxyIntegration(unittest.TestCase):
             fake_events, returncode=0, finish_received=False, timed_out=False,
             rolling_handoff_steps=0, rolling_handoff_images=100, handoffs=0,
         ))
+        # Cumulative thread_robot_calls triggers handoff even when the latest segment had fewer steps (after nudge).
+        self.assertTrue(mod.rolling_handoff_due(
+            [], returncode=0, finish_received=False, timed_out=False,
+            rolling_handoff_steps=60, thread_robot_calls=62, handoffs=0,
+        ))
+
+    def test_finish_evidence_multiroom_locomotion_preserves_untouched_room_freshness(self):
+        """Locomotion (navigate_to/return_to) and manipulation in Room B must not stale Room A's photo."""
+        from manipulation_agent.tools.finish_evidence import FinishEvidence
+
+        def _judge(text, imgs):
+            verdicts = {}
+            for line in text.splitlines():
+                if line.startswith('Claim '):
+                    idx = int(line.split()[1].rstrip(':'))
+                    verdicts[idx] = ('yes', 'ok')
+            return verdicts, {'input_tokens': 10}, 0.1
+
+        with tempfile.TemporaryDirectory() as td:
+            state_p = Path(td) / 'fe_state.json'
+            ev = FinishEvidence(judge=_judge, log_dir=td, crop=lambda d, p: [('close', d)], state_path=state_p)
+            # Room A (x=0, y=0): place item at rev 10 -> photo rgb-00011-front captured at Room A
+            ev.observe('act', {
+                'ok': True, 'execution_budget': {'steps_remaining': 80},
+                'observation': {'revision': 10, 'images': [{'view': 'front', 'image_ref': 'rgb-00011-front'}]},
+                '_private_odometry': {'xy': [0.0, 0.0], 'yaw_deg': 0.0},
+            }, {'primitive': 'place_on_top'})
+            # Navigate to Room B (x=6, y=0) at rev 11
+            ev.observe('act', {
+                'ok': True, 'execution_budget': {'steps_remaining': 79},
+                'observation': {'revision': 11, 'images': [{'view': 'front', 'image_ref': 'rgb-00012-front'}]},
+                '_private_odometry': {'xy': [6.0, 0.0], 'yaw_deg': 0.0},
+            }, {'primitive': 'navigate_to'})
+            # Manipulate in Room B at rev 12 -> photo rgb-00013-front captured at Room B
+            ev.observe('act', {
+                'ok': True, 'execution_budget': {'steps_remaining': 78},
+                'observation': {'revision': 12, 'images': [{'view': 'front', 'image_ref': 'rgb-00013-front'}]},
+                '_private_odometry': {'xy': [6.0, 0.0], 'yaw_deg': 0.0},
+            }, {'primitive': 'place_on_top'})
+            # Navigate back to hallway (x=3, y=0) at rev 13 -> locomotion must NOT stale either Room A or Room B!
+            ev.observe('act', {
+                'ok': True, 'execution_budget': {'steps_remaining': 77},
+                'observation': {'revision': 13, 'images': [{'view': 'front', 'image_ref': 'rgb-00014-front'}]},
+                '_private_odometry': {'xy': [3.0, 0.0], 'yaw_deg': 0.0},
+            }, {'primitive': 'return_to'})
+
+            # Reload across proxy restart to verify persistence of ref_to_xy & manip_history
+            ev2 = FinishEvidence(judge=_judge, log_dir=td, crop=lambda d, p: [('close', d)], state_path=state_p)
+            reason = (
+                'ITEM: dish A -> bed in room A | rgb-00011-front | 0.5, 0.5\n'
+                'ITEM: dish B -> table in room B | rgb-00013-front | 0.5, 0.5'
+            )
+            fwd, payload, _ = ev2.on_finish({'outcome': 'achieved', 'reason': reason}, lambda r: _make_rgb((100, 100, 100)))
+            self.assertTrue(fwd, payload)
+            self.assertEqual(payload['finish_evidence']['decision'], 'accepted')
+
+            # However, if we return near Room A (x=0.4, y=0.3) and manipulate again at rev 14, old rgb-00011-front MUST become stale!
+            ev2.observe('act', {
+                'ok': True, 'execution_budget': {'steps_remaining': 76},
+                'observation': {'revision': 14, 'images': [{'view': 'front', 'image_ref': 'rgb-00015-front'}]},
+                '_private_odometry': {'xy': [0.4, 0.3], 'yaw_deg': 0.0},
+            }, {'primitive': 'grasp'})
+            ev3 = FinishEvidence(judge=_judge, log_dir=td, crop=lambda d, p: [('close', d)], state_path=state_p)
+            fwd2, payload2, _ = ev3.on_finish({'outcome': 'achieved', 'reason': 'ITEM: dish A -> bed | rgb-00011-front | 0.5, 0.5'}, lambda r: _make_rgb((100, 100, 100)))
+            self.assertFalse(fwd2)
+            self.assertIn('stale image', payload2['error']['message'])
 
 
 if __name__ == '__main__':
