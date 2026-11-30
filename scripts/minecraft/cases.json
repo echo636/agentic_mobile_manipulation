@@ -98,5 +98,105 @@
         "skill": "smelt"
       }
     ]
+  },
+  {
+    "id": "depot_shift_west",
+    "home": 8,
+    "jobs": [
+      {
+        "station": "west",
+        "x": 2,
+        "skill": "smelt",
+        "input": "cobblestone",
+        "output": "stone",
+        "count": 8
+      },
+      {
+        "station": "east",
+        "x": 14,
+        "skill": "smelt",
+        "input": "sand",
+        "output": "glass",
+        "count": 1
+      },
+      {
+        "station": "quarry",
+        "x": 0,
+        "skill": "fetch",
+        "output": "diamond",
+        "count": 1
+      },
+      {
+        "station": "store",
+        "x": 5,
+        "skill": "fetch",
+        "output": "iron_ingot",
+        "count": 1
+      },
+      {
+        "station": "trader",
+        "x": 11,
+        "skill": "fetch",
+        "output": "emerald",
+        "count": 1
+      },
+      {
+        "station": "yard",
+        "x": 15,
+        "skill": "fetch",
+        "output": "brick",
+        "count": 1
+      }
+    ]
+  },
+  {
+    "id": "depot_shift_east",
+    "home": 8,
+    "jobs": [
+      {
+        "station": "west",
+        "x": 2,
+        "skill": "smelt",
+        "input": "cobblestone",
+        "output": "stone",
+        "count": 1
+      },
+      {
+        "station": "east",
+        "x": 14,
+        "skill": "smelt",
+        "input": "sand",
+        "output": "glass",
+        "count": 8
+      },
+      {
+        "station": "quarry",
+        "x": 0,
+        "skill": "fetch",
+        "output": "diamond",
+        "count": 1
+      },
+      {
+        "station": "store",
+        "x": 5,
+        "skill": "fetch",
+        "output": "iron_ingot",
+        "count": 1
+      },
+      {
+        "station": "trader",
+        "x": 11,
+        "skill": "fetch",
+        "output": "emerald",
+        "count": 1
+      },
+      {
+        "station": "yard",
+        "x": 15,
+        "skill": "fetch",
+        "output": "brick",
+        "count": 1
+      }
+    ]
   }
 ]

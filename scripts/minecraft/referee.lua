@@ -1,5 +1,5 @@
 -- Private Cuberite fixture and scorer. Only the console can invoke these commands.
-local ids = {stone=1, cobblestone=4, sand=12, glass=20, coal=263, diamond=264, emerald=388}
+local ids = {stone=1, cobblestone=4, sand=12, glass=20, coal=263, diamond=264, iron_ingot=265, brick=336, emerald=388}
 local case = dofile("fixture.lua")
 local prepared = false
 
