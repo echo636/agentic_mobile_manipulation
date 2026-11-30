@@ -114,7 +114,7 @@ def latest_steps_remaining(events):
 def rolling_handoff_due(events, *, returncode, finish_received, timed_out, rolling_handoff_steps,
                         cleanup_reason=None, handoffs=0, max_handoffs=40):
     """True when the segment reached its rolling step window without finishing the episode."""
-    if rolling_handoff_steps <= 0 or finish_received or timed_out or handoffs >= max_handoffs:
+    if rolling_handoff_steps <= 0 or finish_received or timed_out or (max_handoffs is not None and handoffs >= max_handoffs):
         return False
     if cleanup_reason == 'rolling_handoff_step_limit':
         return True
@@ -502,7 +502,8 @@ def main(argv=None, *, allow_client=False):
         if mode is None and client in {'codex', 'claude', 'agy'} and rolling_handoff_due(
                 segment_events, returncode=process.returncode, finish_received=process.finish_received,
                 timed_out=process.timed_out, rolling_handoff_steps=args.rolling_handoff_steps,
-                cleanup_reason=process.cleanup_reason, handoffs=handoff_count):
+                cleanup_reason=process.cleanup_reason, handoffs=handoff_count,
+                max_handoffs=None if args.environment=='minecraft' and args.timeout is None else 40):
             mode = 'handoff'
         if mode is None and client in {'codex', 'claude', 'agy'} and unfinished_turn_nudge(
                 segment_events, returncode=process.returncode, finish_received=process.finish_received,
