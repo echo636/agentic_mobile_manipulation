@@ -1225,6 +1225,8 @@ class StateMemory:
         lines.append('')
         lines.append(self.render_memory_summary(max_chars=750))
 
+        if self.motor_receipts:
+            lines.append('Recent public motor reports: '+json.dumps(self.motor_receipts[-6:]))
         closed_map = self.verified_closed_containers()
         if closed_map:
             closed_desc = '; '.join(

@@ -272,7 +272,7 @@ class VisionHarness:
         out = dict(arguments)
         if name == 'read_skill':
             lower_map = {str(k).lower(): v for k, v in out.items()}
-            norm = {}
+            norm = {'intent': arguments['intent']} if self.require_tool_intent and 'intent' in arguments else {}
             skill_name = lower_map.get('name') or lower_map.get('skill_name') or lower_map.get('skill')
             res_name = lower_map.get('resource')
             if isinstance(skill_name, str):
@@ -423,6 +423,9 @@ class VisionHarness:
                 result['runtime']['observed_simulation_seconds'] = max(0., observed_sim_end - observed_sim_start)
         if name in {'initialize','act','look'} and hasattr(self.backend,'public_player_feedback') and not self.closed:
             result.update(self.backend.public_player_feedback(name))
+        if self.rgb_reference_review and origin=='controller' and result.get('reference_image'):
+            reference=result['reference_image']
+            self._published_rgb.setdefault(reference['image']['image_ref'],copy.deepcopy(reference))
         if self.state_memory_enabled and self.state_memory is not None and not self.closed:
             if name == 'initialize':
                 hand = self._public_hand_state()

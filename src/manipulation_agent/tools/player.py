@@ -23,7 +23,7 @@ def player_instructions(profile, *, planning, memory, review):
     from ..agent.vision_policy import (AUTONOMY_INSTRUCTION, TOOL_INTENT_PROMPT,
         TASK_GRAPH_PLANNING_INSTRUCTION, TASK_GRAPH_INLINE_INSTRUCTION)
     text = """Control one Minecraft survival player using the manipulation MCP tools. Call initialize first.
-Use each view's own coordinates [u,v] from top left. act needs its current image_ref and revision.
+Use [u,v] in [0,1] normalized within the selected view, measured from its top left. act needs its current image_ref and revision.
 Delegate one local operation on the selected surface to the motor. A player can open and inspect
 a container, transfer specified items and quantities, operate a device, wait, and walk. The
 motor sees its own successive images and operates the actual game GUI. Its reported result,
