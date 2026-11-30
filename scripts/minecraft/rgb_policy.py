@@ -10,7 +10,7 @@ import time
 from uuid import UUID
 
 from manipulation_agent.agent.task_graph_planner import TaskGraphSession
-from manipulation_agent.agent.task_notes import TaskNotes
+from manipulation_agent.agent.task_notes import TaskNotes, model_planning_reply
 from manipulation_agent.clients import ClientConfig, CodexAdapter
 from manipulation_agent.contracts import SkillError
 from manipulation_agent.clients.events import rate_limit_error
@@ -34,7 +34,7 @@ TICKS={"type":"integer"}
 WALK=operation("walk",direction=enum("North","South","East","West"),ticks=TICKS)
 BRAIN_SCHEMA=obj(revision=TICKS,image_ref=STRING,command={"anyOf":[
     operation("act",point=POINT,instruction=STRING),operation("schedule",graph_json=STRING),
-    operation("notes",mode=enum("read","write","update"),content=STRING,version=TICKS),
+    operation("notes",mode=enum("read","write","update","select"),content=STRING,version=TICKS),
     operation("finish",reason=STRING)]})
 MOTOR_SCHEMA=obj(revision=TICKS,image_ref=STRING,command={"anyOf":[
     operation("use"),operation("approach"),operation("close"),operation("wait",ticks=TICKS),
@@ -46,6 +46,9 @@ act selects a visible surface pixel and delegates a single local operation in an
 notes stores or retrieves model-authored working memory across the episode; read with empty content, write/update with the current version (initially zero).
 schedule optionally calls the project's real task graph solver with your own estimates. Use it to compare independent time-consuming work. Supply JSON with agent_location, locations:[{id}], travel_cost:[{from_location,to_location,cost_s}], operations:[{id,location,preconditions:[{var,flag:true}],effects:[{var,flag:true}],active_duration_s,passive_duration_s,repeatable:false}], goals:{predicates:[{var,flag:true}]}. Use only observed locations or public beliefs. Later graph calls may supply {graph:delta,completed_operations:[...],started_passive_operations:[...]} to update the same session. The solver returns an ordering, you still choose actual pixels and adapt to receipts."""
 MOTOR="""You execute one local operation on one parent-selected surface (red outline in the world image). You have a separate session from the brain. use walks into reach if needed, faces the selected surface and opens it by normal interaction. approach only approaches, walk moves the player. A window image displays real server slot contents and player inventory. click takes a list of normal GUI clicks; each point is the center of a slot in the full image. Shift-click quickly transfers a stack. Left click picks up or sets down a stack; right click on a destination puts down one item. When splitting, return the remainder on the cursor to its source. For furnaces, there are input, fuel and output slots. Check the new RGB after changes. server slot receipts can be refreshed by closing and reopening. wait advances 1–600 game ticks. done returns a factual receipt and closes the window; blocked returns evidence to the brain when the selected target cannot serve. Choose the next control yourself."""
+GRAPH_INSTRUCTIONS = """Use the shared task graph planner for this episode.
+Before the first physical action, build a provisional graph from the order, your RGB and your own inventory using schedule. Mark uncertain facts as beliefs. Model only the constraints visible or given. Estimate travel and time in seconds. For delayed work use passive_duration_s and passive_effects. Put immediate effects in effects. Use separate start and collection when the player can leave a machine. Use the returned first feasible step to choose a current RGB target. Reconcile the graph after a failed operation or a changed belief. A proposed step must still be grounded in an actual visible target; the model chooses the pixel. The planner cannot manipulate anything or inspect the game.
+The notes tool also accepts goal-tree-v2, and select records the model's chosen method or operation at a reconciled checkpoint."""
 BRAIN_MODEL='gpt-6.2-sol'
 MOTOR_MODEL='gpt-6-astra'
 
@@ -107,7 +110,7 @@ class Session:
         return json.loads(result.read_text())
 
 
-def run(root,game_argv):
+def run(root,game_argv,planning):
     root.mkdir(parents=True,exist_ok=False)
     os.environ['MAS_CLIENT_STATE_ROOT']=str(root/'state')
     (root/'frames').mkdir()
@@ -122,7 +125,8 @@ def run(root,game_argv):
     def act(cmd):
         write(cmd)
         return receive()
-    brain=Session(root,'brain',BRAIN_MODEL,BRAIN,BRAIN_SCHEMA)
+    instructions = BRAIN if planning=='optional' else BRAIN+'\n'+GRAPH_INSTRUCTIONS
+    brain=Session(root,'brain',BRAIN_MODEL,instructions,BRAIN_SCHEMA)
     motor=None
     notes=TaskNotes(root)
     planner=TaskGraphSession()
@@ -135,6 +139,8 @@ def run(root,game_argv):
             obs=row['observation']
             img=(root/'frames'/(obs['image_ref']+'.jpg')).resolve()
             img.write_bytes(base64.b64decode(row['jpeg'],validate=True))
+            if 'game_seconds' in obs:
+                planner.observe_public_action('observe', {}, {'robot_time': {'total_s': obs['game_seconds']}})
             policy=motor or brain
             user={**obs,**({'operation':intent} if motor else {'last_receipt':last_receipt})}
             proposed=policy.decide(user,img)
@@ -156,8 +162,11 @@ def run(root,game_argv):
                 try:
                     graph=json.loads(cmd['graph_json'])
                     if not isinstance(graph,dict): raise ValueError('Expected a graph object')
-                    patch=graph if any(k in graph for k in ('graph','completed_operations','started_passive_operations','reset')) else {'graph':graph}
-                    answer=planner.update_and_solve(patch)['plan']
+                    patch=graph if any(k in graph for k in ('graph','completed_operations','started_passive_operations','remove_operations','remove_entities','reset')) else {'graph':graph}
+                    solved=planner.update_and_solve(patch)
+                    with (root/'schedules.jsonl').open('a') as log:
+                        log.write(json.dumps(dict(**ref,request=patch,result=solved))+'\n')
+                    answer=solved['plan']
                     if answer is None: raise ValueError('No operations in current graph')
                     last_receipt=dict(complete=answer['complete'],steps=[s['op_id'] for s in answer['ordered_steps']],
                                       estimated_s=answer['estimated_finish_clock_s'])
@@ -168,9 +177,10 @@ def run(root,game_argv):
                 try:
                     if cmd['mode']=='read': last_receipt=notes.read()
                     else:
-                        method=notes.write if cmd['mode']=='write' else notes.update
+                        method={'write':notes.write,'update':notes.update,'select':notes.select}[cmd['mode']]
                         last_receipt=method(cmd['content'],cmd['version'],request_id=obs['image_ref'],
                                             revision=obs['revision'],agent_step=skill_count)
+                    last_receipt=model_planning_reply(last_receipt)
                 except SkillError as exc: last_receipt={'notes_error':str(exc)}
                 row=act(dict(kind='observe',**ref))
             elif cmd['kind'] in ('done','blocked'):
@@ -180,7 +190,7 @@ def run(root,game_argv):
                 row=act(dict(kind='end_skill',**ref))
                 motor=None
             else: row=act({**cmd,**ref})
-        record=row['validation']
+        record={**row['validation'],'planning_mode':planning}
     except Exception as exc:
         try:
             write(dict(kind='abort',reason=str(exc)))
@@ -200,9 +210,10 @@ def run(root,game_argv):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--planning',choices=('optional','task-graph'),default='optional')
     parser.add_argument('game',nargs=argparse.REMAINDER)
     args=parser.parse_args()
     if not args.game or args.game[0]!='--':parser.error('Supply -- GAME_COMMAND [arguments]')
-    result=run(args.output.resolve(),args.game[1:])
+    result=run(args.output.resolve(),args.game[1:],args.planning)
     print(json.dumps(result),flush=True)
     raise SystemExit(0 if result['status']=='passed' else 1)

@@ -70,6 +70,7 @@ def main(args):
         rec.update(start_tick=begin,initial_delivery=initial)
         dump(work/'validation.json',rec)
         started=time.monotonic()
+        first_world_age=obs.get('worldAge')
         revision=0
         feedback='Ready.'
         while True:
@@ -80,6 +81,10 @@ def main(args):
             img.save(path,quality=91)
             public=dict(image_ref=ref,revision=revision,view='window' if window else 'first_person',
                         inventory=obs['inventory'],feedback=feedback,walked=round(obs['walked'],2))
+            age=obs.get('worldAge')
+            if isinstance(age,int):
+                if first_world_age is None: first_world_age=age
+                public['game_seconds']=max(0,age-first_world_age)/20
             if revision==0: public['instruction']=instruction
             send(dict(observation=public,jpeg=base64.b64encode(path.read_bytes()).decode('ascii')))
             line=sys.stdin.readline()

@@ -50,7 +50,7 @@ function snapshot() {
   const w=bot.currentWindow
   const carried = w ? w.slots.slice(w.inventoryStart, w.inventoryEnd).filter(Boolean) : bot.inventory.items()
   const out={eye:[p.x,p.y+1.62,p.z], yaw:bot.entity.yaw, pitch:bot.entity.pitch,
-    walked:distance, inventory:carried.map(s=>({name:s.name,count:s.count})),window:null}
+    walked:distance, worldAge:bot.time.age, inventory:carried.map(s=>({name:s.name,count:s.count})),window:null}
   if (w) {
     out.window={type:w.type, start:w.inventoryStart, id:w.id,cursor,bars:w.furnaceBars,
       slots:w.slots.map(s=>s ? {name:s.name,count:s.count} : null)}

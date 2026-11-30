@@ -48,3 +48,30 @@ MAS_CLIENT_STATE_ROOT="$MC_CONTROLLER/state" PYTHONPATH="$PWD/src" \
 - `server.log` 中的 `MC_CHEST` 是世界 tick、额外物品数和逐目标数量。`client.log` 保留玩家的开始、各步背包回执和水平移动累计。每次转移都重开窗口核对服务端回传的背包变化，未收到回执不盲重试。
 - `execution_ticks` 从发动作计划前到裁判终检，`elapsed_s` 从初始阴性检查后到终检，包含规划、模型等待及两机传输，不含服务器启动。两者在真实世界同时推进。目标是相同交货量下缩短完工时间，可能需要多走一段路。
 - 游戏侧等候模型和完整计划执行无动作/总时长上限；启动、握手、协议和收尾仍有独立的故障检测。模型组每回合一次建图或排序，技能中途发现的变化没有触发高层重新规划。
+
+## 第一人称 RGB 大小脑回合
+
+`rgb_policy.py` 在整个回合保留一个 GPT-6.2-Sol 大脑。每次大脑对当前图像发出 `act([u,v], instruction)`，游戏驱动只接受本帧编号和当前可见表面的像素。被遮挡的物体不能穿过前景选中。驱动给选中的表面画红边，开启一个新的 GPT-6-Astra 小脑会话。小脑在同一会话内看新图并操作，直到返回完成或受阻的回执。大脑据此重新选点和发令。两层通过项目已有 YYF 模型适配器运行。
+
+场景图由普通客户端收到的方块数据在玩家眼高渲染，四个方向拼成 880×600 的图。背包文字来自玩家自己的槽位。窗口图按服务端同步的实际容器槽位绘制，通过图上点击转成普通左键、右键或 shift 点击。坐标、方块命中缓冲、工单配置、裁判读出的交货状态保留在游戏进程内。小脑可以步行、接近父级点选的表面、打开容器、点槽位、等待及关窗。`use` 带普通客户端寻路并检查够得着且无遮挡，未逐 tick 让模型发键鼠。视图使用简化方块几何和自绘容器界面，当前动作覆盖工坊工单。
+
+`--planning optional` 允许大脑按需调用原有的 `TaskGraphSession` 和版本化 `TaskNotes`。`--planning task-graph` 在相同观测和动作下要求大脑先按公开信息建图、遇到新证据或失败时修订。求解器给出预计顺序；接下来点哪个像素由大脑决定。仅当 `schedules.jsonl` 或当次工具回执显示实际调用时，才能把该回合记作使用了显式调度。
+
+准备上文的 Cuberite 和 Node 依赖。游戏 Python 另需 NumPy、Pillow 以及 DejaVu Sans 字体。以下命令下载实验所用材质，解压到本地盘。控制器与游戏同机时，在仓库根目录启动。模型控制器在网络隔离区外，游戏只使用回环网络。
+
+```sh
+mkdir -p "$MC_WORK/assets" "$MC_WORK/evidence"
+curl -fsSL https://registry.npmjs.org/minecraft-assets/-/minecraft-assets-1.17.0.tgz -o "$MC_WORK/textures.tgz"
+echo "f648859ca882e1e08e36bc6574122863d702f26ab26685079c016991dfb00680  $MC_WORK/textures.tgz" | sha256sum -c -
+tar xzf "$MC_WORK/textures.tgz" -C "$MC_WORK/assets" --strip-components=4 --wildcards \
+  'package/minecraft-assets/data/1.12/blocks/*' 'package/minecraft-assets/data/1.12/items/*' \
+  'package/minecraft-assets/data/1.12/entity/chest/*'
+PYTHONPATH="$PWD/src" python3 -B scripts/minecraft/rgb_policy.py --planning task-graph \
+  --output "$MC_WORK/evidence/controller" -- \
+  flock -n "$MC_WORK/single-game.lock" bwrap --die-with-parent --unshare-net --bind / / --dev /dev --proc /proc -- \
+  env PYTHONPATH="$PWD/src" NODE_PATH="$MC_WORK/runtime/node_modules" OPENBLAS_NUM_THREADS=1 \
+  /usr/bin/python3 -B scripts/minecraft/rgb_game.py --case glass_long --source "$(git rev-parse HEAD)" \
+  --assets "$MC_WORK/assets" --install "$MC_INSTALL" --output "$MC_WORK/evidence/game"
+```
+
+跨机部署只需在 `--` 后用 SSH 启动同一游戏命令，两端使用同一份冻结源码。每次创建全新的输出目录，后台服务另记录 unit、运行进程和主机。控制器的 `frames/` 存每次实际送模型的 JPEG，`decisions.jsonl` 存点位、原帧编号与会话，游戏端的 `server.log` 和 `validation.json` 存交货箱始末计数。回合时长包含模型推理。照片序列按模型决策采集，不能用作连续视频帧率测量。
