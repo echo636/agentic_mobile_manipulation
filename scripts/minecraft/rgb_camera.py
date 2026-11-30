@@ -119,6 +119,15 @@ def gui(window,root):
     if n==3:
         for i,title in enumerate(('Input','Fuel','Output')):
             group(title,[(i,0,0)],5+i*80)
+        bars=window.get('bars') or {}
+        for top,label,key,total,color in ((60,'Fuel remaining','0','1',(224,143,50)),
+                                           (140,'Smelting','2','3',(77,177,106))):
+            if key in bars and bars.get(total,0)>0:
+                fraction=max(0,min(1,bars[key]/bars[total]))
+                draw.text((170,top),label,font=FONT,fill='white')
+                draw.rectangle((315,top+2,475,top+16),outline='white')
+                if fraction:
+                    draw.rectangle((316,top+3,316+int(158*fraction),top+15),fill=color)
     else:
         group('Chest',[(i,i%9,i//9) for i in range(n)],5)
     group('Player inventory',[(i,(i-n)%9,(i-n)//9) for i in range(n,len(window['slots']))],320)

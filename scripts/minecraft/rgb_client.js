@@ -16,19 +16,43 @@ bot.on('move', () => {
   if (last) distance += Math.hypot(p.x-last.x,p.z-last.z)
   last = p.clone()
 })
-// Legacy protocol sends carried cursor stacks as a negative-window slot.
-bot._client.on('set_slot', p => {
-  if (p.windowId === -1 || p.windowId === 255) {
-    cursor = p.item && p.item.blockId > 0 ? {name:bot.registry.items[p.item.blockId].name,count:p.item.itemCount} : null
+// Cuberite can address the same carried slot through window 0 or the open
+// container. Mineflayer copies the container's inventory back on close.
+function trackWindowPackets() {
+  const Item = require('prismarine-item')(bot.registry)
+  function mirrorCarriedSlot(slot, item) {
+    const w = bot.currentWindow
+    const offset = slot - bot.inventory.inventoryStart
+    if (w && offset >= 0 && offset < w.inventoryEnd - w.inventoryStart) {
+      w.updateSlot(w.inventoryStart + offset, Item.fromNotch(item))
+    }
   }
-})
+  bot._client.on('set_slot', packet => {
+    if (packet.windowId === 0) mirrorCarriedSlot(packet.slot, packet.item)
+    if (packet.windowId === -1 || packet.windowId === 255) {
+      const stack = Item.fromNotch(packet.item)
+      cursor = stack ? {name:stack.name, count:stack.count} : null
+    }
+  })
+  bot._client.on('window_items', packet => {
+    if (packet.windowId === 0) packet.items.forEach((item, slot) => mirrorCarriedSlot(slot, item))
+  })
+  bot._client.on('craft_progress_bar', packet => {
+    const w = bot.currentWindow
+    if (w && w.id === packet.windowId && w.inventoryStart === 3) {
+      if (!w.furnaceBars) w.furnaceBars = {}
+      w.furnaceBars[packet.property] = packet.value
+    }
+  })
+}
 function snapshot() {
   const p=bot.entity.position
   const w=bot.currentWindow
+  const carried = w ? w.slots.slice(w.inventoryStart, w.inventoryEnd).filter(Boolean) : bot.inventory.items()
   const out={eye:[p.x,p.y+1.62,p.z], yaw:bot.entity.yaw, pitch:bot.entity.pitch,
-    walked:distance, inventory:bot.inventory.items().map(s=>({name:s.name,count:s.count})),window:null}
+    walked:distance, inventory:carried.map(s=>({name:s.name,count:s.count})),window:null}
   if (w) {
-    out.window={type:w.type, start:w.inventoryStart, id:w.id,cursor,
+    out.window={type:w.type, start:w.inventoryStart, id:w.id,cursor,bars:w.furnaceBars,
       slots:w.slots.map(s=>s ? {name:s.name,count:s.count} : null)}
     return out
   }
@@ -87,7 +111,9 @@ async function interact(action) {
   await bot.waitForTicks(2)
 }
 async function main(){
-  await once(bot,'spawn');await bot.waitForChunksToLoad();emit({spawn:true})
+  await once(bot,'spawn')
+  trackWindowPackets()
+  await bot.waitForChunksToLoad();emit({spawn:true})
   if((await lines.next()).value!=='ready') throw Error('Missing fixture barrier')
   await bot.waitForTicks(14)
   const m=new Movements(bot)
