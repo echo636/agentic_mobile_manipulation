@@ -1,0 +1,162 @@
+"""One isolated world. Stdio exposes only RGB, ordinary player feedback and an opaque frame reference."""
+import argparse
+import base64
+import io
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import uuid
+
+from rgb_camera import gui, pick_pixel, scene
+from run_trial import Child, HERE, cuberite_world, dump
+
+
+def send(value):
+    print(json.dumps(value,separators=(',',':')),flush=True)
+
+
+def main(args):
+    work=args.output.resolve()
+    work.mkdir(parents=True,exist_ok=False)
+    world=work/'server'
+    world.mkdir()
+    (work/'frames').mkdir()
+    case=next(c for c in json.loads((HERE/'cases.json').read_text()) if c['id']==args.case)
+    required={j['output']:j['count'] for j in case['jobs']}
+    instruction='Deliver '+', '.join(f'{n} {item}' for item,n in required.items())+' to the chest immediately beside your original spawn. Other chests hold supplies. Furnaces accept recipes and continue operating while you are elsewhere.'
+    if any(j['skill']=='smelt' for j in case['jobs']):
+        instruction+=' Available recipes are cobblestone to stone and sand to glass, ten seconds per item with coal as fuel.'
+    cuberite_world(args.install.resolve(),world,case)
+    with socket.socket() as s:
+        s.bind(('127.0.0.1',0));port=s.getsockname()[1]
+    server=player=None
+    rec=dict(status='running',case=args.case,source=args.source,seed=301,protocol='1.12.2',
+             backend='Cuberite #445',host=socket.gethostname(),python=sys.executable,node=shutil.which('node'),
+             gpu=None,unit=os.environ.get('TRIAL_UNIT'),started=time.time(),pid=os.getpid(),output=str(work))
+    dump(work/'validation.json',rec)
+    def score():
+        server.send('trialscore')
+        tick,extra,*counts=map(int,server.until('MC_CHEST ').rsplit('MC_CHEST ',1)[1].split())
+        return tick,extra,counts
+    def state():
+        row=player.stdout.readline()
+        while row and not row.startswith('VIS '):
+            errors.write(row);errors.flush()
+            row=player.stdout.readline()
+        if not row: raise RuntimeError('Player exited; see player.log')
+        return json.loads(row[4:])
+    def apply(cmd):
+        player.stdin.write(json.dumps(cmd)+'\n');player.stdin.flush()
+        return state()
+    anchor=None
+    errors=(work/'player.log').open('w')
+    try:
+        server=Child(['./Cuberite','--no-output-buffering','-p',str(port)],world,work/'server.log')
+        server.until('Startup complete')
+        player=subprocess.Popen(['node',str(HERE/'rgb_client.js'),str(port)],stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE,stderr=errors,text=True,bufsize=1)
+        rec.update(server_pid=server.proc.pid,player_pid=player.pid)
+        assert state()['spawn']
+        server.send('trialprepare');server.until('MC_FIXTURE_READY')
+        player.stdin.write('ready\n');player.stdin.flush()
+        obs=state()
+        begin,extra,initial=score()
+        if extra or any(initial): raise ValueError('Nonempty initial delivery')
+        rec.update(start_tick=begin,initial_delivery=initial)
+        dump(work/'validation.json',rec)
+        started=time.monotonic()
+        revision=0
+        feedback='Ready.'
+        while True:
+            window=obs['window']
+            img,picks=gui(window,args.assets) if window else scene(obs,args.assets,anchor)
+            ref=f'{revision:04d}-{uuid.uuid4().hex[:10]}'
+            path=work/'frames'/(ref+'.jpg')
+            img.save(path,quality=91)
+            public=dict(image_ref=ref,revision=revision,view='window' if window else 'first_person',
+                        inventory=obs['inventory'],feedback=feedback,walked=round(obs['walked'],2))
+            if revision==0: public['instruction']=instruction
+            send(dict(observation=public,jpeg=base64.b64encode(path.read_bytes()).decode('ascii')))
+            line=sys.stdin.readline()
+            if not line: raise RuntimeError('Controller disconnected')
+            msg=json.loads(line)
+            cmd=msg['kind']
+            with (work/'events.jsonl').open('a') as f:
+                f.write(json.dumps(dict(t=time.time(),public=public,action=msg))+'\n')
+            if cmd=='finish': break
+            if cmd=='abort': raise RuntimeError('Controller infrastructure error: '+msg['reason'][:200])
+            try:
+                if msg.get('image_ref')!=ref or msg.get('revision')!=revision:
+                    raise ValueError('Stale frame reference')
+                if cmd=='target':
+                    if window: raise ValueError('World point requires a world view')
+                    target=pick_pixel(picks,msg['point']).tolist()
+                    if target[0]==-32768: raise ValueError('Pixel hit sky or caption')
+                    anchor=target
+                elif cmd=='end_skill':
+                    if window: obs=apply({'kind':'close'})
+                    anchor=None
+                elif cmd in ('approach','use'):
+                    if anchor is None: raise ValueError('No target was selected')
+                    obs=apply(dict(kind=cmd,xyz=anchor))
+                elif cmd=='click':
+                    if not window: raise ValueError('Window is closed')
+                    clicks=msg['clicks']
+                    if not isinstance(clicks,list) or not clicks: raise ValueError('No GUI clicks')
+                    for click in clicks:
+                        idx=int(pick_pixel(picks,click['point']))
+                        if idx<0 or click['button'] not in ('left','right','shift'): raise ValueError('Invalid slot or button')
+                        if not obs['window'] or obs['window']['id']!=window['id']: raise ValueError('GUI layout changed')
+                        obs=apply(dict(kind='click',slot=idx,windowId=window['id'],button=click['button']))
+                        if obs.get('error'): break
+                elif cmd=='walk':
+                    if window: raise ValueError('Window is open')
+                    if msg['direction'] not in ('North','South','East','West'): raise ValueError('Invalid heading')
+                    ticks=int(msg['ticks'])
+                    if not 1<=ticks<=80: raise ValueError('A single movement accepts 1 to 80 ticks')
+                    yaw={'North':0,'South':math.pi,'East':-math.pi/2,'West':math.pi/2}[msg['direction']]
+                    obs=apply(dict(kind='walk',yaw=yaw,ticks=ticks))
+                elif cmd=='wait':
+                    ticks=int(msg['ticks'])
+                    if not 1<=ticks<=600: raise ValueError('A single wait accepts 1 to 600 ticks')
+                    obs=apply(dict(kind='wait',ticks=ticks))
+                elif cmd in ('close','observe'): obs=apply(dict(kind=cmd))
+                else: raise ValueError('Unknown command')
+                feedback=obs.pop('error',None) or cmd+' completed'
+            except (ValueError,KeyError,TypeError) as e:
+                feedback='Rejected: '+str(e)
+            revision+=1
+        rec.update(finish_received=True,frames=revision+1)
+    except Exception as e:
+        rec['error']=str(e)
+    finally:
+        if 'start_tick' in rec and server and server.proc.poll() is None:
+            try:
+                end,extra,counts=score()
+                passed=not extra and counts==list(required.values())
+                rec.update(passed=passed,delivery=counts,expected=list(required.values()),unexpected_items=extra,
+                           end_tick=end,elapsed_ticks=end-begin,elapsed_s=time.monotonic()-started,walked=obs['walked'],
+                           status='passed' if passed else 'failed')
+            except Exception as e: rec['scoring_error']=str(e)
+        if rec['status']=='running': rec['status']='blocked'
+        if player and player.poll() is None:
+            try: player.stdin.write('{"kind":"quit"}\n');player.stdin.flush();player.wait(timeout=4)
+            except (BrokenPipeError,subprocess.TimeoutExpired): player.kill();player.wait()
+        if server: server.close('stop')
+        errors.close()
+        rec['finished']=time.time()
+        dump(work/'validation.json',rec)
+        send({'validation':rec})
+
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser()
+    for k in ('output','install','assets'): p.add_argument('--'+k,type=Path,required=True)
+    for k in ('case','source'): p.add_argument('--'+k,required=True)
+    main(p.parse_args())

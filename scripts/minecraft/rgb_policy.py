@@ -1,0 +1,171 @@
+"""Run the brain and a fresh motor thread per pointed operation over a live JSON-lines game transport."""
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import time
+from uuid import UUID
+
+from manipulation_agent.agent.task_graph_planner import solve_task_graph
+from manipulation_agent.clients import ClientConfig, CodexAdapter
+
+
+def obj(**fields):
+    return {"type":"object","properties":fields,"required":list(fields),"additionalProperties":False}
+
+
+def enum(*values):
+    return {"type":"string","enum":list(values)}
+
+
+def operation(kind,**fields):
+    return obj(kind=enum(kind),**fields)
+
+
+STRING={"type":"string"}
+POINT={"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2}
+TICKS={"type":"integer"}
+WALK=operation("walk",direction=enum("North","South","East","West"),ticks=TICKS)
+BRAIN_SCHEMA=obj(revision=TICKS,image_ref=STRING,command={"anyOf":[
+    operation("act",point=POINT,instruction=STRING),operation("schedule",graph_json=STRING),
+    WALK,operation("finish",reason=STRING)]})
+MOTOR_SCHEMA=obj(revision=TICKS,image_ref=STRING,command={"anyOf":[
+    operation("use"),operation("approach"),operation("close"),operation("wait",ticks=TICKS),
+    operation("click",clicks={"type":"array","items":obj(point=POINT,button=enum("left","right","shift"))}),
+    WALK,operation("done",receipt=STRING),operation("blocked",receipt=STRING)]})
+COMMON="""The attached RGB is the current observation. World frames form a 2x2 contact sheet of four first-person views at the SAME player's eye. Each panel is labeled with its viewing direction. All [u,v] are normalized to the ENTIRE attached image (origin top left), including GUI screens. Return the exact image_ref and revision you received. Inventory describes the player's own carried items. Work with only public evidence."""
+BRAIN="""You plan and supervise one Minecraft survival player. Complete the user's delivery order and minimize elapsed time.
+act selects a visible surface pixel and delegates a single local operation in an independent motor session. Tell the motor the intended effect, items and quantities, including which items should stay in the player's possession. Deposits and withdrawals need one act per target container; it is possible to handle several items at the same open container. You get a new observation after the session. The destination chest is identified by the user's instruction; remember its place relative to the surroundings. Similar looking supply chests can be opened and inspected. walk moves in an absolute compass direction for 1–80 ticks. Finish when observed evidence supports delivery.
+schedule optionally calls the project's real task graph solver with your own estimates. Use it to compare independent time-consuming work. Supply JSON with agent_location, locations:[{id}], travel_cost:[{from_location,to_location,cost_s}], operations:[{id,location,preconditions:[{var,flag:true}],effects:[{var,flag:true}],active_duration_s,passive_duration_s,repeatable:false}], goals:{predicates:[{var,flag:true}]}. Use only observed locations or public beliefs. The solver returns an ordering, you still choose actual pixels and adapt to receipts."""
+MOTOR="""You execute one local operation on one parent-selected surface (red outline in the world image). You have a separate session from the brain. use walks into reach if needed, faces the selected surface and opens it by normal interaction. approach only approaches, walk moves the player. A window image displays real server slot contents and player inventory. click takes a list of normal GUI clicks; each point is the center of a slot in the full image. Shift-click quickly transfers a stack. Left click picks up or sets down a stack; right click on a destination puts down one item. When splitting, return the remainder on the cursor to its source. For furnaces, there are input, fuel and output slots. Check the new RGB after changes. server slot receipts can be refreshed by closing and reopening. wait advances 1–600 game ticks. done returns a factual receipt and closes the window; blocked returns evidence to the brain when the selected target cannot serve. Choose the next control yourself."""
+BRAIN_MODEL='gpt-6.2-sol'
+MOTOR_MODEL='gpt-6-astra'
+
+
+class Session:
+    def __init__(self,root,name,model,instructions,schema):
+        self.root=root/name
+        self.root.mkdir()
+        self.model=model
+        self.schema=self.root/'command-schema.json'
+        self.schema.write_text(json.dumps(schema))
+        self.adapter=CodexAdapter()
+        cfg=ClientConfig('codex',model,'','unused',[],self.root,timeout=None,reasoning_effort='low',
+                         model_provider_profile='yyf',codex_context='minimal',isolate_client_storage=True)
+        self.project=self.adapter.prepare_project(cfg,COMMON+'\n'+instructions,[])
+        self.thread=None
+        self.turn=0
+
+    def decide(self,obs,img):
+        self.turn+=1
+        folder=self.root/f'turn-{self.turn:03d}'
+        folder.mkdir()
+        prompt=json.dumps(obs,ensure_ascii=False)
+        (folder/'input.json').write_text(prompt)
+        p=self.adapter.prepare_resume(self.project,self.thread,prompt) if self.thread else self.project
+        offset=-2 if self.thread else -1
+        result=folder/'answer.json'
+        argv=[*p.argv[:offset],'--output-schema',str(self.schema),'--output-last-message',str(result),
+              '--image',str(img),*p.argv[offset:]]
+        started=time.time()
+        with (folder/'events.jsonl').open('w') as events,(folder/'cli.log').open('w') as log:
+            proc=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=events,stderr=log,text=True,cwd=p.cwd)
+            proc.communicate(prompt)
+        terminal=None
+        for line in (folder/'events.jsonl').read_text().splitlines():
+            e=json.loads(line)
+            if e['type']=='thread.started':
+                thread=str(UUID(e['thread_id']))
+                if self.thread and thread!=self.thread: raise RuntimeError('Unexpected model thread change')
+                self.thread=thread
+            if e['type'] in ('turn.completed','turn.failed','error'):terminal=e['type']
+        (folder/'call.json').write_text(json.dumps(dict(model=self.model,thread=self.thread,pid=proc.pid,
+            host=socket.gethostname(),image=img.name,started=started,finished=time.time(),exit=proc.returncode,terminal=terminal)))
+        if proc.returncode or not result.is_file() or not self.thread:
+            raise RuntimeError(f'{self.model} inference failed in {folder.name} (exit {proc.returncode}, {terminal})')
+        return json.loads(result.read_text())
+
+
+def run(root,game_argv):
+    root.mkdir(parents=True,exist_ok=False)
+    os.environ['MAS_CLIENT_STATE_ROOT']=str(root/'state')
+    (root/'frames').mkdir()
+    backend_log=(root/'transport.log').open('w')
+    game=subprocess.Popen(game_argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=backend_log,text=True,bufsize=1)
+    def write(cmd):
+        game.stdin.write(json.dumps(cmd)+'\n');game.stdin.flush()
+    def receive():
+        line=game.stdout.readline()
+        if not line: raise RuntimeError('Game transport closed; inspect transport.log')
+        return json.loads(line)
+    def act(cmd):
+        write(cmd)
+        return receive()
+    brain=Session(root,'brain',BRAIN_MODEL,BRAIN,BRAIN_SCHEMA)
+    motor=None
+    intent=last_receipt=None
+    skill_count=0
+    try:
+        row=receive()
+        while 'validation' not in row:
+            obs=row['observation']
+            img=(root/'frames'/(obs['image_ref']+'.jpg')).resolve()
+            img.write_bytes(base64.b64decode(row['jpeg'],validate=True))
+            policy=motor or brain
+            user={**obs,**({'operation':intent} if motor else {'last_receipt':last_receipt})}
+            proposed=policy.decide(user,img)
+            ref={'revision':obs['revision'],'image_ref':obs['image_ref']}
+            if any(proposed.get(k)!=v for k,v in ref.items()):
+                row=act(dict(kind='observe',**ref));row['observation']['feedback']='Rejected stale reference; copy both values from this new observation'
+                continue
+            cmd=proposed['command']
+            with (root/'decisions.jsonl').open('a') as f:
+                f.write(json.dumps(dict(**ref,session=policy.root.name,thread=policy.thread,model=policy.model,command=cmd))+'\n')
+            if cmd['kind']=='act':
+                row=act(dict(kind='target',point=cmd['point'],**ref))
+                if row['observation']['feedback']=='target completed':
+                    skill_count+=1
+                    intent=cmd['instruction']
+                    motor=Session(root,f'motor-{skill_count:03d}',MOTOR_MODEL,MOTOR,MOTOR_SCHEMA)
+            elif cmd['kind']=='schedule':
+                try:
+                    answer=solve_task_graph(json.loads(cmd['graph_json']))
+                    last_receipt=dict(complete=answer['complete'],steps=[s['op_id'] for s in answer['ordered_steps']],
+                                      estimated_s=answer['estimated_finish_clock_s'])
+                except (ValueError,KeyError,TypeError,RuntimeError) as exc:
+                    last_receipt={'planner_error':str(exc)}
+                row=act(dict(kind='observe',**ref))
+            elif cmd['kind'] in ('done','blocked'):
+                last_receipt={'operation':intent,**cmd}
+                row=act(dict(kind='end_skill',**ref))
+                motor=None
+            else: row=act({**cmd,**ref})
+        record=row['validation']
+    except Exception as exc:
+        try:
+            write(dict(kind='abort',reason=str(exc)))
+            row=receive()
+            if 'validation' in row:(root/'validation.json').write_text(json.dumps(row['validation'],indent=2))
+        except (OSError,ValueError,RuntimeError): pass
+        raise
+    finally:
+        game.stdin.close()
+        try:game.wait(timeout=15)
+        except subprocess.TimeoutExpired:game.terminate();game.wait()
+        backend_log.close()
+    (root/'validation.json').write_text(json.dumps(record,indent=2))
+    return record
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('game',nargs=argparse.REMAINDER)
+    args=parser.parse_args()
+    if not args.game or args.game[0]!='--':parser.error('Supply -- GAME_COMMAND [arguments]')
+    result=run(args.output.resolve(),args.game[1:])
+    print(json.dumps(result),flush=True)
+    raise SystemExit(0 if result['status']=='passed' else 1)
