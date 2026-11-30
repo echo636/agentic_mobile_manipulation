@@ -105,3 +105,7 @@ MC_RELEASE="$MC_SOURCE" PYTHONPATH="$PWD/src" "$MC_CONTROLLER_PYTHON" -B \
 ```
 
 分机运行时，把第二行程序参数中 `--` 后的游戏命令通过 SSH 在仿真主机上原样启动，游戏和控制器通过标准输入输出交换数据，各自写本机磁盘。`harness/events.jsonl` 保存大脑工具调用和回执，`game/decisions.jsonl` 保存小脑会话与控制，`brain/model_events.jsonl` 及后续会话保存实际传入模型的 MCP 图像。游戏目录的 `server.log` 中两条 `MC_CHEST` 是独立裁判在开局和终局读到的物品数；控制器的 `game/validation.json` 保留裁判结果及真实游戏 tick。服务限流的等待会计入世界时间、炉子会继续工作，因此解读效率时应同时查看 `motor-*/provider_waits.jsonl`、真实路程和控制次数。
+
+## 公开基准和配对调度任务
+
+可用的公开任务、原生大小脑与规划器的验证层级，以及自建两炉四仓的运行结果见[实验记录](../../docs/minecraft_public_benchmarks.md)。
