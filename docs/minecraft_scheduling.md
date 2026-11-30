@@ -8,21 +8,26 @@
 
 ## 原生 Harness 移植与验证
 
-这批实验使用机器人项目的 `run_model_controller.py → FastMCP → VisionHarness` 正常入口。大脑取同一玩家眼高的前、后、左、右 RGB，用当前版本和某张图上的归一化点发出一次局部委派。小脑在独立会话里看目标红边、开容器、看最新的槽位图并决定怎样点击；它的回执、玩家实际背包、行走量和终止时的图传回大脑。游戏进程独立核查出生点旁的交货箱，运行机构和记录完全分开。旧版工单实验和下节的 RGB 专用循环保留各自的结果口径。[原生入口](../scripts/minecraft/run_harness.py) · [环境适配器](../scripts/minecraft/harness_backend.py) · [三组对照的复现方法](../scripts/minecraft/README.md#使用机器人项目的原生-harness)
+本次复用的是机器人项目论文路线 A+B 的 `run_model_controller.py → FastMCP → VisionHarness`。GPT-6.2-Sol 大脑收到同一玩家眼高的前、后、左、右 RGB，以当前帧编号、视图内的归一化像素和一句局部指令发起委派。命中可见表面后，每次委派开一个新的 GPT-6-Astra 小脑会话。它看到标出的方块，能走近、使用、看实际容器窗口及点击槽位；大脑收到新图、最后的操作证据、背包变化和行走回执。玩家移动使用 Mineflayer 寻路，图像由客户端收到的方块与槽位渲染，世界为 Cuberite 1.12.2 协议服务器。只有独立读取交货箱的服务端裁判决定任务是否通过。[原生入口](../scripts/minecraft/run_harness.py) · [环境适配器](../scripts/minecraft/harness_backend.py) · [运行方法与接口边界](../scripts/minecraft/README.md#使用机器人项目的原生-harness)
 
-对照使用相同的 GPT-6.2-Sol 大脑、GPT-6-Astra 小脑、自然语言目标、初态及玩家技能。Minimal 测基础视觉动作。加 A 开启目标树、技能和笔记、点选回显、历史帧回看、公开记忆、滚动交接与结束复核。再加 B 开启现有的通用任务图求解和增量修订。服务器世界时钟会在所有模型调用与退避等待期间前进。炉子可能在模型思考期间已经烧完，含限流的用时尤其难以反映重排工序的收益。四张调度工单另加一张单件交付校验单；校验单只测从玩家自带的一颗钻石到空箱的完整链路，和调度工单分开计数。[冻结批次与逐项状态](../../../operations_spool/minecraft_full_harness_20261130/matrix.json)
+Minimal、A 和 A+B 使用相同模型、公开订单、初态、玩家动作和裁判。A 在基础组上启用技能、目标树与笔记、点选回显、历史图像、公开状态记忆、滚动会话和结束复核；A+B 再启用原项目的通用任务图求解及增量修订。对照使用冻结执行源码 `f8883a4`、seed 301，每次新建世界，并发为 1。另行开发的独立规划顾问与 CP-SAT 调度分支没有参加这个批次。[本批开关与来源](../../../operations_spool/minecraft_full_harness_20261130/preflight.json) · [逐项进度](../../../operations_spool/minecraft_full_harness_20261130/comparison.json)
 
-走廊工单的真实调用暴露了一个值得复查的建模假设。模型首次声明钻石和绿宝石，省略了尚未看到的起点。旧默认把物品放到玩家当前地点，恰与目标地点相同，求解器因此输出零步完成。Minecraft 现在把省略的位置记作未知；重放同一份公开请求，第一步变为观察近箱，看到钻石以后再观察远箱。这里验证的是求解器对真实输入的修复，交货成败另看世界裁判。[原始调用与回执](../../../operations_spool/minecraft_full_harness_20261130/s01/harness/events.jsonl) · [修复前后逐项结果](../../../operations_spool/minecraft_full_harness_20261130/unknown-location-replay.json)
+截至 **2026-12-01 00:03（北京时间）**，以下每行各有一次完整的模型回合，裁判与控制器均正常结束。走廊交付钻石和绿宝石各 1 件；工坊交付绿宝石 1、石头 3、钻石 1、玻璃 2。六局开局交货箱为空，终局都没有额外物品。另有一局单件交付阳性校验成功。[实测指标与服务端读数](../../../operations_spool/minecraft_full_harness_20261130/results.json)
 
-在修正未知位置默认值之前，A+B 已在一个全新世界完成走廊双物品任务（`s01`，执行源码 `0a4b69c`）。开局裁判计数为 0、0，终局为 1、1，额外物品为 0。大脑第一次在左图的 `[0.58, 0.33]` 点选近箱。后续回合分别确认物品、转移钻石、走向远箱、转移绿宝石并合运回交货箱。6 次像素委派启动 6 个小脑会话，其中 5 个返回了有效控制。原生图工具被大脑调用 6 次，上下文经历了 1 次交接，控制器最终按正常协议结束。实际行走 21.91 格。墙钟 1,442.57 秒、世界 28,618 tick，当中有 20 次临时模型服务错误，单是小脑按记录安排的退避等待就有 1,000 秒，约占墙钟的 69%。该回合验证端到端执行；冻结修复后的版本另作配对比较。[服务端核验和调用统计](../../../operations_spool/minecraft_full_harness_20261130/s-results.json) · [大脑实际收到的左图](../../../operations_spool/minecraft_full_harness_20261130/s01/public_examples/brain-left.webp) · [点选回显](../../../operations_spool/minecraft_full_harness_20261130/s01/public_examples/brain-click.webp) · [交货后的界面](../../../operations_spool/minecraft_full_harness_20261130/s01/public_examples/delivery-window.webp)
+| 工单 | 配置 | 行走距离（格） | 大脑点选次数 | 墙钟（秒） | 小脑因限流退避（秒） |
+|---|---|---:|---:|---:|---:|
+| 走廊合运 | Minimal | 19.58 | 3 | 929.7 | 810 |
+| 走廊合运 | A | 19.96 | 7 | 1,922.2 | 1,620 |
+| 走廊合运 | A+B | 19.58 | 6 | 1,259.5 | 930 |
+| 混合工坊 | Minimal | 13.40 | 9 | 339.9 | 90 |
+| 混合工坊 | A | 23.09 | 9 | 281.7 | 10 |
+| 混合工坊 | A+B | 24.31 | 11 | 1,585.9 | 1,120 |
 
-冻结修复后的 `f8883a4` 在单件交付校验中从 0 交到 1，在同一走廊订单的另一个全新世界中又从 0、0 交到 1、1，两局均无额外物品且控制器正常结束。走廊重测行走 19.58 格、用时 1,259.46 秒，小脑请求的退避等待共 930 秒。新的首张图直接返回 `observation_checkpoint / inspect_near`。较早的通过局与这次使用了不同的冻结版本，策略比较按最新批次同源分组。[修复后逐局审计](../../../operations_spool/minecraft_full_harness_20261130/results.json) · [走廊重测交货裁判](../../../operations_spool/minecraft_full_harness_20261130/c01/game/validation.json)
+**这两单证明可以跨域完整执行，尚未观察到路线 B 的效率优势。** 在走廊，三组都完成合运，Minimal 与 A+B 路程相同。在工坊，两次装炉后的公开观测分别为世界时间 259.40 和 736.25 秒，间隔远超第一批玻璃的熔炼时间。第二炉装料后 25.75 秒玩家打开物资箱，32.20 秒收到物资入包回执，该批石头约需 30 秒。这里能观察到取货与后台工序局部重叠。每组每单只有一次完整样本，服务端时钟在推理和退避期间持续推进，墙钟差异混合了决策、动作和模型服务时延。[混合工坊裁判](../../../operations_spool/minecraft_full_harness_20261130/c04/game/validation.json) · [逐帧世界时间与背包](../../../operations_spool/minecraft_full_harness_20261130/c04/machine-timing.json)
 
-同一冻结版本、同一走廊订单的首对 A 与 A+B 均获裁判通过。A 行走 19.96 格、7 次委派、用时 1,922 秒，其中限流退避 1,620 秒；A+B 行走 19.58 格、6 次委派、用时 1,259 秒，其中退避 930 秒。两组都把两件物品合在一次返程交付。路程相差 0.38 格，退避差值超过总用时差值，因此本对照不足以把墙钟差归因于任务图求解器。[三组逐局记录](../../../operations_spool/minecraft_full_harness_20261130/results.json)
+源代码修复了三个实际暴露的问题。技能读取曾丢失必填意图，导致 MCP 拒绝请求；小脑在开窗时遇到服务错误曾中断世界，现在会保留真实背包、已发控制和窗口证据并交回大脑；大脑首次声明未观察到位置的物品时，旧默认会把它放在玩家脚下，在出生点交货任务里竟得到零步完成。Minecraft 现在把省略的位置记录为未知，真实重测的第一份计划为“检查近箱”。较早的调试版本 `0a4b69c` 也跑通了一局走廊，并实际进行了大脑交接。以下三张图是从那局的模型消息中原样取出的图像块。[修复前后同输入重放](../../../operations_spool/minecraft_full_harness_20261130/unknown-location-replay.json) · [大脑左图](../../../operations_spool/minecraft_full_harness_20261130/s01/public_examples/brain-left.webp) · [点选回显](../../../operations_spool/minecraft_full_harness_20261130/s01/public_examples/brain-click.webp) · [交货界面](../../../operations_spool/minecraft_full_harness_20261130/s01/public_examples/delivery-window.webp)
 
-走廊基础组随后也完成了相同交货。Minimal 用 3 次点选、行走 19.58 格，墙钟 929.7 秒，其中限流退避 810 秒。A+B 与 Minimal 的实际路程相同，多用了 3 次委派。简单双物品走廊这一例没有显现任务图的路线收益。每个配置在该冻结版本只跑了一局。[基础组裁判](../../../operations_spool/minecraft_full_harness_20261130/c03/game/validation.json)
-
-混合工坊 A+B（`c04`）也通过独立裁判。箱内最后有 1 颗绿宝石、3 块石头、1 颗钻石和 2 块玻璃，额外物品为 0。玩家走了 24.31 格，墙钟 1,585.9 秒，小脑退避 1,120 秒。11 次点选中有 1 次没有命中任何表面，另 10 次启动了局部小脑。公开槽位与背包观察表明，两次装炉后的读数分别为 259.40 秒和 736.25 秒，相隔 476.85 秒，实际没有形成双炉同时工作；第二炉装料后 25.75 秒玩家已打开物资箱。配方需要约 30 秒，取到绿宝石的回执在装料后 32.20 秒。这里能观察到开箱与后台工序的时间关系；各时刻是普通玩家执行后的采样读数。[混合工坊独立裁判](../../../operations_spool/minecraft_full_harness_20261130/c04/game/validation.json) · [逐帧世界时间与背包](../../../operations_spool/minecraft_full_harness_20261130/c04/machine-timing.json)
+两张交换长短工序的双炉工单仍待有效对照。午夜前后 4 局的大脑服务返回固定线路夜间休息 `night_rest`，4 次独立裁判均记录空箱，另有 2 个配置待开局。控制器保留了失败证据，已登记 12 月 1 日 08:00 同模型串行重试；这个时间是本批选择的重试时间，服务方没有给恢复时间。[原始首次结果](../../../operations_spool/minecraft_full_harness_20261130/matrix.json) · [补测与服务状态](../../../operations_spool/minecraft_full_harness_20261130/recovery.json)
 
 ## 2026-11-30 的 RGB 大小脑
 
