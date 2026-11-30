@@ -17,7 +17,7 @@ def texture(root, name, face):
     if name in ("chest","trapped_chest"):
         atlas=Image.open(root/"entity/chest/normal.png").convert("RGB")
         box=(14,0,28,14) if face==1 else (14,14,28,24)
-        tile=atlas.crop(box).resize((16,16),Image.Resampling.NEAREST)
+        tile=atlas.crop(box).resize((16,16),Image.NEAREST)
         if face!=1:
             draw=ImageDraw.Draw(tile);draw.line((0,5,15,5),fill=(66,39,17))
             draw.rectangle((7,4,8,7), fill=(180,178,169))
@@ -111,7 +111,7 @@ def gui(window,root):
                 for sub in ('items','blocks'):
                     icon=Path(root)/sub/(name+'.png')
                     if icon.exists():
-                        icon=Image.open(icon).convert('RGBA').resize((25,25),Image.Resampling.NEAREST)
+                        icon=Image.open(icon).convert('RGBA').resize((25,25),Image.NEAREST)
                         img.paste(icon,(x+4,y+3),icon);break
                 draw.text((x+35,y+3),str(item['count']),fill='white',font=FONT)
                 draw.text((x+3,y+31),name,fill='white')
