@@ -12,6 +12,7 @@ from uuid import UUID
 from manipulation_agent.agent.task_graph_planner import solve_task_graph
 from manipulation_agent.clients import ClientConfig, CodexAdapter
 from manipulation_agent.contracts import SkillError
+from manipulation_agent.clients.events import rate_limit_error
 
 
 def obj(**fields):
@@ -46,6 +47,10 @@ BRAIN_MODEL='gpt-6.2-sol'
 MOTOR_MODEL='gpt-6-astra'
 
 
+class TemporaryProviderError(RuntimeError):
+    pass
+
+
 class Session:
     def __init__(self,root,name,model,instructions,schema):
         self.root=root/name
@@ -61,6 +66,13 @@ class Session:
         self.turn=0
 
     def decide(self,obs,img):
+        for delay in (0, 10, 30, 60, 90):
+            if delay: time.sleep(delay)
+            try: return self.request(obs,img)
+            except TemporaryProviderError:
+                if delay==90: raise
+
+    def request(self,obs,img):
         self.turn+=1
         folder=self.root/f'turn-{self.turn:03d}'
         folder.mkdir()
@@ -82,11 +94,13 @@ class Session:
                 thread=str(UUID(e['thread_id']))
                 if self.thread and thread!=self.thread: raise RuntimeError('Unexpected model thread change')
                 self.thread=thread
-            if e['type'] in ('turn.completed','turn.failed','error'):terminal=e['type']
+            if e['type'] in ('turn.completed','turn.failed','error'):terminal=e
         (folder/'call.json').write_text(json.dumps(dict(model=self.model,thread=self.thread,pid=proc.pid,
-            host=socket.gethostname(),image=img.name,started=started,finished=time.time(),exit=proc.returncode,terminal=terminal)))
+            host=socket.gethostname(),image=img.name,started=started,finished=time.time(),exit=proc.returncode,terminal=terminal.get("type") if terminal else None)))
+        if proc.returncode and terminal and rate_limit_error([terminal]):
+            raise TemporaryProviderError(f'{self.model} temporarily unavailable in {folder.name}')
         if proc.returncode or not result.is_file() or not self.thread:
-            raise RuntimeError(f'{self.model} inference failed in {folder.name} (exit {proc.returncode}, {terminal})')
+            raise RuntimeError(f'{self.model} inference failed in {folder.name} (exit {proc.returncode})')
         return json.loads(result.read_text())
 
 
