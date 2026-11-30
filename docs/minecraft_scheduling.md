@@ -16,6 +16,8 @@
 
 在修正未知位置默认值之前，A+B 已在一个全新世界完成走廊双物品任务（`s01`，执行源码 `0a4b69c`）。开局裁判计数为 0、0，终局为 1、1，额外物品为 0。大脑第一次在左图的 `[0.58, 0.33]` 点选近箱。后续回合分别确认物品、转移钻石、走向远箱、转移绿宝石并合运回交货箱。6 次像素委派启动 6 个小脑会话，其中 5 个返回了有效控制。原生图工具被大脑调用 6 次，上下文经历了 1 次交接，控制器最终按正常协议结束。实际行走 21.91 格。墙钟 1,442.57 秒、世界 28,618 tick，当中有 20 次临时模型服务错误，单是小脑按记录安排的退避等待就有 1,000 秒，约占墙钟的 69%。该回合验证端到端执行；冻结修复后的版本另作配对比较。[服务端核验和调用统计](../../../operations_spool/minecraft_full_harness_20261130/s-results.json) · [大脑实际收到的左图](../../../operations_spool/minecraft_full_harness_20261130/s01/public_examples/brain-left.webp) · [点选回显](../../../operations_spool/minecraft_full_harness_20261130/s01/public_examples/brain-click.webp) · [交货后的界面](../../../operations_spool/minecraft_full_harness_20261130/s01/public_examples/delivery-window.webp)
 
+冻结修复后的 `f8883a4` 在单件交付校验中从 0 交到 1，在同一走廊订单的另一个全新世界中又从 0、0 交到 1、1，两局均无额外物品且控制器正常结束。走廊重测行走 19.58 格、用时 1,259.46 秒，小脑请求的退避等待共 930 秒。新的首张图直接返回 `observation_checkpoint / inspect_near`。较早的通过局与这次使用了不同的冻结版本，策略比较按最新批次同源分组。[修复后逐局审计](../../../operations_spool/minecraft_full_harness_20261130/results.json) · [走廊重测交货裁判](../../../operations_spool/minecraft_full_harness_20261130/c01/game/validation.json)
+
 ## 2026-11-30 的 RGB 大小脑
 
 上一批的模型直接输出带工位名的工序顺序。新接口把模型面前的工位名和坐标换成同一玩家眼高的四方向 RGB。大脑用当前帧号、整图归一化像素和一句局部意图发出委派。每次委派开一个 GPT-6-Astra 会话，小脑可以连续观察、步行、靠近、使用和点击槽位。小脑完成或报告受阻后，会话结束；持续运行的 GPT-6.2-Sol 大脑看到新帧与回执，决定下一步。任务期间只有生存玩家协议动作能改变物品归属，验收独立读取交货箱。[控制器](../scripts/minecraft/rgb_policy.py) · [像素命中](../scripts/minecraft/rgb_camera.py) · [生存玩家控制](../scripts/minecraft/rgb_client.js)
