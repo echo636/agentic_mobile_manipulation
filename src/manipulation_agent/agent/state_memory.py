@@ -295,6 +295,9 @@ class StateMemory:
             }
         }
         self.travel_records: dict[str, dict[str, Any]] = {}
+        # Harness option --place-travel (h6_vista_v4, default off): public_view lists the measured travel from the
+        # current location to each listed place (shortest path over the robot's own measured travel receipts).
+        self.show_place_travel: bool = False
         self.hand_holding: dict[str, Any] = {
             'status': 'empty',
             'item': None,
@@ -454,6 +457,45 @@ class StateMemory:
                 'samples': rec['samples'],
             })
         return edges
+
+    def travel_from(self, src: str) -> dict[str, tuple[float, float]]:
+        """Shortest measured (seconds, meters) from `src` to every location reachable over measured travel edges."""
+        import heapq
+        adj: dict[str, list[tuple[str, float, float]]] = {}
+        for rec in self.travel_records.values():
+            adj.setdefault(rec['from_location'], []).append(
+                (rec['to_location'], float(rec['seconds']), float(rec['meters'])))
+        best: dict[str, tuple[float, float]] = {src: (0.0, 0.0)}
+        heap: list[tuple[float, float, str]] = [(0.0, 0.0, src)]
+        while heap:
+            sec, met, u = heapq.heappop(heap)
+            if (sec, met) > best.get(u, (math.inf, math.inf)):
+                continue
+            for v, ds, dm in adj.get(u, []):
+                cand = (sec + ds, met + dm)
+                if cand < best.get(v, (math.inf, math.inf)):
+                    best[v] = cand
+                    heapq.heappush(heap, (cand[0], cand[1], v))
+        return best
+
+    def _listed_places(self) -> list[dict[str, Any]]:
+        locs = list(self.visited_locations.values())
+        return [r for r in locs[:-6] if r.get('name')] + locs[-6:]
+
+    def place_travel_view(self) -> dict[str, str]:
+        """{place: '~24 m / ~65 s' | 'here' | 'not measured'} for the places listed in the summary."""
+        best = self.travel_from(self.current_location)
+        out: dict[str, str] = {}
+        for r in self._listed_places():
+            key = r.get('name') or r['id']
+            if r['id'] == self.current_location:
+                out[key] = 'here'
+            elif r['id'] in best:
+                sec, met = best[r['id']]
+                out[key] = f'~{met:.0f} m / ~{sec:.0f} s'
+            else:
+                out[key] = 'not measured'
+        return out
 
     def travel_cost_matrix(self, default_unobserved_s: float | None = None) -> dict[str, dict[str, float]]:
         locs = list(self.visited_locations.keys())
@@ -1436,6 +1478,8 @@ class StateMemory:
         named = self.named_places()
         if named:
             view['named_places'] = named
+        if self.show_place_travel:
+            view['travel_from_here'] = self.place_travel_view()
         if self.tool_state.get('state') is not None:
             view['tool_state'] = {
                 'level': self.tool_state.get('level'),

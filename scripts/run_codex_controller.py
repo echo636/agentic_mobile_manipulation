@@ -386,11 +386,11 @@ def main(argv=None, *, allow_client=False):
                 raw_mcp_args = [*raw_mcp_args, '--place-memory-state',
                                 str((args.output / 'proxy_state_memory.pkl').resolve())]
                 args.mcp_args_json = json.dumps(raw_mcp_args)
-        if _switch_on('--place-names') or _switch_on('--place-return'):
+        if _switch_on('--place-names') or _switch_on('--place-return') or _switch_on('--place-travel'):
             from manipulation_agent.agent.place_options import place_catalog, place_instructions
             names_on, ret_on = _switch_on('--place-names'), _switch_on('--place-return')
             catalog = place_catalog(catalog, names=names_on, ret=ret_on)
-            place_hint = place_instructions(names=names_on, ret=ret_on)
+            place_hint = place_instructions(names=names_on, ret=ret_on, travel=_switch_on('--place-travel'))
             if place_hint:
                 instructions += '\n' + place_hint + '\n'
         vista_vm_on = _switch_on('--vista-visual-memory')

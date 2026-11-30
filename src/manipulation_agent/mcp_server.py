@@ -333,7 +333,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         failure_memory=False, place_look_again=False, finish_evidence=False,
                         finish_evidence_judge=None, finish_evidence_dir=None, finish_evidence_state=None,
                         stance_repeat_guard=False, stance_repeat_state=None, echo_full_frame=False,
-                        two_step_select=False, place_names=False, place_return=False, place_memory_state=None,
+                        two_step_select=False, place_names=False, place_return=False, place_travel=False, place_memory_state=None,
                         receipt_next_step_on=False, vista_visual_memory=False, vista_notes=False,
                         vista_predict_observe=False, vista_state_dir=None):
     """Freeze the bridge catalog and register it without changing its schemas.
@@ -374,6 +374,11 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
     # survive the proxy restarts of rolling handoffs: kept in place_memory_state when provided.
     if proxy_memory is not None and place_memory_state:
         proxy_memory = place_load_memory(place_memory_state) or proxy_memory
+    # Harness option --place-travel (h6_vista_v4, default off): state_memory.travel_from_here.
+    if place_travel and proxy_memory is None:
+        raise ValueError('--place-travel needs --state-memory on')
+    if proxy_memory is not None:
+        proxy_memory.show_place_travel = bool(place_travel)
     # Harness option (--failure-memory, default off): the model's own recent failed attempts.
     failures = FailureMemory() if failure_memory else None
     # Harness option (--stance-repeat-guard, v12, default off): same primitive failing repeatedly at one stance.
@@ -559,14 +564,16 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                             'state_memory' not in result
                             or place_names
                             or place_return
+                            or place_travel
                             or (proxy_memory.has_custom_labels()
                                 and (name != 'initialize' or proxy_memory.steps_observed > 0))
                         ):
                             result['state_memory'] = proxy_memory.public_view(
                                 include_handoff=(name == 'initialize' and proxy_memory.steps_observed > 0)
                             )
-                    if name == 'initialize' and (place_names or place_return) and isinstance(result, dict):
-                        result['place_guidance'] = place_instructions(names=place_names, ret=place_return)
+                    if name == 'initialize' and (place_names or place_return or place_travel) and isinstance(result, dict):
+                        result['place_guidance'] = place_instructions(names=place_names, ret=place_return,
+                                                                      travel=place_travel)
                     if guard is not None:
                         guard_args = (observe_args if isinstance(observe_args, dict) and isinstance(result, dict)
                                       and result.get('ok') else arguments)
@@ -951,7 +958,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
         'One shared simulator episode. All clients share image revisions, budgets and closure. '
         'Select targets from the latest RGB. Tool completion is not task success.'
     )
-    place_hint = place_instructions(names=place_names, ret=place_return)
+    place_hint = place_instructions(names=place_names, ret=place_return, travel=place_travel)
     if place_hint:
         mcp_instructions += ' ' + place_hint
     vista_hint = vista_instructions(
@@ -997,7 +1004,8 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
               failure_look_again=False, failure_memory=False, place_look_again=False, finish_evidence=False,
               finish_evidence_judge=None, finish_evidence_dir=None, finish_evidence_state=None,
               stance_repeat_guard=False, stance_repeat_state=None, echo_full_frame=False, two_step_select=False,
-              place_names=False, place_return=False, place_memory_state=None, receipt_next_step_on=False,
+              place_names=False, place_return=False, place_travel=False, place_memory_state=None,
+              receipt_next_step_on=False,
               vista_visual_memory=False, vista_notes=False, vista_predict_observe=False, vista_state_dir=None):
     server = await create_server(url, host=host, port=port, finish_guard=finish_guard, guard_state=guard_state,
                                  enable_click_echo=enable_click_echo,
@@ -1014,7 +1022,7 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
                                  finish_evidence_state=finish_evidence_state,
                                  stance_repeat_guard=stance_repeat_guard, stance_repeat_state=stance_repeat_state,
                                  echo_full_frame=echo_full_frame, two_step_select=two_step_select,
-                                 place_names=place_names, place_return=place_return,
+                                 place_names=place_names, place_return=place_return, place_travel=place_travel,
                                  place_memory_state=place_memory_state, receipt_next_step_on=receipt_next_step_on,
                                  vista_visual_memory=vista_visual_memory, vista_notes=vista_notes,
                                  vista_predict_observe=vista_predict_observe, vista_state_dir=vista_state_dir)
@@ -1083,6 +1091,8 @@ def main():
                         help='harness option: act/look accept name_here to name the current place in state_memory')
     parser.add_argument('--place-return', choices=('off', 'on'), default='off',
                         help='harness option: act primitive return_to drives back to a named or visited place')
+    parser.add_argument('--place-travel', choices=('off', 'on'), default='off',
+                        help='harness option (h6_vista_v4): state_memory.travel_from_here = measured travel to listed places')
     parser.add_argument('--receipt-next-step', choices=('off', 'on'), default='off',
                         help='harness option: empty_hand / hand_occupied receipts add the operation to call next')
     parser.add_argument('--place-memory-state', default=None,
@@ -1121,6 +1131,7 @@ def main():
                     echo_full_frame=args.echo_full_frame == 'on',
                     two_step_select=args.two_step_select == 'on',
                     place_names=args.place_names == 'on', place_return=args.place_return == 'on',
+                    place_travel=args.place_travel == 'on',
                     place_memory_state=args.place_memory_state,
                     receipt_next_step_on=args.receipt_next_step == 'on',
                     vista_visual_memory=args.vista_visual_memory == 'on',

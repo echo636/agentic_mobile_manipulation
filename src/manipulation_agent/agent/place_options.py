@@ -31,8 +31,19 @@ RETURN_TEXT = (' Use primitive="return_to" with target=null and place="<name or 
 NAME_HELP = 'name_here must be text of 1 to 40 characters, for example {"name_here": "kitchen counter"}.'
 
 
-def place_instructions(*, names=False, ret=False):
-    """Concise generic guidance for active place naming / return_to options (empty string when both off)."""
+TRAVEL_TEXT = ('state_memory.travel_from_here lists the measured drive (meters / robot seconds) from where the robot '
+               'is now to each listed place; return_to is one call but drives the whole way.')
+
+
+def place_instructions(*, names=False, ret=False, travel=False):
+    """Concise generic guidance for active place naming / return_to options (empty string when all off)."""
+    base = _place_instructions(names=names, ret=ret)
+    if travel:
+        return (base + ' ' + TRAVEL_TEXT).strip()
+    return base
+
+
+def _place_instructions(*, names=False, ret=False):
     if names and ret:
         return (
             'Place naming and return: when you arrive at a useful area or work spot, pass optional name_here '

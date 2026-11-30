@@ -214,3 +214,30 @@ def test_bad_name_message_does_not_claim_the_action():
     m = StateMemory(); res = {'ok': False, 'error': {'code': 'invalid_arguments', 'message': 'x'}}
     apply_name(res, m, 'y' * 41)
     assert res['place_name']['message'].startswith('The name was not recorded.')
+
+
+# ---------------------------------------------------------------- --place-travel (h6_vista_v4)
+def test_travel_from_here_off_by_default_and_shortest_path():
+    m = StateMemory()
+    for rev, meters in ((1, 3.0), (2, 4.0), (3, 5.0)):        # loc_0 -> loc_1 -> loc_2 -> loc_3, 5 s each
+        m.observe('act', nav_args(rev), nav_result(rev, travel_m=meters))
+    assert 'travel_from_here' not in m.public_view()
+    m.name_location('loc_1', 'kitchen')
+    m.show_place_travel = True
+    view = m.public_view()['travel_from_here']
+    assert m.current_location == 'loc_3'
+    assert view['loc_3'] == 'here'
+    assert view['kitchen'] == '~9 m / ~10 s'                  # loc_3 -> loc_2 -> loc_1 over measured edges
+    assert view['loc_0'] == '~12 m / ~15 s'
+    json.dumps(view)
+
+
+def test_travel_unmeasured_place_and_guidance_text():
+    from manipulation_agent.agent.place_options import place_instructions
+    m = StateMemory(); m.show_place_travel = True
+    m.observe('act', nav_args(1), nav_result(1))
+    m.visited_locations['loc_9'] = {'id': 'loc_9', 'visits': 1, 'name': 'garage'}
+    assert m.public_view()['travel_from_here']['garage'] == 'not measured'
+    assert place_instructions(names=True, ret=True) == place_instructions(names=True, ret=True, travel=False)
+    assert 'travel_from_here' in place_instructions(names=True, ret=True, travel=True)
+    assert 'travel_from_here' in place_instructions(travel=True)
