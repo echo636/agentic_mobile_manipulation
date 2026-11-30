@@ -75,7 +75,7 @@ def main(args):
         feedback='Ready.'
         while True:
             window=obs['window']
-            img,picks=gui(window,args.assets) if window else scene(obs,args.assets,anchor)
+            img,picks=gui(window,args.assets) if window else scene(obs,args.assets,anchor,player_views=args.player_views)
             ref=f'{revision:04d}-{uuid.uuid4().hex[:10]}'
             path=work/'frames'/(ref+'.jpg')
             img.save(path,quality=91)
@@ -119,6 +119,10 @@ def main(args):
                         if not obs['window'] or obs['window']['id']!=window['id']: raise ValueError('GUI layout changed')
                         obs=apply(dict(kind='click',slot=idx,windowId=window['id'],button=click['button']))
                         if obs.get('error'): break
+                elif cmd=='look':
+                    degrees=msg['yaw_degrees']
+                    if window or not -90<=degrees<=90: raise ValueError('Invalid camera turn')
+                    obs=apply(dict(kind='look',radians=math.radians(degrees)))
                 elif cmd=='walk':
                     if window: raise ValueError('Window is open')
                     if msg['direction'] not in ('North','South','East','West'): raise ValueError('Invalid heading')
@@ -163,4 +167,5 @@ if __name__=='__main__':
     p=argparse.ArgumentParser()
     for k in ('output','install','assets'): p.add_argument('--'+k,type=Path,required=True)
     for k in ('case','source'): p.add_argument('--'+k,required=True)
+    p.add_argument('--player-views',action='store_true')
     main(p.parse_args())

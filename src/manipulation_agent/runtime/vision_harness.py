@@ -116,6 +116,8 @@ class VisionHarness:
             scheduling_mode=scheduling_mode, planning_mode=planning_mode,
             arm_executor=getattr(backend, 'arm_executor', 'ideal'),
             astra_control_scope=getattr(backend, 'astra_control_scope', None))}
+        if hasattr(backend,'configure_action_tool'):
+            backend.configure_action_tool(self.catalog['act'])
         self.cache,self.evidence={},{}
         self.rgb_reference_review = rgb_reference_review
         self._published_rgb = {}
@@ -324,7 +326,9 @@ class VisionHarness:
             # Compatibility for archived callers; model schema explicitly carries
             # nullable action options. Original input remains in the event ledger.
             if name=='act' and isinstance(arguments,dict):
-                arguments={'placement_yaw_degrees':None,'placement_roll_degrees':None,'wait_seconds':None,**arguments}
+                props=self.catalog['act']['inputSchema']['properties']
+                defaults={k:None for k in ('placement_yaw_degrees','placement_roll_degrees','wait_seconds') if k in props}
+                arguments={**defaults,**arguments}
             validate(arguments,self.catalog[name]['inputSchema'])
             if name!='finish': self.deadline.check()
             if name!='finish' and (
@@ -417,6 +421,8 @@ class VisionHarness:
             observed_sim_end = self.snapshot.get('capture', {}).get('sim_time_seconds')
             if observed_sim_start is not None and observed_sim_end is not None:
                 result['runtime']['observed_simulation_seconds'] = max(0., observed_sim_end - observed_sim_start)
+        if name in {'initialize','act','look'} and hasattr(self.backend,'public_player_feedback') and not self.closed:
+            result.update(self.backend.public_player_feedback(name))
         if self.state_memory_enabled and self.state_memory is not None and not self.closed:
             if name == 'initialize':
                 hand = self._public_hand_state()

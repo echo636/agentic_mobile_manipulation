@@ -42,14 +42,23 @@ def rays(dx,dz):
 DIRECTIONS=[rays(*d) for _,d in VIEWS]
 
 
-def scene(obs,root,anchor):
+def scene(obs,root,anchor,*,player_views=False):
     volume=np.frombuffer(base64.b64decode(obs["voxels"]),np.uint8).reshape(obs["shape"])
     origin=np.array(obs["origin"])
     bounds=np.array(volume.shape)
     eye=np.array(obs["eye"])-origin
     canvas=Image.new("RGB",(2*W,2*H))
     pick=np.full((2*H,2*W,3),-32768,np.int32)
-    for k,ray in enumerate(DIRECTIONS):
+    directions=DIRECTIONS
+    labels=[name for name,_ in VIEWS]
+    if player_views:
+        heading=obs['yaw']
+        angles=[heading + offset for offset in (0,np.pi,np.pi/2,-np.pi/2)]
+        directions=[rays(-np.sin(a),-np.cos(a)) for a in angles]
+        compass=('N','NW','W','SW','S','SE','E','NE')
+        labels=[f'{view} {compass[round(a/(np.pi/4))%8]}' for view,a in
+                zip(('front','back','left','right'),angles)]
+    for k,ray in enumerate(directions):
         n=len(ray)
         cell=np.tile(np.floor(eye).astype(int),(n,1))
         step=np.sign(ray).astype(int)
@@ -88,8 +97,9 @@ def scene(obs,root,anchor):
             interior=mask & np.roll(mask,1,0) & np.roll(mask,-1,0) & np.roll(mask,1,1) & np.roll(mask,-1,1)
             img.paste((252,62,80),mask=Image.fromarray(((mask & ~interior)*255).astype('uint8')))
         draw=ImageDraw.Draw(img)
-        draw.rectangle((0,0,62,21),fill=(23,28,35));draw.text((3,1),VIEWS[k][0],font=FONT,fill="white")
-        hits[:22,:63]=-32768
+        caption_width=86 if player_views else 63
+        draw.rectangle((0,0,caption_width-1,21),fill=(23,28,35));draw.text((3,1),labels[k],font=FONT,fill="white")
+        hits[:22,:caption_width]=-32768
         x,y=(k%2)*W,(k//2)*H
         canvas.paste(img,(x,y));pick[y:y+H,x:x+W]=hits
     return canvas,pick

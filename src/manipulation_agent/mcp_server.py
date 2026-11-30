@@ -161,7 +161,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
         raise ValueError('Duplicate bridge tool names')
     lock = asyncio.Lock()
     # Harness-side option, off by default: defer early finishes while act/look budget remains.
-    guard = FinishGuard(guard_state, state_memory=state_memory) if finish_guard else None
+    guard = FinishGuard(guard_state, state_memory=state_memory, review_unbounded=finish_guard=='unbounded') if finish_guard else None
     proxy_memory = StateMemory() if state_memory else None
     segment_steps = 0
     bridge_has_task_graph = any(spec['name'] == 'plan_task_graph' for spec in catalog)
@@ -350,7 +350,7 @@ def main():
     parser.add_argument('--transport', choices=('stdio', 'sse', 'streamable-http'), default='stdio')
     parser.add_argument('--host', type=loopback_host, default='127.0.0.1')
     parser.add_argument('--port', type=int, default=29431)
-    parser.add_argument('--finish-guard', choices=('off', 'on'), default='off',
+    parser.add_argument('--finish-guard', choices=('off', 'on', 'unbounded'), default='off',
                         help='harness option: defer early finishes while act/look budget remains')
     parser.add_argument('--guard-state', default=None, help='finish-guard state file kept across client restarts')
     parser.add_argument('--click-echo', choices=('off', 'on'), default='off',
@@ -367,7 +367,7 @@ def main():
                         help='harness option: at the rolling checkpoint, ask the session for a factual handoff note')
     args = parser.parse_args()
     asyncio.run(run(args.bridge, transport=args.transport, host=args.host, port=args.port,
-                    finish_guard=args.finish_guard == 'on', guard_state=args.guard_state,
+                    finish_guard=False if args.finish_guard=='off' else args.finish_guard, guard_state=args.guard_state,
                     enable_click_echo=args.click_echo == 'on',
                     max_inline_image_bytes=max(0, int(args.max_inline_image_bytes)),
                     state_memory=args.state_memory == 'on',

@@ -103,6 +103,8 @@ async function interact(action) {
     cursor=null
   } else if(action.kind==='wait'){
     await bot.waitForTicks(action.ticks)
+  } else if(action.kind==='look'){
+    await bot.look(bot.entity.yaw + action.radians, bot.entity.pitch, false)
   } else if(action.kind==='walk'){
     await bot.look(action.yaw,0,true)
     bot.setControlState('forward',true)

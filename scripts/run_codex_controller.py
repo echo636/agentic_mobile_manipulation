@@ -229,6 +229,7 @@ def main(argv=None, *, allow_client=False):
     if allow_client:
         p.add_argument('--client', choices=['codex', 'opencode', 'kimi', 'claude', 'agy'], default='codex')
         p.add_argument('--probe', action='store_true', help='Report installed CLI capabilities; does not call a model')
+    p.add_argument("--environment",choices=("robot","minecraft"),default="robot")
     p.add_argument("--model", default='gpt-6.1-sol')
     p.add_argument("--instruction", required=not probing)
     p.add_argument("--mcp-command", required=not probing)
@@ -340,6 +341,11 @@ def main(argv=None, *, allow_client=False):
                          scheduling_mode=args.scheduling_mode,
                          planning_mode=args.planning_mode, arm_executor=args.arm_executor,
                          astra_control_scope=args.astra_control_scope)
+    if args.environment == 'minecraft':
+        from manipulation_agent.tools.player import configure_player_act, player_instructions
+        configure_player_act(next(t for t in catalog if t['name']=='act'))
+        instructions = player_instructions(args.agent_profile, planning=args.planning_mode=='task_graph',
+            memory=args.state_memory=='on', review=args.rgb_reference_review)
     raw_mcp_args = json.loads(args.mcp_args_json)
     if isinstance(raw_mcp_args, list) and (
         'manipulation_agent.mcp_server' in raw_mcp_args

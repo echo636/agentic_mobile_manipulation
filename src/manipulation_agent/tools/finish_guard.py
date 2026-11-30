@@ -70,12 +70,14 @@ MESSAGES = {
 }
 
 # Counters are persisted so that a client restart (provider resume, rolling handoff, unfinished-turn nudge) keeps them.
-STATE_FIELDS = ('steps_remaining', 'deferrals', 'calls_since_blocked', 'calls_since_achieved', 'completed',
+STATE_FIELDS = ('unbounded_episode', 'steps_remaining', 'deferrals', 'calls_since_blocked', 'calls_since_achieved', 'completed',
                 'failures_in_row', 'failed_primitives_in_row', 'history')
 
 
 class FinishGuard:
-    def __init__(self, path=None, *, state_memory=False):
+    def __init__(self, path=None, *, state_memory=False, review_unbounded=False):
+        self.review_unbounded = review_unbounded
+        self.unbounded_episode = False
         self.steps_remaining = None
         self.deferrals = {}
         self.calls_since_blocked = 0
@@ -127,6 +129,8 @@ class FinishGuard:
         before = self.steps_remaining
         budget = result.get('execution_budget') if isinstance(result, dict) else None
         reported = isinstance(budget, dict) and isinstance(budget.get('steps_remaining'), int)
+        if isinstance(budget, dict):
+            self.unbounded_episode = budget.get('scope') == 'unbounded'
         if reported:
             self.steps_remaining = budget['steps_remaining']
         if name in ('act', 'look'):
@@ -169,7 +173,7 @@ class FinishGuard:
         if not self.state_memory_enabled or self.memory is None:
             return []
         issues: list[str] = []
-        if not self.completed:
+        if not self.completed and not any(r.get('status')=='done' and r.get('controls_sent') for r in self.memory.motor_receipts):
             issues.append('- No manipulation action has completed yet in this episode.')
         if self.memory.hand_holding.get('status') == 'holding_item':
             held = self.memory.hand_holding.get('item') or 'held_item'
@@ -216,7 +220,7 @@ class FinishGuard:
         return '\n'.join(parts)
 
     def receipts(self):
-        if not self.completed:
+        if not self.completed and not any(r.get('status')=='done' and r.get('controls_sent') for r in self.memory.motor_receipts):
             base = 'Your act calls have reported no completed operations in this episode.'
         else:
             lines = []
@@ -248,8 +252,11 @@ class FinishGuard:
     def deferral(self, arguments):
         """Return the deferral result for this finish request, or None when the finish goes to the bridge."""
         outcome = arguments.get('outcome') if isinstance(arguments, dict) else None
-        if outcome not in THRESHOLDS or self.steps_remaining is None or self.steps_remaining < THRESHOLDS[outcome]:
+        unbounded = self.review_unbounded and self.unbounded_episode
+        if outcome not in THRESHOLDS or (not unbounded and (
+                self.steps_remaining is None or self.steps_remaining < THRESHOLDS[outcome])):
             return None
+        remaining='unlimited' if unbounded else self.steps_remaining
         counter = 'stop' if outcome in STOP_OUTCOMES else outcome
         count = self.deferrals.get(counter, 0)
 
@@ -264,12 +271,12 @@ class FinishGuard:
                 if len(action_prims) >= 2 and len(distinct_failed) == 1:
                     only_prim = next(iter(distinct_failed))
                     message = MESSAGES['blocked_same_primitive'].format(
-                        outcome=outcome, remaining=self.steps_remaining,
+                        outcome=outcome, remaining=remaining,
                         made=len(action_prims), primitive=only_prim,
                     )
                 else:
                     key = 'blocked_repeat' if count else 'blocked'
-                    message = MESSAGES[key].format(outcome=outcome, remaining=self.steps_remaining,
+                    message = MESSAGES[key].format(outcome=outcome, remaining=remaining,
                                                    made=self.failures_in_row, attempts=ATTEMPTS,
                                                    threshold=THRESHOLDS[outcome])
                     if self.memory is not None and self.memory.unresolved_notes_goals and self.failures_in_row == 0:
@@ -284,10 +291,10 @@ class FinishGuard:
                 if count and self.failures_in_row >= ATTEMPTS and len(distinct_failed) == 1:
                     only_prim = next(iter(distinct_failed))
                     message = MESSAGES['blocked_same_primitive'].format(
-                        outcome=outcome, remaining=self.steps_remaining, made=self.failures_in_row, primitive=only_prim)
+                        outcome=outcome, remaining=remaining, made=self.failures_in_row, primitive=only_prim)
                 else:
                     key = 'blocked_repeat' if count else 'blocked'
-                    message = MESSAGES[key].format(outcome=outcome, remaining=self.steps_remaining,
+                    message = MESSAGES[key].format(outcome=outcome, remaining=remaining,
                                                    made=self.failures_in_row, attempts=ATTEMPTS,
                                                    threshold=THRESHOLDS[outcome])
             self._record('deferred', arguments)
@@ -302,19 +309,19 @@ class FinishGuard:
                     return None
                 if issues:
                     message = MESSAGES['achieved_unresolved'].format(
-                        remaining=self.steps_remaining, issues='\n'.join(issues),
+                        remaining=remaining, issues='\n'.join(issues),
                     )
                 else:
                     if count and self.calls_since_achieved >= 1:
                         return None
                     key = 'achieved_repeat' if count else 'achieved_memory'
-                    message = MESSAGES[key].format(remaining=self.steps_remaining)
+                    message = MESSAGES[key].format(remaining=remaining)
             else:
                 if count >= MAX_DEFERRALS['achieved']:
                     return None
                 if count and self.calls_since_achieved >= 1:
                     return None
-                message = MESSAGES['achieved_repeat' if count else outcome].format(remaining=self.steps_remaining)
+                message = MESSAGES['achieved_repeat' if count else outcome].format(remaining=remaining)
             self._record('deferred', arguments)
             self.calls_since_achieved = 0
 

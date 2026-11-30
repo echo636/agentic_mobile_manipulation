@@ -130,6 +130,7 @@ class StateMemory:
         self._container_seq: int = 0
         self._surface_seq: int = 0
 
+        self.motor_receipts = []
         self.current_location: str = 'loc_0'
         self.visited_locations: dict[str, dict[str, Any]] = {
             'loc_0': {
@@ -192,6 +193,7 @@ class StateMemory:
                 'container': self._container_seq,
                 'surface': self._surface_seq,
             },
+            **({'motor_receipts': copy.deepcopy(self.motor_receipts)} if self.motor_receipts else {}),
             'current_location': self.current_location,
             'visited_locations': copy.deepcopy(self.visited_locations),
             'travel_records': copy.deepcopy(self.travel_records),
@@ -218,6 +220,7 @@ class StateMemory:
         mem._item_seq = int(counters.get('item') or 0)
         mem._container_seq = int(counters.get('container') or 0)
         mem._surface_seq = int(counters.get('surface') or 0)
+        mem.motor_receipts = copy.deepcopy(data.get('motor_receipts', [])[-12:])
         if isinstance(data.get('current_location'), str) and data['current_location']:
             mem.current_location = data['current_location']
         if isinstance(data.get('visited_locations'), dict) and data['visited_locations']:
@@ -543,6 +546,13 @@ class StateMemory:
         if not isinstance(result, dict):
             return
         args = arguments if isinstance(arguments, dict) else {}
+        if name=='act' and isinstance(result.get('player'),dict):
+            report=result['player'].get('last_operation')
+            if isinstance(report,dict):
+                self.motor_receipts.append({**copy.deepcopy(report),'instruction':args.get('instruction'),
+                                            'inventory':copy.deepcopy(result['player'].get('inventory',[]))})
+                self.motor_receipts=self.motor_receipts[-12:]
+
 
         obs = result.get('observation') if isinstance(result.get('observation'), dict) else {}
         if isinstance(obs.get('revision'), int):
@@ -1123,6 +1133,8 @@ class StateMemory:
             }
         if include_handoff:
             view['handoff_context'] = self.build_handoff_context(instruction or '')
+        if self.motor_receipts:
+            view['motor_receipts']=copy.deepcopy(self.motor_receipts)
         return view
 
     def prune_image_window(

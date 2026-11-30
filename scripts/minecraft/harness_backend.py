@@ -1,0 +1,181 @@
+"""Minecraft environment adapter for VisionHarness. Game/referee access stays in a separate process."""
+import base64
+from collections import Counter
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+from types import SimpleNamespace
+
+from PIL import Image
+
+from manipulation_agent.contracts import SkillError
+from manipulation_agent.observations.rig import DIRECTIONS
+from manipulation_agent.records import now, write_json
+from manipulation_agent.tools.player import configure_player_act
+from rgb_policy import MOTOR, MOTOR_MODEL, MOTOR_SCHEMA, Session
+
+
+class MinecraftBackend:
+    configure_action_tool = staticmethod(configure_player_act)
+
+    def __init__(self, directory, game_argv):
+        self.directory = Path(directory)
+        self.frames = self.directory / 'frames'
+        self.frames.mkdir(parents=True)
+        self.log = (self.directory/'transport.log').open('w')
+        self.proc = subprocess.Popen(game_argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=self.log, text=True, bufsize=1)
+        self.robot_clock = SimpleNamespace(last_action=None)
+        self.images = {}
+        self.sequence = self.steps = 0
+        self.last_receipt = self.last_evidence = self.verdict = None
+        try:
+            self.receive()
+            self.instruction = self.current['instruction']
+        except BaseException:
+            self.close()
+            raise
+
+    def receive(self):
+        line = self.proc.stdout.readline()
+        if not line:
+            raise RuntimeError('Game transport closed. See transport.log.')
+        row = json.loads(line)
+        if 'validation' in row:
+            self.verdict = row['validation']
+            write_json(self.directory/'validation.json',self.verdict)
+            return
+        self.current = row['observation']
+        self.sheet = base64.b64decode(row['jpeg'],validate=True)
+        self.steps = max(self.steps,round(20*self.current.get('game_seconds',0)))
+        self.sheet_path = self.frames/(self.current['image_ref']+'.jpg')
+        self.sheet_path.write_bytes(self.sheet)
+
+    def command(self, kind, **params):
+        current = self.current
+        msg = dict(kind=kind, revision=current['revision'], image_ref=current['image_ref'], **params)
+        self.proc.stdin.write(json.dumps(msg)+'\n')
+        self.proc.stdin.flush()
+        self.receive()
+
+    def store_view(self, ref, view, size, data):
+        path = self.frames/(ref+'.jpg')
+        if not path.exists(): path.write_bytes(data)
+        self.images[ref] = path
+        return dict(image_ref=ref,view=view,width=size[0],height=size[1],
+                    mime_type='image/jpeg',sha256=hashlib.sha256(data).hexdigest())
+
+    def observe(self):
+        if self.current['view']!='first_person':
+            raise RuntimeError('Motor returned with a window open')
+        ref=self.current['image_ref']
+        self.tiles={}
+        with Image.open(io.BytesIO(self.sheet)) as image:
+            w,h=image.width//2,image.height//2
+            frames=[]
+            for i,view in enumerate(DIRECTIONS):
+                x,y=(i%2)*w,(i//2)*h
+                data=io.BytesIO()
+                image.crop((x,y,x+w,y+h)).save(data,format='JPEG',quality=94)
+                value=self.store_view(ref+'-'+view,view,(w,h),data.getvalue())
+                frames.append(value)
+                self.tiles[value['image_ref']]=(i%2,i//2)
+        return dict(observation_mode='rgb_only',images=frames,capture=dict(capture_id=ref,
+                    captured_at=now(),sim_step=self.steps,sim_time_seconds=self.current.get('game_seconds',0)))
+
+    def image_bytes(self, ref):
+        return self.images[ref].read_bytes(),'image/jpeg'
+
+    def public_player_feedback(self, name):
+        feedback={'inventory':self.current['inventory'],'walked_blocks':self.current['walked'],
+                  'game_seconds':self.current.get('game_seconds')}
+        if self.last_receipt: feedback['last_operation']=self.last_receipt
+        result={'player':feedback}
+        if self.last_evidence and name=='act':
+            result['reference_image']=self.last_evidence
+        return result
+
+    def execute_visual(self, primitive, target, max_steps, **options):
+        self.last_receipt=self.last_evidence=None
+        old_time=self.current.get('game_seconds',0)
+        old_walked=self.current['walked']
+        if primitive=='look':
+            self.command('look',yaw_degrees=options['yaw_degrees'])
+            if self.current['feedback']!='look completed':
+                raise SkillError('look_rotation_blocked','Unable to turn.')
+            return {}
+        if primitive not in ('operate','navigate_to'): raise ValueError('Unknown player operation')
+        tx,ty=self.tiles[target['image_ref']]
+        u,v=target['point']
+        # At the closed right/bottom edge, select the last pixel in this tile.
+        with Image.open(self.sheet_path) as image:
+            w,h=image.width//2,image.height//2
+        point=[(tx*w+min(int(u*w),w-1)+.5)/(2*w),(ty*h+min(int(v*h),h-1)+.5)/(2*h)]
+        self.command('target',point=point)
+        if self.current['feedback']!='target completed':
+            raise SkillError('no_surface_at_point','Pixel selected no visible surface.')
+        self.sequence+=1
+        # Each point delegates to a new thread. Motor terminal evidence is captured before closing the GUI.
+        session=Session(self.directory,f'motor-{self.sequence:03d}',MOTOR_MODEL,MOTOR,MOTOR_SCHEMA)
+        counts=Counter()
+        instruction=options['instruction']
+        while True:
+            obs=self.current
+            payload={**obs,'operation':instruction,'primitive':primitive}
+            if obs['feedback']=='target completed':
+                payload['feedback']='Parent selected the outlined surface. The local operation begins now.'
+            if primitive=='navigate_to': payload['operation']='Walk only. '+instruction
+            reply=session.decide(payload,self.sheet_path)
+            if any(reply.get(k)!=obs[k] for k in ('revision','image_ref')):
+                self.command('observe')
+                continue
+            cmd=reply['command']
+            with (self.directory/'decisions.jsonl').open('a') as f:
+                f.write(json.dumps(dict(image_ref=obs['image_ref'],revision=obs['revision'],
+                    model=MOTOR_MODEL,thread=session.thread,session=session.root.name,command=cmd))+'\n')
+            kind=cmd['kind']
+            if kind in ('done','blocked'):
+                with Image.open(self.sheet_path) as image:
+                    info=self.store_view(obs['image_ref'],'motor_evidence',image.size,self.sheet)
+                self.last_evidence=dict(revision=obs['revision'],image=info)
+                self.command('end_skill')
+                self.last_receipt=dict(status=kind,report=cmd['receipt'],controls_sent=dict(counts),
+                    walked_blocks=round(self.current['walked']-old_walked,2),evidence=info['image_ref'])
+                break
+            if primitive=='navigate_to' and kind not in ('approach','walk','wait'):
+                self.command('observe')
+                self.current['feedback']='Navigation accepts approach, walk, wait or a terminal report.'
+                continue
+            counts[kind]+=1
+            self.command(**cmd)
+        end=self.current.get('game_seconds',old_time)
+        self.robot_clock.last_action={'total_s':end,'delta_s':max(0,end-old_time),'clock':'player_world_age'}
+        if kind=='blocked':
+            raise SkillError('arm_blocked','Local motor reported blocked.',changed=True)
+        return dict(verification='motor_agent_report',motor_feedback=self.last_receipt)
+
+    def evaluate(self):
+        if self.verdict is None:
+            self.command('finish')
+        if 'passed' not in self.verdict:
+            raise RuntimeError('Game did not produce an independent score')
+        return dict(task_success=self.verdict['passed'],protocol='minecraft_workshop_delivery_chest',
+                    official_submission_eligible=False,delivery=self.verdict['delivery'],
+                    expected=self.verdict['expected'],unexpected_items=self.verdict['unexpected_items'])
+
+    def provenance(self):
+        return dict(name='minecraft',mode='ordinary_survival_client',views=list(DIRECTIONS),
+                    transport='Minecraft Java 1.12.2',motor_model=MOTOR_MODEL)
+
+    def close(self):
+        try:
+            if self.proc.poll() is None and self.verdict is None and hasattr(self,'current'):
+                self.command('abort',reason='Episode service exited before normal scoring')
+        finally:
+            self.proc.stdin.close()
+            try: self.proc.wait(timeout=12)
+            except subprocess.TimeoutExpired: self.proc.terminate();self.proc.wait()
+            self.proc.stdout.close()
+            self.log.close()
