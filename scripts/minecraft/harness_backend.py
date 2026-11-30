@@ -14,7 +14,7 @@ from manipulation_agent.contracts import SkillError
 from manipulation_agent.observations.rig import DIRECTIONS
 from manipulation_agent.records import now, write_json
 from manipulation_agent.tools.player import configure_player_act
-from rgb_policy import MOTOR, MOTOR_MODEL, MOTOR_SCHEMA, Session
+from rgb_policy import MOTOR, MOTOR_MODEL, MOTOR_SCHEMA, Session, TemporaryProviderError
 
 
 class MinecraftBackend:
@@ -131,7 +131,22 @@ class MinecraftBackend:
             if obs['feedback']=='target completed':
                 payload['feedback']='Parent selected the outlined surface. The local operation begins now.'
             if primitive=='navigate_to': payload['operation']='Walk only. '+instruction
-            reply=session.decide(payload,self.sheet_path)
+            try:
+                reply=session.decide(payload,self.sheet_path)
+            except (TemporaryProviderError, RuntimeError) as exc:
+                # Return the live player in a usable state even after partial GUI progress.
+                # Preserve the provider failure without calling the previous click again.
+                with Image.open(self.sheet_path) as image:
+                    info=self.store_view(obs['image_ref'],'motor_evidence',image.size,self.sheet)
+                self.last_evidence=dict(revision=obs['revision'],image=info)
+                with (self.directory/'motor_errors.jsonl').open('a') as log:
+                    log.write(json.dumps(dict(session=session.root.name, kind=type(exc).__name__,
+                                              image_ref=obs['image_ref'], error=str(exc)))+'\n')
+                self.command('end_skill')
+                self.last_receipt=dict(status='unavailable',report='Motor model request failed.',
+                    controls_sent=dict(counts),walked_blocks=round(self.current['walked']-old_walked,2),
+                    evidence=info['image_ref'])
+                raise SkillError('arm_client_error','Motor model service unavailable.',changed=bool(counts)) from exc
             if any(reply.get(k)!=obs[k] for k in ('revision','image_ref')):
                 self.command('observe')
                 continue
