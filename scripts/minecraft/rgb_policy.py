@@ -1,4 +1,5 @@
 """Run the brain and a fresh motor thread per pointed operation over a live JSON-lines game transport."""
+from collections import Counter
 import argparse
 import base64
 import json
@@ -133,6 +134,8 @@ def run(root,game_argv,planning):
     target=None
     intent=last_receipt=None
     skill_count=0
+    motor_controls=Counter()
+    start_walked=0.
     try:
         row=receive()
         while 'validation' not in row:
@@ -143,6 +146,8 @@ def run(root,game_argv,planning):
                 planner.observe_public_action('observe', {}, {'robot_time': {'total_s': obs['game_seconds']}})
             policy=motor or brain
             user={**obs,**({'operation':intent} if motor else {'last_receipt':last_receipt})}
+            if motor and obs['feedback']=='target completed':
+                user['feedback']='Parent selected the outlined surface. The local operation begins now.'
             proposed=policy.decide(user,img)
             ref={'revision':obs['revision'],'image_ref':obs['image_ref']}
             if any(proposed.get(k)!=v for k,v in ref.items()):
@@ -155,6 +160,8 @@ def run(root,game_argv,planning):
                 row=act(dict(kind='target',point=cmd['point'],**ref))
                 if row['observation']['feedback']=='target completed':
                     skill_count+=1
+                    motor_controls.clear()
+                    start_walked=obs['walked']
                     intent=cmd['instruction']
                     target=dict(point=cmd['point'],**ref)
                     motor=Session(root,f'motor-{skill_count:03d}',MOTOR_MODEL,MOTOR,MOTOR_SCHEMA)
@@ -184,12 +191,16 @@ def run(root,game_argv,planning):
                 except SkillError as exc: last_receipt={'notes_error':str(exc)}
                 row=act(dict(kind='observe',**ref))
             elif cmd['kind'] in ('done','blocked'):
-                last_receipt={'operation':intent,**cmd}
+                evidence=dict(controls_sent=dict(motor_controls),
+                              walked_blocks=round(obs['walked']-start_walked,2),image_ref=obs['image_ref'])
+                last_receipt={'operation':intent,**cmd,'execution':evidence}
                 notes.record_action('act',dict(intent=intent,target=target),
-                                    dict(ok=cmd['kind']=='done',effect=cmd['receipt'],evidence_id=obs['image_ref']),skill_count)
+                                    dict(ok=cmd['kind']=='done',effect={'report':cmd['receipt'],**evidence},evidence_id=obs['image_ref']),skill_count)
                 row=act(dict(kind='end_skill',**ref))
                 motor=None
-            else: row=act({**cmd,**ref})
+            else:
+                if motor: motor_controls[cmd['kind']]+=1
+                row=act({**cmd,**ref})
         record={**row['validation'],'planning_mode':planning}
     except Exception as exc:
         try:
