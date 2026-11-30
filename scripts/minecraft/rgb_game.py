@@ -1,7 +1,6 @@
 """One isolated world. Stdio exposes only RGB, ordinary player feedback and an opaque frame reference."""
 import argparse
 import base64
-import io
 import json
 import math
 import os
@@ -89,11 +88,11 @@ def main(args):
             cmd=msg['kind']
             with (work/'events.jsonl').open('a') as f:
                 f.write(json.dumps(dict(t=time.time(),public=public,action=msg))+'\n')
-            if cmd=='finish': break
             if cmd=='abort': raise RuntimeError('Controller infrastructure error: '+msg['reason'][:200])
             try:
                 if msg.get('image_ref')!=ref or msg.get('revision')!=revision:
                     raise ValueError('Stale frame reference')
+                if cmd=='finish': break
                 if cmd=='target':
                     if window: raise ValueError('World point requires a world view')
                     target=pick_pixel(picks,msg['point']).tolist()

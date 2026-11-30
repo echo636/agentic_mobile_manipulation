@@ -11,6 +11,7 @@ from uuid import UUID
 
 from manipulation_agent.agent.task_graph_planner import solve_task_graph
 from manipulation_agent.clients import ClientConfig, CodexAdapter
+from manipulation_agent.contracts import SkillError
 
 
 def obj(**fields):
@@ -31,14 +32,14 @@ TICKS={"type":"integer"}
 WALK=operation("walk",direction=enum("North","South","East","West"),ticks=TICKS)
 BRAIN_SCHEMA=obj(revision=TICKS,image_ref=STRING,command={"anyOf":[
     operation("act",point=POINT,instruction=STRING),operation("schedule",graph_json=STRING),
-    WALK,operation("finish",reason=STRING)]})
+    operation("finish",reason=STRING)]})
 MOTOR_SCHEMA=obj(revision=TICKS,image_ref=STRING,command={"anyOf":[
     operation("use"),operation("approach"),operation("close"),operation("wait",ticks=TICKS),
     operation("click",clicks={"type":"array","items":obj(point=POINT,button=enum("left","right","shift"))}),
     WALK,operation("done",receipt=STRING),operation("blocked",receipt=STRING)]})
 COMMON="""The attached RGB is the current observation. World frames form a 2x2 contact sheet of four first-person views at the SAME player's eye. Each panel is labeled with its viewing direction. All [u,v] are normalized to the ENTIRE attached image (origin top left), including GUI screens. Return the exact image_ref and revision you received. Inventory describes the player's own carried items. Work with only public evidence."""
 BRAIN="""You plan and supervise one Minecraft survival player. Complete the user's delivery order and minimize elapsed time.
-act selects a visible surface pixel and delegates a single local operation in an independent motor session. Tell the motor the intended effect, items and quantities, including which items should stay in the player's possession. Deposits and withdrawals need one act per target container; it is possible to handle several items at the same open container. You get a new observation after the session. The destination chest is identified by the user's instruction; remember its place relative to the surroundings. Similar looking supply chests can be opened and inspected. walk moves in an absolute compass direction for 1–80 ticks. Finish when observed evidence supports delivery.
+act selects a visible surface pixel and delegates a single local operation in an independent motor session. Tell the motor the intended effect, items and quantities, including which items should stay in the player's possession. Deposits and withdrawals need one act per target container; it is possible to handle several items at the same open container. You get a new observation after the session. The destination chest is identified by the user's instruction; remember its place relative to the surroundings. Similar looking supply chests can be opened and inspected. For navigation, point at a visible floor surface and delegate movement to the motor. Finish when observed evidence supports delivery.
 schedule optionally calls the project's real task graph solver with your own estimates. Use it to compare independent time-consuming work. Supply JSON with agent_location, locations:[{id}], travel_cost:[{from_location,to_location,cost_s}], operations:[{id,location,preconditions:[{var,flag:true}],effects:[{var,flag:true}],active_duration_s,passive_duration_s,repeatable:false}], goals:{predicates:[{var,flag:true}]}. Use only observed locations or public beliefs. The solver returns an ordering, you still choose actual pixels and adapt to receipts."""
 MOTOR="""You execute one local operation on one parent-selected surface (red outline in the world image). You have a separate session from the brain. use walks into reach if needed, faces the selected surface and opens it by normal interaction. approach only approaches, walk moves the player. A window image displays real server slot contents and player inventory. click takes a list of normal GUI clicks; each point is the center of a slot in the full image. Shift-click quickly transfers a stack. Left click picks up or sets down a stack; right click on a destination puts down one item. When splitting, return the remainder on the cursor to its source. For furnaces, there are input, fuel and output slots. Check the new RGB after changes. server slot receipts can be refreshed by closing and reopening. wait advances 1–600 game ticks. done returns a factual receipt and closes the window; blocked returns evidence to the brain when the selected target cannot serve. Choose the next control yourself."""
 BRAIN_MODEL='gpt-6.2-sol'
@@ -135,7 +136,7 @@ def run(root,game_argv):
                     answer=solve_task_graph(json.loads(cmd['graph_json']))
                     last_receipt=dict(complete=answer['complete'],steps=[s['op_id'] for s in answer['ordered_steps']],
                                       estimated_s=answer['estimated_finish_clock_s'])
-                except (ValueError,KeyError,TypeError,RuntimeError) as exc:
+                except (ValueError,KeyError,TypeError,RuntimeError,SkillError) as exc:
                     last_receipt={'planner_error':str(exc)}
                 row=act(dict(kind='observe',**ref))
             elif cmd['kind'] in ('done','blocked'):
