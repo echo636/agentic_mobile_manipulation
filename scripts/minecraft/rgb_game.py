@@ -16,6 +16,12 @@ from rgb_camera import gui, pick_pixel, scene
 from run_trial import Child, HERE, cuberite_world, dump
 
 
+# Positive integration control. Existing scheduling work orders stay in cases.json.
+HANDOFF_CONTROL = dict(id='single_delivery',home=8,jobs=[
+    dict(station='home',x=8,output='diamond',count=1,skill='carried')
+])
+
+
 def send(value):
     print(json.dumps(value,separators=(',',':')),flush=True)
 
@@ -26,9 +32,12 @@ def main(args):
     world=work/'server'
     world.mkdir()
     (work/'frames').mkdir()
-    case=next(c for c in json.loads((HERE/'cases.json').read_text()) if c['id']==args.case)
+    cases=[*json.loads((HERE/'cases.json').read_text()),HANDOFF_CONTROL]
+    case=next(c for c in cases if c['id']==args.case)
     required={j['output']:j['count'] for j in case['jobs']}
     instruction='Deliver '+', '.join(f'{n} {item}' for item,n in required.items())+' to the chest immediately beside your original spawn. Other chests hold supplies. Furnaces accept recipes and continue operating while you are elsewhere.'
+    if args.case=='single_delivery':
+        instruction='Deliver one diamond to the chest immediately beside your original spawn.'
     if any(j['skill']=='smelt' for j in case['jobs']):
         instruction+=' Available recipes are cobblestone to stone and sand to glass, ten seconds per item with coal as fuel.'
     cuberite_world(args.install.resolve(),world,case)

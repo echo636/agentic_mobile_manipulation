@@ -18,6 +18,8 @@ local function setup(player)
             w:SetBlock(Vector3i(j.x,80,9),61,2)
             inv:AddItem(cItem(ids[j.input],j.count))
             inv:AddItem(cItem(ids.coal,1))
+        elseif j.skill == "carried" then
+            inv:AddItem(cItem(ids[j.output],j.count))
         else
             w:SetBlock(Vector3i(j.x,80,9),54,2)
             w:DoWithChestAt(j.x,80,9,function(chest)
