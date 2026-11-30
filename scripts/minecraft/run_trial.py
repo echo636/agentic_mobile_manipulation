@@ -78,7 +78,7 @@ def cuberite_world(install, work, order):
     jobs = [("{x=%d,skill=%s,input=%s,output=%s,count=%d}" %
             (j["x"],json.dumps(j["skill"]),json.dumps(j.get("input","")),json.dumps(j["output"]),j["count"]))
             for j in order["jobs"]]
-    (work/"fixture.lua").write_text("return { home=%d, jobs={%s} }" % (order["home"],",".join(jobs)))
+    (work/"fixture.lua").write_text("return { home=%d, jobs={%s}, score=%s }" % (order["home"],",".join(jobs),json.dumps(order.get("score","delivery"))))
     (work/"settings.ini").write_text("[Server]\nDefaultViewDistance=4\n[Authentication]\nAuthenticate=0\n"
         "[Worlds]\nDefaultWorld=world\n[Plugins]\nWorkshopReferee=1\n[RCON]\nEnabled=0\n")
     (work/"webadmin.ini").write_text("[WebAdmin]\nEnabled=0\n")

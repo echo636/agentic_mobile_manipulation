@@ -186,6 +186,9 @@ class MinecraftBackend:
             self.command('finish')
         if 'passed' not in self.verdict:
             raise RuntimeError('Game did not produce an independent score')
+        if 'evaluation_protocol' in self.verdict:
+            return dict(task_success=self.verdict['passed'],protocol=self.verdict['evaluation_protocol'],
+                        official_submission_eligible=False,items=self.verdict['final_items'])
         return dict(task_success=self.verdict['passed'],protocol='minecraft_workshop_delivery_chest',
                     official_submission_eligible=False,delivery=self.verdict['delivery'],
                     expected=self.verdict['expected'],unexpected_items=self.verdict['unexpected_items'])

@@ -27,13 +27,26 @@ local function setup(player)
             end)
         end
     end
-    w:SetBlock(Vector3i(case.home,80,9),54,2)
+    if case.score == "cooked_beef_inventory" then
+        inv:AddItem(cItem(363,15))
+        inv:AddItem(cItem(ids.coal,20))
+        w:SetBlock(Vector3i(case.home+2,80,8),61,2)
+    else
+        w:SetBlock(Vector3i(case.home,80,9),54,2)
+    end
     player:TeleportToCoords(case.home+0.5,80,8.5)
     prepared=true
     LOG("MC_FIXTURE_READY floor="..w:GetBlock(Vector3i(case.home,79,8)).." chest="..w:GetBlock(Vector3i(case.home,80,9)))
 end
 
 local function inspect(w)
+    if case.score == "cooked_beef_inventory" then
+        cRoot:Get():FindAndDoWithPlayer("Workshop",function(player)
+            local count = player:GetInventory():HowManyItems(cItem(364,1))
+            LOG("MC_INVENTORY "..w:GetWorldAge().." 0 "..count)
+        end)
+        return
+    end
     local counts, unexpected = {}, 0
     for _,j in ipairs(case.jobs) do counts[ids[j.output]]=0 end
     local inspected=false

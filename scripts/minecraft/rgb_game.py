@@ -22,6 +22,11 @@ HANDOFF_CONTROL = dict(id='single_delivery',home=8,jobs=[
 ])
 
 
+# MCU-turbo simple/smelt_beef: retain the public instruction and starting resources.
+# A local server-inventory criterion tracks retrieval; the official judge evaluates video.
+MCU_BEEF = dict(id='mcu_simple_smelt_beef',home=8,jobs=[],score='cooked_beef_inventory')
+
+
 def send(value):
     print(json.dumps(value,separators=(',',':')),flush=True)
 
@@ -32,10 +37,14 @@ def main(args):
     world=work/'server'
     world.mkdir()
     (work/'frames').mkdir()
-    cases=[*json.loads((HERE/'cases.json').read_text()),HANDOFF_CONTROL]
+    cases=[*json.loads((HERE/'cases.json').read_text()),HANDOFF_CONTROL,MCU_BEEF]
     case=next(c for c in cases if c['id']==args.case)
     required={j['output']:j['count'] for j in case['jobs']}
     instruction='Deliver '+', '.join(f'{n} {item}' for item,n in required.items())+' to the chest immediately beside your original spawn. Other chests hold supplies. Furnaces accept recipes and continue operating while you are elsewhere.'
+    inventory_score=case.get('score')=='cooked_beef_inventory'
+    if inventory_score:
+        required={'cooked_beef':1}
+        instruction='Smelt raw food items to create cooked food using a furnace.'
     if args.case=='single_delivery':
         instruction='Deliver one diamond to the chest immediately beside your original spawn.'
     if any(j['skill']=='smelt' for j in case['jobs']):
@@ -50,7 +59,8 @@ def main(args):
     dump(work/'validation.json',rec)
     def score():
         server.send('trialscore')
-        tick,extra,*counts=map(int,server.until('MC_CHEST ').rsplit('MC_CHEST ',1)[1].split())
+        marker='MC_INVENTORY ' if inventory_score else 'MC_CHEST '
+        tick,extra,*counts=map(int,server.until(marker).rsplit(marker,1)[1].split())
         return tick,extra,counts
     def state():
         row=player.stdout.readline()
@@ -75,8 +85,13 @@ def main(args):
         player.stdin.write('ready\n');player.stdin.flush()
         obs=state()
         begin,extra,initial=score()
-        if extra or any(initial): raise ValueError('Nonempty initial delivery')
-        rec.update(start_tick=begin,initial_delivery=initial)
+        if extra or any(initial): raise ValueError('Goal already present before first action')
+        rec.update(start_tick=begin)
+        if inventory_score:
+            rec.update(evaluation_protocol='mcu_smelt_beef_cuberite_inventory_proxy',
+                       initial_items=dict(zip(required,initial)), minimum_items=required)
+        else:
+            rec.update(initial_delivery=initial)
         dump(work/'validation.json',rec)
         started=time.monotonic()
         first_world_age=obs.get('worldAge')
@@ -157,8 +172,13 @@ def main(args):
         if 'start_tick' in rec and server and server.proc.poll() is None:
             try:
                 end,extra,counts=score()
-                passed=not extra and counts==list(required.values())
-                rec.update(passed=passed,delivery=counts,expected=list(required.values()),unexpected_items=extra,
+                if inventory_score:
+                    passed=counts[0]>=required['cooked_beef']
+                    rec['final_items']=dict(zip(required,counts))
+                else:
+                    passed=not extra and counts==list(required.values())
+                    rec.update(delivery=counts,expected=list(required.values()),unexpected_items=extra)
+                rec.update(passed=passed,
                            end_tick=end,elapsed_ticks=end-begin,elapsed_s=time.monotonic()-started,walked=obs['walked'],
                            status='passed' if passed else 'failed')
             except Exception as e: rec['scoring_error']=str(e)
