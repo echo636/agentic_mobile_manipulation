@@ -45,3 +45,51 @@ class PlayerContract(unittest.TestCase):
         self.assertIsNotNone(guard.deferral({'outcome':'achieved'}))
         guard.observe({'ok':True,'execution_budget':budget},'look',{})
         self.assertIsNone(guard.deferral({'outcome':'achieved'}))
+
+
+class MotorTransport(unittest.TestCase):
+    def test_provider_failure_after_open_preserves_evidence_and_closes_window(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import sys
+        import json
+
+        from PIL import Image
+        with patch.object(sys,'path',[str(Path(__file__).resolve().parents[1]/'scripts/minecraft'), *sys.path]):
+            from harness_backend import MinecraftBackend
+            from rgb_policy import TemporaryProviderError
+        with TemporaryDirectory() as tmp:
+            backend=object.__new__(MinecraftBackend)
+            backend.directory=backend.frames=Path(tmp)
+            backend.images={}
+            backend.sheet_path=Path(tmp)/'current.jpg'
+            Image.new('RGB',(8,8)).save(backend.sheet_path)
+            backend.sheet=backend.sheet_path.read_bytes()
+            backend.current=dict(view='first_person',image_ref='spawn',revision=0,inventory=[],
+                                 walked=0.,walking_seconds=0.,feedback='Ready.')
+            backend.tiles={'spawn-front':(0,0)}
+            backend.sequence=0
+            backend.robot_clock=SimpleNamespace(last_action=None)
+            issued=[]
+            def command(kind,**args):
+                issued.append(kind)
+                backend.current.update(view='window' if kind=='use' else 'first_person',image_ref=kind,
+                    revision=len(issued),feedback=kind+' completed')
+            backend.command=command
+            with patch('harness_backend.Session') as create:
+                motor=create.return_value
+                motor.root=Path(tmp)/'motor-001'
+                motor.thread='same'
+                motor.decide.side_effect=[dict(image_ref='target',revision=1,command=dict(kind='use')),
+                    TemporaryProviderError('service busy')]
+                with self.assertRaises(SkillError) as err:
+                    backend.execute_visual('operate',dict(image_ref='spawn-front',point=[.5,.5]),
+                                           None,instruction='Inspect this container')
+            self.assertEqual(err.exception.code,'arm_client_error')
+            self.assertEqual(issued,['target','use','end_skill'])
+            self.assertEqual(backend.last_receipt['controls_sent'],{'use':1})
+            self.assertEqual(backend.current['view'],'first_person')
+            self.assertEqual(backend.image_bytes('use')[0],backend.sheet)
+            self.assertEqual(json.loads((Path(tmp)/'motor_errors.jsonl').read_text())['image_ref'],'use')

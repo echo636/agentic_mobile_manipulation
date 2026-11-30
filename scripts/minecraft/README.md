@@ -75,3 +75,33 @@ PYTHONPATH="$PWD/src" python3 -B scripts/minecraft/rgb_policy.py --planning task
 ```
 
 跨机部署只需在 `--` 后用 SSH 启动同一游戏命令，两端使用同一份冻结源码。每次创建全新的输出目录，后台服务另记录 unit、运行进程和主机。控制器的 `frames/` 存每次实际送模型的 JPEG，`decisions.jsonl` 存点位、原帧编号与会话，游戏端的 `server.log` 和 `validation.json` 存交货箱始末计数。回合时长包含模型推理。照片序列按模型决策采集，不能用作连续视频帧率测量。
+
+## 使用机器人项目的原生 Harness
+
+`run_harness.py` 是三组对照的统一入口。它启动项目已有的 `VisionHarness`、桥接服务、FastMCP 和原生模型控制器。Minecraft 适配器负责观测、局部动作和独立计分。大脑用 GPT-6.2-Sol，每个有效的点选用新的 GPT-6-Astra 会话执行一次局部委派，同一委派可连续做多个动作。两者使用已有的 YYF 配置。
+
+| `--tier` | 大脑可用的机制 |
+|---|---|
+| `minimal` | 四个实时玩家视角、像素委派、局部操作回执、转向、结束 |
+| `a` | 增加选点处的图像回显、公开状态记忆、目标树技能与笔记、历史帧回看、滚动会话交接、结束前复核 |
+| `ab` | 再增加原任务图技能和求解器。由大脑根据观测给出依赖、代价与假设，把求解结果落实为下一次选点 |
+
+大脑收到四张独立的 440×300 图。以其中一张的左上角为原点，提交当前 `revision`、`target.image_ref`、归一化 `target.point` 和 `instruction`。适配器用当前图的同一条射线选中视线遇到的第一个表面。小脑的场景图以红边标记这次选中的方块，开箱后小脑看到容器图，按槽位图上的像素点击。回执包括实际发送的控制、行走距离、玩家背包和最后一张证据图。大脑可以从下一步工具回执中复核。六次有效动作或转向后，A 和 A+B 使用原控制器的上下文交接。大脑和小脑都只能读公开观测。
+
+单机复现时，控制器在外层运行以访问模型服务，游戏子进程独占只有回环接口的网络空间。以下变量分别指向控制器 Python（已装项目依赖、FastMCP、Pillow、NumPy）、游戏 Python（Pillow、NumPy）、已解压的服务端、1.12 材质目录（包含 `blocks/` 和 `entity/`）、上文安装的 Node 依赖和本地工作盘。启动前加载已有模型配置。每次给两个尚不存在的输出目录，实验逐局串行。
+
+```sh
+MC_SOURCE=$(git rev-parse HEAD)
+MC_CASE=corridor
+MC_TIER=ab
+MC_ID="${MC_CASE}-${MC_TIER}-01"
+MC_RELEASE="$MC_SOURCE" PYTHONPATH="$PWD/src" "$MC_CONTROLLER_PYTHON" -B \
+  scripts/minecraft/run_harness.py --output "$MC_WORK/$MC_ID-controller" --tier "$MC_TIER" -- \
+  bwrap --die-with-parent --unshare-net --bind / / --dev /dev --proc /proc -- \
+  env NODE_PATH="$MC_WORK/runtime/node_modules" OPENBLAS_NUM_THREADS=1 \
+  "$MC_GAME_PYTHON" -B scripts/minecraft/rgb_game.py --player-views \
+  --install "$MC_INSTALL" --assets "$MC_ASSETS" --case "$MC_CASE" \
+  --source "$MC_SOURCE" --output "$MC_WORK/$MC_ID-world"
+```
+
+分机运行时，把第二行程序参数中 `--` 后的游戏命令通过 SSH 在仿真主机上原样启动，游戏和控制器通过标准输入输出交换数据，各自写本机磁盘。`harness/events.jsonl` 保存大脑工具调用和回执，`game/decisions.jsonl` 保存小脑会话与控制，`brain/model_events.jsonl` 及后续会话保存实际传入模型的 MCP 图像。游戏目录的 `server.log` 中两条 `MC_CHEST` 是独立裁判在开局和终局读到的物品数；控制器的 `game/validation.json` 保留裁判结果及真实游戏 tick。服务限流的等待会计入世界时间、炉子会继续工作，因此解读效率时应同时查看 `motor-*/provider_waits.jsonl`、真实路程和控制次数。
