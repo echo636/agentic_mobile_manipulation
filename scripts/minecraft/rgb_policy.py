@@ -9,7 +9,8 @@ import subprocess
 import time
 from uuid import UUID
 
-from manipulation_agent.agent.task_graph_planner import solve_task_graph
+from manipulation_agent.agent.task_graph_planner import TaskGraphSession
+from manipulation_agent.agent.task_notes import TaskNotes
 from manipulation_agent.clients import ClientConfig, CodexAdapter
 from manipulation_agent.contracts import SkillError
 from manipulation_agent.clients.events import rate_limit_error
@@ -33,6 +34,7 @@ TICKS={"type":"integer"}
 WALK=operation("walk",direction=enum("North","South","East","West"),ticks=TICKS)
 BRAIN_SCHEMA=obj(revision=TICKS,image_ref=STRING,command={"anyOf":[
     operation("act",point=POINT,instruction=STRING),operation("schedule",graph_json=STRING),
+    operation("notes",mode=enum("read","write","update"),content=STRING,version=TICKS),
     operation("finish",reason=STRING)]})
 MOTOR_SCHEMA=obj(revision=TICKS,image_ref=STRING,command={"anyOf":[
     operation("use"),operation("approach"),operation("close"),operation("wait",ticks=TICKS),
@@ -41,7 +43,8 @@ MOTOR_SCHEMA=obj(revision=TICKS,image_ref=STRING,command={"anyOf":[
 COMMON="""The attached RGB is the current observation. World frames form a 2x2 contact sheet of four first-person views at the SAME player's eye. Each panel is labeled with its viewing direction. All [u,v] are normalized to the ENTIRE attached image (origin top left), including GUI screens. Return the exact image_ref and revision you received. Inventory describes the player's own carried items. Work with only public evidence."""
 BRAIN="""You plan and supervise one Minecraft survival player. Complete the user's delivery order and minimize elapsed time.
 act selects a visible surface pixel and delegates a single local operation in an independent motor session. Tell the motor the intended effect, items and quantities, including which items should stay in the player's possession. Deposits and withdrawals need one act per target container; it is possible to handle several items at the same open container. You get a new observation after the session. The destination chest is identified by the user's instruction; remember its place relative to the surroundings. Similar looking supply chests can be opened and inspected. For navigation, point at a visible floor surface and delegate movement to the motor. Finish when observed evidence supports delivery.
-schedule optionally calls the project's real task graph solver with your own estimates. Use it to compare independent time-consuming work. Supply JSON with agent_location, locations:[{id}], travel_cost:[{from_location,to_location,cost_s}], operations:[{id,location,preconditions:[{var,flag:true}],effects:[{var,flag:true}],active_duration_s,passive_duration_s,repeatable:false}], goals:{predicates:[{var,flag:true}]}. Use only observed locations or public beliefs. The solver returns an ordering, you still choose actual pixels and adapt to receipts."""
+notes stores or retrieves model-authored working memory across the episode; read with empty content, write/update with the current version (initially zero).
+schedule optionally calls the project's real task graph solver with your own estimates. Use it to compare independent time-consuming work. Supply JSON with agent_location, locations:[{id}], travel_cost:[{from_location,to_location,cost_s}], operations:[{id,location,preconditions:[{var,flag:true}],effects:[{var,flag:true}],active_duration_s,passive_duration_s,repeatable:false}], goals:{predicates:[{var,flag:true}]}. Use only observed locations or public beliefs. Later graph calls may supply {graph:delta,completed_operations:[...],started_passive_operations:[...]} to update the same session. The solver returns an ordering, you still choose actual pixels and adapt to receipts."""
 MOTOR="""You execute one local operation on one parent-selected surface (red outline in the world image). You have a separate session from the brain. use walks into reach if needed, faces the selected surface and opens it by normal interaction. approach only approaches, walk moves the player. A window image displays real server slot contents and player inventory. click takes a list of normal GUI clicks; each point is the center of a slot in the full image. Shift-click quickly transfers a stack. Left click picks up or sets down a stack; right click on a destination puts down one item. When splitting, return the remainder on the cursor to its source. For furnaces, there are input, fuel and output slots. Check the new RGB after changes. server slot receipts can be refreshed by closing and reopening. wait advances 1–600 game ticks. done returns a factual receipt and closes the window; blocked returns evidence to the brain when the selected target cannot serve. Choose the next control yourself."""
 BRAIN_MODEL='gpt-6.2-sol'
 MOTOR_MODEL='gpt-6-astra'
@@ -121,6 +124,9 @@ def run(root,game_argv):
         return receive()
     brain=Session(root,'brain',BRAIN_MODEL,BRAIN,BRAIN_SCHEMA)
     motor=None
+    notes=TaskNotes(root)
+    planner=TaskGraphSession()
+    target=None
     intent=last_receipt=None
     skill_count=0
     try:
@@ -144,17 +150,33 @@ def run(root,game_argv):
                 if row['observation']['feedback']=='target completed':
                     skill_count+=1
                     intent=cmd['instruction']
+                    target=dict(point=cmd['point'],**ref)
                     motor=Session(root,f'motor-{skill_count:03d}',MOTOR_MODEL,MOTOR,MOTOR_SCHEMA)
             elif cmd['kind']=='schedule':
                 try:
-                    answer=solve_task_graph(json.loads(cmd['graph_json']))
+                    graph=json.loads(cmd['graph_json'])
+                    if not isinstance(graph,dict): raise ValueError('Expected a graph object')
+                    patch=graph if any(k in graph for k in ('graph','completed_operations','started_passive_operations','reset')) else {'graph':graph}
+                    answer=planner.update_and_solve(patch)['plan']
+                    if answer is None: raise ValueError('No operations in current graph')
                     last_receipt=dict(complete=answer['complete'],steps=[s['op_id'] for s in answer['ordered_steps']],
                                       estimated_s=answer['estimated_finish_clock_s'])
                 except (ValueError,KeyError,TypeError,RuntimeError,SkillError) as exc:
                     last_receipt={'planner_error':str(exc)}
                 row=act(dict(kind='observe',**ref))
+            elif cmd['kind']=='notes':
+                try:
+                    if cmd['mode']=='read': last_receipt=notes.read()
+                    else:
+                        method=notes.write if cmd['mode']=='write' else notes.update
+                        last_receipt=method(cmd['content'],cmd['version'],request_id=obs['image_ref'],
+                                            revision=obs['revision'],agent_step=skill_count)
+                except SkillError as exc: last_receipt={'notes_error':str(exc)}
+                row=act(dict(kind='observe',**ref))
             elif cmd['kind'] in ('done','blocked'):
                 last_receipt={'operation':intent,**cmd}
+                notes.record_action('act',dict(intent=intent,target=target),
+                                    dict(ok=cmd['kind']=='done',effect=cmd['receipt'],evidence_id=obs['image_ref']),skill_count)
                 row=act(dict(kind='end_skill',**ref))
                 motor=None
             else: row=act({**cmd,**ref})
