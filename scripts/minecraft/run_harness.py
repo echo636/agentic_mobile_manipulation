@@ -27,7 +27,7 @@ def serve(args, game):
         harness = VisionHarness(backend,recorder,Budget(wall_seconds=None),unbounded_episode=True,
             profile='goal-tree' if full else 'minimal',goal_skill='tree' if full else 'none',
             planning_mode='task_graph' if args.tier=='ab' else 'off',rgb_reference_review=full,
-            auxiliary_feedback=full,state_memory=full,require_tool_intent=True)
+            auxiliary_feedback=full,state_memory=full,require_tool_intent=True,unknown_entity_locations=True)
         bridge.serve(harness,0)
     finally:
         backend.close()

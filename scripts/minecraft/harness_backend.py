@@ -97,6 +97,12 @@ class MinecraftBackend:
             result['reference_image']=self.last_evidence
         return result
 
+    def record_motion(self, old_time, old_travel):
+        end=self.current.get('game_seconds',old_time)
+        self.robot_clock.last_action={'total_s':end,'delta_s':max(0,end-old_time),'clock':'player_world_age',
+            'this_call':{'travel_s':max(0,self.current['walking_seconds']-old_travel),
+                         'travel_m':self.last_receipt['walked_blocks']}}
+
     def execute_visual(self, primitive, target, max_steps, **options):
         self.last_receipt=self.last_evidence=None
         old_time=self.current.get('game_seconds',0)
@@ -146,6 +152,7 @@ class MinecraftBackend:
                 self.last_receipt=dict(status='unavailable',report='Motor model request failed.',
                     controls_sent=dict(counts),walked_blocks=round(self.current['walked']-old_walked,2),
                     evidence=info['image_ref'])
+                self.record_motion(old_time,old_travel)
                 raise SkillError('arm_client_error','Motor model service unavailable.',changed=bool(counts)) from exc
             if any(reply.get(k)!=obs[k] for k in ('revision','image_ref')):
                 self.command('observe')
@@ -169,10 +176,7 @@ class MinecraftBackend:
                 continue
             counts[kind]+=1
             self.command(**cmd)
-        end=self.current.get('game_seconds',old_time)
-        self.robot_clock.last_action={'total_s':end,'delta_s':max(0,end-old_time),'clock':'player_world_age',
-            'this_call':{'travel_s':max(0,self.current['walking_seconds']-old_travel),
-                         'travel_m':self.last_receipt['walked_blocks']}}
+        self.record_motion(old_time,old_travel)
         if kind=='blocked':
             raise SkillError('arm_blocked','Local motor reported blocked.',changed=True)
         return dict(verification='motor_agent_report',motor_feedback=self.last_receipt)

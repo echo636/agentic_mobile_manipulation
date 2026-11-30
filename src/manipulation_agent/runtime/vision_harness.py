@@ -68,7 +68,8 @@ ACTION_FEEDBACK_HINTS = {
 class VisionHarness:
     def __init__(self, backend, recorder, budget=Budget(), *, profile='skills', rgb_reference_review=False, agent_step_limit=None,
                  goal_skill='hierarchical', unbounded_episode=False, require_tool_intent=False,
-                 scheduling_mode='none', planning_mode='off', auxiliary_feedback=False, state_memory=False):
+                 scheduling_mode='none', planning_mode='off', auxiliary_feedback=False, state_memory=False,
+                 unknown_entity_locations=False):
         if profile == 'basic-skills': goal_skill = 'none'
         if profile == 'goal-tree': goal_skill = 'tree'
         if goal_skill not in {'hierarchical','tree','none'}: raise ValueError('Unknown goal skill mode')
@@ -81,7 +82,7 @@ class VisionHarness:
         self.state_memory_enabled=bool(state_memory)
         self.state_memory=StateMemory(output_dir=recorder.output) if self.state_memory_enabled else None
         self.schedule_ledger=PublicScheduleLedger()
-        self.task_graph_session=TaskGraphSession()
+        self.task_graph_session=TaskGraphSession(unknown_entity_locations=unknown_entity_locations)
         self.require_tool_intent=require_tool_intent
         self.task_notes=TaskNotes(recorder.output, auto_select=goal_skill == 'hierarchical')
         if agent_step_limit is not None and (type(agent_step_limit) is not int or agent_step_limit<=0):

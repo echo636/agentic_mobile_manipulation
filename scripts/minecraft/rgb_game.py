@@ -105,7 +105,7 @@ def main(args):
                     if target[0]==-32768: raise ValueError('Pixel hit sky or caption')
                     anchor=target
                 elif cmd=='end_skill':
-                    if window: obs=apply({'kind':'close'})
+                    obs=apply({'kind':'close' if window else 'observe'})
                     anchor=None
                 elif cmd in ('approach','use'):
                     if anchor is None: raise ValueError('No target was selected')

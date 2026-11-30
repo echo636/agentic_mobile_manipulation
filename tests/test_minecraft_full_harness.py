@@ -93,3 +93,19 @@ class MotorTransport(unittest.TestCase):
             self.assertEqual(backend.current['view'],'first_person')
             self.assertEqual(backend.image_bytes('use')[0],backend.sheet)
             self.assertEqual(json.loads((Path(tmp)/'motor_errors.jsonl').read_text())['image_ref'],'use')
+
+
+class PlayerGraph(unittest.TestCase):
+    def test_unsighted_items_at_the_goal_require_an_observation(self):
+        from manipulation_agent.agent.task_graph_planner import TaskGraphSession
+        session=TaskGraphSession(unknown_entity_locations=True)
+        graph=dict(agent_location='desk',locations=['desk','shelf'],entities=[dict(id='stock',movable=True)],
+            state_vars=[dict(name='contents',unknown=True)],
+            operations=[dict(id='inspect',location='shelf',resolves_unknowns=['contents'])],
+            goals=dict(entity_locations=[dict(entity_id='stock',location='desk')]))
+        plan=session.update_and_solve(dict(graph=graph))['plan']
+        self.assertFalse(plan['complete'])
+        self.assertEqual(plan['next_step']['op_id'],'inspect')
+        session.update_and_solve(dict(graph=dict(entities=[dict(id='stock',location='shelf')])))
+        session.update_and_solve(dict(graph=dict(entities=[dict(id='stock',movable=True)])))
+        self.assertEqual(session.entities['stock']['location'],'shelf')

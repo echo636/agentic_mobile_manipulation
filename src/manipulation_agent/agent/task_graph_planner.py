@@ -2178,7 +2178,8 @@ class TaskGraphSession:
     from `RobotClock` receipts or Route A's external `state_memory`.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, unknown_entity_locations=False) -> None:
+        self.unknown_entity_locations = unknown_entity_locations
         self.reset_graph()
         self.robot_clock_s: float = 0.0
         self.any_process_running: bool = False
@@ -2512,6 +2513,8 @@ class TaskGraphSession:
             for k, v in ent.items():
                 if v is not None or k not in cur_e:
                     cur_e[k] = copy.deepcopy(v)
+            if self.unknown_entity_locations and cur_e.get('location') is None:
+                cur_e['location'] = 'unknown'
             loc_ref = cur_e.get('location')
             if (
                 isinstance(loc_ref, str)

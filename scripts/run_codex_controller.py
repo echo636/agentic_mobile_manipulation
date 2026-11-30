@@ -326,7 +326,11 @@ def main(argv=None, *, allow_client=False):
         p.error('The planning subagent requires basic-skills and an explicit provider/gateway')
     # Benchmark side (all tiers): the scoring objective travels with the task text,
     # including rolling-handoff prompts that restate args.instruction.
-    args.instruction = with_scoring_objective(args.instruction)
+    if args.environment == 'minecraft':
+        args.instruction += ('\n\nScoring: completing every requirement comes first. Among successful runs, '
+                             'shorter elapsed world time is better. The world continues during model inference.')
+    else:
+        args.instruction = with_scoring_objective(args.instruction)
     args.output.mkdir(parents=True, exist_ok=False)
     shutil.copytree(Path(__file__).resolve().parents[1] / "src", args.output / "source_snapshot",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -418,6 +422,9 @@ def main(argv=None, *, allow_client=False):
                 "host": os.uname().nodename, "controller": client + "_cli", "command": command,
                 "instruction": args.instruction, "source": source_version(),
                 "client_version": capability.version, "client_capability": asdict(capability)}
+    if args.environment == 'minecraft':
+        metadata.update(environment='minecraft',arm_executor=None,astra_control_scope=None,
+                        player_executor='independent_visual_motor_session',motor_rgb_views=['front','back','left','right','window'])
     if planner_config is not None:
         metadata['planning_subagent'] = planner_config
     if project.client_storage is not None:
