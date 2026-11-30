@@ -213,6 +213,7 @@ def run(root,game_argv,planning):
         game.stdin.close()
         try:game.wait(timeout=15)
         except subprocess.TimeoutExpired:game.terminate();game.wait()
+        game.stdout.close()
         backend_log.close()
     (root/'validation.json').write_text(json.dumps(record,indent=2))
     return record
