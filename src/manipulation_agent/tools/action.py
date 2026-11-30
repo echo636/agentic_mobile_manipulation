@@ -27,7 +27,7 @@ Inspect the returned images and feedback, including after failures.""", object_s
     "placement_roll_degrees":{"type":["number","null"],"minimum":-180,"maximum":180},
     "wait_seconds":{"type":["number","null"],"minimum":0.1,"maximum":120}}))
 def act(ctx, primitive, target, revision, placement_yaw_degrees=None, wait_seconds=None,
-        placement_roll_degrees=None, instruction=None):
+        placement_roll_degrees=None, instruction=None, location=None):
     if placement_yaw_degrees is not None and primitive not in {'place_on_top','place_next_to'}:
         raise SkillError('invalid_arguments','placement_yaw_degrees is supported only for place_on_top and place_next_to')
     if wait_seconds is not None and primitive!='wait':

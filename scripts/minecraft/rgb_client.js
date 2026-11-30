@@ -10,6 +10,12 @@ const lines = readline.createInterface({ input:process.stdin })[Symbol.asyncIter
 const emit = obj => console.log('VIS '+JSON.stringify(obj))
 bot.on('kicked', e => {console.error(JSON.stringify(e)); process.exit(1)})
 bot.on('error', e => {console.error(e.message); process.exit(1)})
+let measuredPosition, walkingTicks = 0
+bot.on('physicsTick', () => {
+  const p = bot.entity.position
+  if (measuredPosition && Math.hypot(p.x-measuredPosition.x,p.z-measuredPosition.z)>0.001) walkingTicks++
+  measuredPosition = p.clone()
+})
 let last, distance = 0, actionId = 0, cursor = null
 bot.on('move', () => {
   const p = bot.entity.position
@@ -50,7 +56,7 @@ function snapshot() {
   const w=bot.currentWindow
   const carried = w ? w.slots.slice(w.inventoryStart, w.inventoryEnd).filter(Boolean) : bot.inventory.items()
   const out={eye:[p.x,p.y+1.62,p.z], yaw:bot.entity.yaw, pitch:bot.entity.pitch,
-    walked:distance, worldAge:bot.time.age, inventory:carried.map(s=>({name:s.name,count:s.count})),window:null}
+    walked:distance, walkingTicks, worldAge:bot.time.age, inventory:carried.map(s=>({name:s.name,count:s.count})),window:null}
   if (w) {
     out.window={type:w.type, start:w.inventoryStart, id:w.id,cursor,bars:w.furnaceBars,
       slots:w.slots.map(s=>s ? {name:s.name,count:s.count} : null)}
@@ -121,7 +127,7 @@ async function main(){
   const m=new Movements(bot)
   m.canDig=m.allowParkour=m.allowSprinting=false;m.scafoldingBlocks=[]
   bot.pathfinder.setMovements(m)
-  last=bot.entity.position.clone();distance=0
+  last=bot.entity.position.clone();distance=0;walkingTicks=0;measuredPosition=last.clone()
   emit(snapshot())
   for await(const line of { [Symbol.asyncIterator]:()=>lines }){
     const action=JSON.parse(line)

@@ -81,6 +81,7 @@ def main(args):
             img.save(path,quality=91)
             public=dict(image_ref=ref,revision=revision,view='window' if window else 'first_person',
                         inventory=obs['inventory'],feedback=feedback,walked=round(obs['walked'],2))
+            if args.player_views: public['walking_seconds']=obs['walkingTicks']/20
             age=obs.get('worldAge')
             if isinstance(age,int):
                 if first_world_age is None: first_world_age=age

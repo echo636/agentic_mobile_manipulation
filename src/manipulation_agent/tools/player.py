@@ -9,6 +9,8 @@ def configure_player_act(spec):
                  target=deepcopy(VISUAL_TARGET), revision=INT,
                  instruction={'type':'string','minLength':1,'maxLength':1000})
     props['target']['type'] = 'object'
+    props['location']={'type':['string','null'],'maxLength':40,
+                       'description':'Your own stable landmark name for the selected site. Use null if uncertain.'}
     intent = spec['inputSchema']['properties'].get('intent')
     if intent is not None:
         props['intent'] = intent

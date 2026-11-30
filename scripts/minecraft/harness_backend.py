@@ -101,10 +101,14 @@ class MinecraftBackend:
         self.last_receipt=self.last_evidence=None
         old_time=self.current.get('game_seconds',0)
         old_walked=self.current['walked']
+        old_travel=self.current['walking_seconds']
+        self.robot_clock.last_action={'total_s':old_time,'delta_s':0,'clock':'player_world_age'}
         if primitive=='look':
             self.command('look',yaw_degrees=options['yaw_degrees'])
             if self.current['feedback']!='look completed':
                 raise SkillError('look_rotation_blocked','Unable to turn.')
+            end=self.current.get('game_seconds',old_time)
+            self.robot_clock.last_action.update(total_s=end,delta_s=max(0,end-old_time))
             return {}
         if primitive not in ('operate','navigate_to'): raise ValueError('Unknown player operation')
         tx,ty=self.tiles[target['image_ref']]
@@ -151,7 +155,9 @@ class MinecraftBackend:
             counts[kind]+=1
             self.command(**cmd)
         end=self.current.get('game_seconds',old_time)
-        self.robot_clock.last_action={'total_s':end,'delta_s':max(0,end-old_time),'clock':'player_world_age'}
+        self.robot_clock.last_action={'total_s':end,'delta_s':max(0,end-old_time),'clock':'player_world_age',
+            'this_call':{'travel_s':max(0,self.current['walking_seconds']-old_travel),
+                         'travel_m':self.last_receipt['walked_blocks']}}
         if kind=='blocked':
             raise SkillError('arm_blocked','Local motor reported blocked.',changed=True)
         return dict(verification='motor_agent_report',motor_feedback=self.last_receipt)

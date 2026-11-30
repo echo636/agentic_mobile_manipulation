@@ -622,7 +622,16 @@ class StateMemory:
 
         # 1. Location & measured travel matrix update
         prev_loc = self.current_location
-        if primitive == 'navigate_to' and completed:
+        motor_receipt=(result.get('player') or {}).get('last_operation') or {}
+        motor_acted=(name=='act' and ok and motor_receipt.get('status')=='done'
+                     and bool(motor_receipt.get('controls_sent')))
+        moved_by_motor=motor_acted and travel_m>0 and travel_s>0
+        if moved_by_motor:
+            dst_loc=self._resolve_location_on_move(args,hint)
+            if dst_loc!=prev_loc:
+                self._record_travel(prev_loc,dst_loc,travel_s,travel_m,step)
+            self._touch_location(dst_loc,step,self.last_revision,image_refs,hint=hint)
+        elif primitive == 'navigate_to' and completed:
             nav_status = effect.get('navigation_status')
             has_clock = bool(this_call)
             moved_macro = (
@@ -640,7 +649,7 @@ class StateMemory:
                 self._touch_location(prev_loc, step, self.last_revision, image_refs)
         else:
             explicit_loc = _clean_short(args.get('location'), 40)
-            if explicit_loc and explicit_loc != prev_loc:
+            if explicit_loc and explicit_loc != prev_loc and not result.get('player'):
                 if travel_s > 0 or travel_m > 0:
                     self._record_travel(prev_loc, explicit_loc, travel_s, travel_m, step)
                 self._touch_location(explicit_loc, step, self.last_revision, image_refs)
@@ -648,7 +657,7 @@ class StateMemory:
                 self._touch_location(prev_loc, step, self.last_revision, image_refs)
 
         # 2. Failure streak & error-derived factual updates
-        if not completed:
+        if not (completed or motor_acted):
             code = str(error.get('code') or ('incomplete_navigation' if ok else 'unknown_error'))
             self.failure_streak['count'] = int(self.failure_streak['count']) + 1
             self.failure_streak['primitives'] = [*self.failure_streak['primitives'][-9:], primitive]

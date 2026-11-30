@@ -220,7 +220,10 @@ class FinishGuard:
         return '\n'.join(parts)
 
     def receipts(self):
-        if not self.completed and not any(r.get('status')=='done' and r.get('controls_sent') for r in self.memory.motor_receipts):
+        motor = self.memory.motor_receipts if self.memory is not None else []
+        if not self.completed and motor:
+            base = 'Recent local motor reports (cross-check against the returned RGB): '+json.dumps(motor[-4:])
+        elif not self.completed:
             base = 'Your act calls have reported no completed operations in this episode.'
         else:
             lines = []
