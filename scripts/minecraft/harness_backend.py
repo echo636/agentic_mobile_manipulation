@@ -14,7 +14,7 @@ from manipulation_agent.contracts import SkillError
 from manipulation_agent.observations.rig import DIRECTIONS
 from manipulation_agent.records import now, write_json
 from manipulation_agent.tools.player import configure_player_act
-from rgb_policy import MOTOR, MOTOR_MODEL, MOTOR_SCHEMA, Session, TemporaryProviderError
+from rgb_policy import MOTOR, MOTOR_MODEL, MOTOR_SCHEMA, Session
 
 
 class MinecraftBackend:
@@ -132,8 +132,8 @@ class MinecraftBackend:
                 payload['feedback']='Parent selected the outlined surface. The local operation begins now.'
             if primitive=='navigate_to': payload['operation']='Walk only. '+instruction
             try:
-                reply=session.decide(payload,self.sheet_path)
-            except (TemporaryProviderError, RuntimeError) as exc:
+                reply=session.decide(payload,self.sheet_path,delays=(0,10,30,60,90,120))
+            except RuntimeError as exc:
                 # Return the live player in a usable state even after partial GUI progress.
                 # Preserve the provider failure without calling the previous click again.
                 with Image.open(self.sheet_path) as image:

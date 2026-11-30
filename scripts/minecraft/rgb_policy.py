@@ -72,12 +72,15 @@ class Session:
         self.thread=None
         self.turn=0
 
-    def decide(self,obs,img):
-        for delay in (0, 10, 30, 60, 90):
+    def decide(self,obs,img,delays=(0,10,30,60,90)):
+        for attempt,delay in enumerate(delays,1):
             if delay: time.sleep(delay)
             try: return self.request(obs,img)
             except TemporaryProviderError:
-                if delay==90: raise
+                with (self.root/'provider_waits.jsonl').open('a') as log:
+                    log.write(json.dumps(dict(at=time.time(),turn=self.turn,thread=self.thread,
+                        image_ref=obs.get('image_ref'),next_wait_s=delays[attempt] if attempt<len(delays) else None))+'\n')
+                if attempt==len(delays): raise
 
     def request(self,obs,img):
         self.turn+=1
