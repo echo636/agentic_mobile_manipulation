@@ -109,3 +109,13 @@ MC_RELEASE="$MC_SOURCE" PYTHONPATH="$PWD/src" "$MC_CONTROLLER_PYTHON" -B \
 ## 公开基准和配对调度任务
 
 可用的公开任务、原生大小脑与规划器的验证层级，以及自建两炉四仓的运行结果见[实验记录](../../docs/minecraft_public_benchmarks.md)。
+
+### 录制完整玩家回合
+
+在游戏命令 `rgb_game.py` 后加 `--record-replay`，可在游戏侧保存约每 50 毫秒一次的玩家状态。记录从初态布置后的玩家就绪开始，持续到终局评分后的退出指令，涵盖思考等待、逐步行走、转向、窗口和手上物品。录制文件独立于送给模型的决策图像。编码器按实际采样时刻生成 20 FPS 的第一视角，模型用的四向观测仍可同时保留。
+
+```sh
+python scripts/minecraft/render_player_replay.py "$MC_GAME_RUN/player-samples.jsonl" "$MC_ASSETS" "$MC_GAME_RUN/first-person.mp4"
+```
+
+程序也接受 gzip 压缩的采样文件，运行环境需含 NumPy、Pillow 和 ffmpeg。输出 JSON 记录首尾时间、样本数、最大采样间隔和编码时长，可按墙钟与大脑工具调用、小脑动作和独立裁判对齐。历史决策图像只能用于按时间查看关键帧。

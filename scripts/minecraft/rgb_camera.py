@@ -31,27 +31,33 @@ def texture(root, name, face):
     return np.asarray(tile)
 
 
-def rays(dx,dz):
+def rays(dx,dz,pitch=None):
     # Rectilinear eye camera, horizontal field of view 96 degrees, tilted down 24 degrees.
     slope=np.tan(np.deg2rad(48))
     u,v=np.meshgrid((2*(np.arange(W)+.5)/W-1)*slope,(1-2*(np.arange(H)+.5)/H)*slope*H/W)
-    c,s=np.cos(np.deg2rad(24)),np.sin(np.deg2rad(24))
+    down=np.deg2rad(24) if pitch is None else -pitch
+    c,s=np.cos(down),np.sin(down)
     return np.stack((dx*(c+v*s)-dz*u, -s+v*c, dz*(c+v*s)+dx*u),axis=-1).reshape(-1,3)
 
 
 DIRECTIONS=[rays(*d) for _,d in VIEWS]
 
 
-def scene(obs,root,anchor,*,player_views=False):
+def scene(obs,root,anchor,*,player_views=False,recorded_front=False):
     volume=np.frombuffer(base64.b64decode(obs["voxels"]),np.uint8).reshape(obs["shape"])
     origin=np.array(obs["origin"])
     bounds=np.array(volume.shape)
     eye=np.array(obs["eye"])-origin
-    canvas=Image.new("RGB",(2*W,2*H))
-    pick=np.full((2*H,2*W,3),-32768,np.int32)
+    size=(W,H) if recorded_front else (2*W,2*H)
+    canvas=Image.new("RGB",size)
+    pick=np.full((size[1],size[0],3),-32768,np.int32)
     directions=DIRECTIONS
     labels=[name for name,_ in VIEWS]
-    if player_views:
+    if recorded_front:
+        heading=obs["yaw"]
+        directions=[rays(-np.sin(heading),-np.cos(heading),obs["pitch"])]
+        labels=["Front"]
+    elif player_views:
         heading=obs['yaw']
         angles=[heading + offset for offset in (0,np.pi,np.pi/2,-np.pi/2)]
         directions=[rays(-np.sin(a),-np.cos(a)) for a in angles]
