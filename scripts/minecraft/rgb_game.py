@@ -77,7 +77,9 @@ def main(args):
     try:
         server=Child(['./Cuberite','--no-output-buffering','-p',str(port)],world,work/'server.log')
         server.until('Startup complete')
-        player=subprocess.Popen(['node',str(HERE/'rgb_client.js'),str(port)],stdin=subprocess.PIPE,
+        client_args=['node',str(HERE/'rgb_client.js'),str(port)]
+        if args.record_replay: client_args.append(str(work/'player-samples.jsonl'))
+        player=subprocess.Popen(client_args,stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE,stderr=errors,text=True,bufsize=1)
         rec.update(server_pid=server.proc.pid,player_pid=player.pid)
         assert state()['spawn']
@@ -198,4 +200,5 @@ if __name__=='__main__':
     for k in ('output','install','assets'): p.add_argument('--'+k,type=Path,required=True)
     for k in ('case','source'): p.add_argument('--'+k,required=True)
     p.add_argument('--player-views',action='store_true')
+    p.add_argument('--record-replay',action='store_true',help='Record timestamped first-person player state independently of decisions')
     main(p.parse_args())

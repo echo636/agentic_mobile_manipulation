@@ -51,7 +51,7 @@ function trackWindowPackets() {
     }
   })
 }
-function snapshot() {
+function snapshot(includeVolume = true) {
   const p=bot.entity.position
   const w=bot.currentWindow
   const carried = w ? w.slots.slice(w.inventoryStart, w.inventoryEnd).filter(Boolean) : bot.inventory.items()
@@ -62,6 +62,7 @@ function snapshot() {
       slots:w.slots.map(s=>s ? {name:s.name,count:s.count} : null)}
     return out
   }
+  if (!includeVolume) return out
   // Only the renderer consumes these client-loaded voxels. Neither policy sees this buffer.
   const origin=[Math.floor(p.x)-20,Math.floor(p.y)-4,Math.floor(p.z)-20]
   const shape=[41,12,41]
@@ -128,10 +129,11 @@ async function main(){
   m.canDig=m.allowParkour=m.allowSprinting=false;m.scafoldingBlocks=[]
   bot.pathfinder.setMovements(m)
   last=bot.entity.position.clone();distance=0;walkingTicks=0;measuredPosition=last.clone()
+  const recorder = process.argv[3] ? require('./record_player')(bot, snapshot, process.argv[3]) : null
   emit(snapshot())
   for await(const line of { [Symbol.asyncIterator]:()=>lines }){
     const action=JSON.parse(line)
-    if(action.kind==='quit'){bot.quit();return}
+    if(action.kind==='quit'){if (recorder) recorder(); bot.quit();return}
     let error
     try {await interact(action)} catch(e){error=e.message}
     emit({...snapshot(),error})
