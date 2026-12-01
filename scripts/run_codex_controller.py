@@ -230,6 +230,7 @@ def main(argv=None, *, allow_client=False):
         p.add_argument('--client', choices=['codex', 'opencode', 'kimi', 'claude', 'agy'], default='codex')
         p.add_argument('--probe', action='store_true', help='Report installed CLI capabilities; does not call a model')
     p.add_argument("--minecraft-control", choices=("direct", "motor"), default="direct")
+    p.add_argument("--mineexplorer", action="store_true", help="Use the MineExplorer raw player interface")
     p.add_argument("--plancraft", action="store_true", help="Use the published crafting GUI and its native actions")
     p.add_argument("--minecraft-front", action="store_true")
     p.add_argument("--async-planner", action="store_true", help="Run the Minecraft advisor in the background")
@@ -326,8 +327,10 @@ def main(argv=None, *, allow_client=False):
         p.error('Rate-limit resume is supported only for Codex, Claude and Agy')
     if args.permanent_route_forks < 0 or (args.permanent_route_forks and client != 'codex'):
         p.error('Permanent route forks require Codex and a nonnegative count')
-    if args.plancraft and (args.environment != 'minecraft' or not args.minecraft_front):
-        p.error('--plancraft requires the Minecraft visual actor')
+    if args.plancraft and args.mineexplorer:
+        p.error('Select one benchmark environment')
+    if (args.plancraft or args.mineexplorer) and (args.environment != 'minecraft' or not args.minecraft_front):
+        p.error('The benchmark needs the Minecraft visual actor')
     if args.async_planner and not args.planner_release:
         p.error("--async-planner requires --planner-release")
     if args.planner_release and not (args.environment == 'minecraft' and args.minecraft_front and
@@ -340,6 +343,8 @@ def main(argv=None, *, allow_client=False):
     # including rolling-handoff prompts that restate args.instruction.
     if args.plancraft:
         args.instruction += '\nComplete the objective using the official Plancraft GUI action budget.'
+    elif args.mineexplorer:
+        args.instruction += '\nComplete the public task, using the available native game steps efficiently.'
     elif args.environment == 'minecraft':
         args.instruction += ('\n\nScoring: completing every requirement comes first. Among successful runs, '
                              'shorter elapsed world time is better. The world continues during model inference.')
@@ -359,7 +364,11 @@ def main(argv=None, *, allow_client=False):
                          scheduling_mode=args.scheduling_mode,
                          planning_mode=args.planning_mode, arm_executor=args.arm_executor,
                          astra_control_scope=args.astra_control_scope)
-    if args.plancraft:
+    if args.mineexplorer:
+        from manipulation_agent.tools import mineexplorer
+        catalog = mineexplorer.catalog()
+        instructions = mineexplorer.INSTRUCTIONS
+    elif args.plancraft:
         from manipulation_agent.tools import plancraft
         catalog = plancraft.catalog()
         instructions = plancraft.INSTRUCTIONS
