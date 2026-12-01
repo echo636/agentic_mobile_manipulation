@@ -86,7 +86,7 @@ def measure(run, server_log):
         intervals.append((start,end))
         if call['name'] == 'plan_task_graph':
             graph_seconds += end-start
-            plan_status[event['result'].get('plan',{}).get('status','rejected')] += 1
+            plan_status[(event['result'].get('plan') or {}).get('status','rejected')] += 1
         player = event['result'].get('player',{})
         if first_inventory_tick_s is None and verdict.get('minimum_items'):
             items = Counter()
@@ -112,7 +112,7 @@ def measure(run, server_log):
                    tools_without_receipt=sorted(calls.keys()-{r['request_id'] for r in receipts}),
                    graph_statuses=dict(plan_status),graph_server_seconds=round(graph_seconds,3),all_server_tool_seconds=round(busy,2),
                    handoff_cadence=control['rolling_handoff_steps'],
-                   handoffs=sum(c['mode']=='handoff' for c in control['rate_limit_continuations']),
+                   handoffs=sum(c['mode']=='handoff' for c in control.get('rate_limit_continuations',[])),
                    cumulative_reported_token_usage=dict(usage),world_s_at_first_public_inventory_confirmation=first_inventory_tick_s)
     if verdict.get('measure_work'):
         metrics.update(measure_work(server_log.read_text(),verdict['start_tick'],verdict['end_tick']))
