@@ -39,14 +39,7 @@ local function setup(player)
     LOG("MC_FIXTURE_READY floor="..w:GetBlock(Vector3i(case.home,79,8)).." chest="..w:GetBlock(Vector3i(case.home,80,9)))
 end
 
-local function inspect(w)
-    if case.score == "cooked_beef_inventory" then
-        cRoot:Get():FindAndDoWithPlayer("Workshop",function(player)
-            local count = player:GetInventory():HowManyItems(cItem(364,1))
-            LOG("MC_INVENTORY "..w:GetWorldAge().." 0 "..count)
-        end)
-        return
-    end
+local function chest_counts(w)
     local counts, unexpected = {}, 0
     for _,j in ipairs(case.jobs) do counts[ids[j.output]]=0 end
     local inspected=false
@@ -64,6 +57,68 @@ local function inspect(w)
             end
         end
     end)
+    return counts, unexpected, inspected
+end
+
+-- Private timing evidence only. Sample on the world thread and log transitions.
+-- A lit furnace can continue burning after it finishes the last item.
+local prior_furnaces = {}
+local last_player_x, last_player_z, last_row, first_delivery
+local function measure_work(w)
+    if not prepared or w:GetName() ~= "world" then return end
+    local tick = w:GetWorldAge()
+    local moving = false
+    cRoot:Get():FindAndDoWithPlayer("Workshop", function(p)
+        local x, z = p:GetPosX(), p:GetPosZ()
+        moving = last_player_x ~= nil and
+            (math.abs(x-last_player_x) + math.abs(z-last_player_z)) > 0.001
+        last_player_x, last_player_z = x, z
+    end)
+    local row = {moving and "1" or "0"}
+    for _, j in ipairs(case.jobs) do
+        if j.skill == "smelt" then
+            local state = "missing"
+            w:DoWithFurnaceAt(j.x,80,9,function(furnace)
+                local progress = furnace:GetTimeCooked()
+                local input, output = furnace:GetInputSlot(), furnace:GetOutputSlot()
+                local input_id = input:IsEmpty() and 0 or input.m_ItemType
+                local count = output:IsEmpty() and 0 or output.m_ItemCount
+                local prev = prior_furnaces[j.x]
+                local finished_item = prev and prev.progress > 0 and progress == 0 and count > prev.count
+                local busy = prev and (progress > prev.progress or finished_item)
+                state = (busy and "1" or "0")..":"..input_id..":"..count
+                prior_furnaces[j.x] = {progress=progress,count=count}
+            end)
+            row[#row+1] = j.x..":"..state
+        end
+    end
+    local encoded = table.concat(row," ")
+    if encoded ~= last_row then
+        LOG("MC_WORK "..tick.." "..encoded)
+        last_row = encoded
+    end
+    if not first_delivery and case.score == "delivery" then
+        local counts,extra,valid = chest_counts(w)
+        local complete = valid and extra == 0
+        for _,j in ipairs(case.jobs) do
+            complete = complete and counts[ids[j.output]] == j.count
+        end
+        if complete then
+            first_delivery = tick
+            LOG("MC_FIRST_DELIVERY "..tick)
+        end
+    end
+end
+
+local function inspect(w)
+    if case.score == "cooked_beef_inventory" then
+        cRoot:Get():FindAndDoWithPlayer("Workshop",function(player)
+            local count = player:GetInventory():HowManyItems(cItem(364,1))
+            LOG("MC_INVENTORY "..w:GetWorldAge().." 0 "..count)
+        end)
+        return
+    end
+    local counts, unexpected, inspected = chest_counts(w)
     assert(inspected,"Delivery chest unavailable in loaded world")
     local row="MC_CHEST "..w:GetWorldAge().." "..unexpected
     for _,j in ipairs(case.jobs) do row=row.." "..counts[ids[j.output]] end
@@ -72,6 +127,9 @@ end
 
 function Initialize(plugin)
     plugin:SetName("WorkshopReferee")
+    if case.measure_work then
+        cPluginManager:AddHook(cPluginManager.HOOK_WORLD_TICK, measure_work)
+    end
     cPluginManager:BindConsoleCommand("trialprepare",function()
         if not prepared then
             local w=cRoot:Get():GetDefaultWorld()

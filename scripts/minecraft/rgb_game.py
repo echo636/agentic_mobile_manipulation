@@ -51,12 +51,12 @@ def main(args):
         instruction='Deliver one diamond to the chest immediately beside your original spawn.'
     if any(j['skill']=='smelt' for j in case['jobs']):
         instruction+=' Available recipes are cobblestone to stone and sand to glass, ten seconds per item with coal as fuel.'
-    cuberite_world(args.install.resolve(),world,case)
+    cuberite_world(args.install.resolve(),world,case,measure_work=args.measure_work)
     with socket.socket() as s:
         s.bind(('127.0.0.1',0));port=s.getsockname()[1]
     server=player=None
     rec=dict(status='running',case=args.case,source=args.source,seed=301,protocol='1.12.2',
-             backend='Cuberite #445',host=socket.gethostname(),python=sys.executable,node=shutil.which('node'),
+             measure_work=args.measure_work,backend='Cuberite #445',host=socket.gethostname(),python=sys.executable,node=shutil.which('node'),
              gpu=None,unit=os.environ.get('TRIAL_UNIT'),started=time.time(),pid=os.getpid(),output=str(work))
     dump(work/'validation.json',rec)
     def score():
@@ -228,6 +228,7 @@ if __name__=='__main__':
     p=argparse.ArgumentParser()
     for k in ('output','install','assets'): p.add_argument('--'+k,type=Path,required=True)
     for k in ('case','source'): p.add_argument('--'+k,required=True)
+    p.add_argument('--measure-work',action='store_true',help='Record private furnace progress and delivery timing for offline analysis')
     p.add_argument('--player-views',action='store_true')
     p.add_argument('--record-replay',action='store_true',help='Record timestamped first-person player state independently of decisions')
     main(p.parse_args())
