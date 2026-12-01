@@ -11,6 +11,15 @@
 | MCU-turbo 的 Simple `smelt_beef`，Cuberite 移植 | 原任务文本、15 块生牛肉、20 个煤和附近的熔炉。Minimal 大脑亲自转向、瞄准、打开熔炉、点击真实槽位并收取产物。8 个 Agent Step，包含一次超过单次允许刻数的等待请求，大脑自行重试 | 终局熟牛肉从 0 到 2，本地判据至少 1 块，1255 游戏刻，63.51 秒。正式 finish、模型客户端正常退出，小脑会话 0。作者的多维录像裁判未运行。[官方任务](https://github.com/CraftJarvis/MCU/blob/9321ac9e4d1f4b23e1f444b65567ababcf79985c/MCU_benchmark/task_configs/simple/smelt_beef.yaml) · [逐步回放](http://10.76.5.241:18872/direct-inputs/runs/bench-mcu-01/agent_steps.html) |
 | Plancraft 官方 `val.small[0]`，样本 `VAL0491` | 在发布顺序第一项上用同一大脑读取官方 RGB 和目标文本，关闭文本库存，仅给通用槽位规则和官方动作语法。模型将第 I19 格的物品熔炼到 I1 格 | 原版 `PlancraftGymWrapper` 返回 reward 1.0，1 步获得 quartz。测试的是原生槽位接口和视觉模型，未调用我们的任务图或 3D 键鼠工具。此前 535/580 是结构化规划器的 test 结果，另计；上游提示论文早期 baseline 偏低，横比应冻结版本重跑。[官方代码和勘误](https://github.com/gautierdag/plancraft) · [视觉试跑程序](../scripts/minecraft/plancraft_rgb_pilot.py) |
 
+### 公开任务补测
+
+本批只运行了两局，先完成 MCU 移植，再启动 Plancraft。实验记录在控制器的 `operations_spool/minecraft_published_pilot_20261201/validation.json`，Minecraft 控制器冻结为 `086c23b`。
+
+| 来源和实例 | 本次使用的系统 | 实测结果 |
+|---|---|---|
+| MCU-turbo Simple `smelt_beef` | 最新异步顾问和直控键鼠的大脑。作者工单和起始物资移植到 Cuberite，用背包独立计数 | 10 个动作步、87.90 秒，熟牛肉由 0 增至 3。顾问完成推理时玩家已收取产物，前台没有采纳计划。官方录像裁判尚未运行。[逐步回放](http://10.76.5.241:18872/direct-inputs/runs/pub-mcu-async-01/agent_steps.html) |
+| Plancraft `val.small[40]`，`VAL0288` 棕色旗帜 | 按发布顺序取第一道 medium。单个视觉大脑看作者的 GUI，使用原生槽位动作，关闭文本库存，使用默认 30 步协议 | 8 步获得棕色旗帜，作者环境返回 reward 1.0，耗时 41.89 秒。此组未调用顾问。[作者环境](https://github.com/gautierdag/plancraft) |
+
 ### 最值得接入的单玩家基准
 
 1. **MineExplorer Hard 用于多目标路线、依赖和中途修订。** 我们读取了发布版 `e0262df` 的两个 JSONL。将标注图逐层删除当前无前驱节点，统计某一层是否出现至少两个可选节点。普通集 813 个场景，每项 1–4 个节点，131 项有可选顺序、87 项有至少一个多前驱汇合点。Hard 单列 100 个场景，每项 8–12 个节点，对应为 99 项和 53 项。两个文件要用“文件名 + 场景 ID”定位。统计描述的是标注图，实际执行还要遵守公开任务文字、物品、位置和同时占用玩家的约束。任务图、布景命令与里程碑规则仅用于离线选题和裁判。作者的 MineStudio 沙箱通过 HTTP 提供原生第一视角，动作包括前后左右、跳、使用、背包、快捷栏和相机增量。可给同一大脑换接这一环境并保留作者的里程碑评估器；V05 和 S134 当前账号均无法访问本机 Docker daemon，本轮完成的是任务全集检查。[论文](https://aclanthology.org/2026.emnlp-main.374/) · [发布的数据](https://huggingface.co/datasets/meituan-longcat/MineExplorer) · [可用的官方复现仓库](https://github.com/meituan-longcat/MineExplorer)
