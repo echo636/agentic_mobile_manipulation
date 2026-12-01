@@ -1025,9 +1025,11 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             # rc2 (MAS_OPENING_STANCE, default on): stand in front of the opening of an openable object
             # (opening_stance.py); only the stance changes, receipts do not.
             from . import opening_stance as OS
-            if OS.enabled() and not for_manipulation:
+            # rc5 MAS_LOCAL_OPENING_STANCE: the local approach of open / place_inside / grasp uses it too
+            if OS.enabled() and (not for_manipulation or getattr(target,'local_opening_stance',False)):
                 try:
-                    opening_note=OS.opening_info(self,getattr(target,'selected_object',None),point)
+                    opening_note=OS.opening_info(self,getattr(target,'selected_object',None),point,
+                                                  inside_only=bool(getattr(target,'local_opening_stance',False)))
                     if opening_note.get('normal'):
                         keep_out=None
                         if opening_note.get('open_low_door_box'):

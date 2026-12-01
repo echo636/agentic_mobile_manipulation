@@ -38,6 +38,32 @@ def enabled():
     return os.environ.get('MAS_OPENING_STANCE', 'on') == 'on'
 
 
+# rc5 (2026-12-01, benchmark side): the same front-of-opening stance for the local approach of manipulation.
+# Before (rc2-rc4): only navigate_to used it; open / place_inside / grasp called next to an openable object kept the
+# rc1 local rule (nearest reachable cell to the robot) and could stand at the body's side -- T7 r6 sol v4 ladder run:
+# open(west cabinet) from the side table, interior 0 px, an item already inside never seen, cabinet over-stocked
+# (7 of 13 T7 runs opened that cabinet from the side). After (MAS_LOCAL_OPENING_STANCE, default on; needs
+# MAS_OPENING_STANCE on): for these primitives, when the target (or the openable body containing the clicked point)
+# has a sideways opening and the robot is not already in front of it, the local approach repositions, preferring the
+# rc2 front cell (same reach / detour limits). close / toggle and non-openable targets are unchanged. Off = rc4.
+LOCAL_PRIMITIVES = ('open', 'place_inside', 'grasp')
+IN_FRONT_MIN_M, IN_FRONT_MAX_M, IN_FRONT_LATERAL_M = 0.45, 1.5, 0.45
+INSIDE_TOP_MARGIN_M = 0.03
+
+
+def local_enabled():
+    return enabled() and os.environ.get('MAS_LOCAL_OPENING_STANCE', 'on') == 'on'
+
+
+def in_front(xy, front, normal):
+    """Is the base position xy already in front of the opening (looser than pick_front_cell, so a robot standing at
+    a front cell never repositions again)? Returns (bool, along_m, lateral_m)."""
+    rx, ry = xy[0] - front[0], xy[1] - front[1]
+    t = rx * normal[0] + ry * normal[1]
+    lat = abs(-rx * normal[1] + ry * normal[0])
+    return (IN_FRONT_MIN_M <= t <= IN_FRONT_MAX_M and lat <= IN_FRONT_LATERAL_M), t, lat
+
+
 # ---------------- pure geometry (simulator-free, unit-tested) ----------------
 def _rot_z(v, ang):
     c, s = math.cos(ang), math.sin(ang)
@@ -222,7 +248,9 @@ def is_thin(body):
     return min(hi[0] - lo[0], hi[1] - lo[1]) < THIN_BODY_M
 
 
-def _container_of_point(backend, obj, point):
+def _container_of_point(backend, obj, point, inside_only=False):
+    """inside_only (rc5 local approach): the clicked point must lie below the body's top by INSIDE_TOP_MARGIN_M, so an
+    item resting ON a counter with drawers does not count as inside it."""
     if _openable(obj):
         return obj
     p = [float(v) for v in point]
@@ -236,16 +264,16 @@ def _container_of_point(backend, obj, point):
             continue
         if min(hi[0] - lo[0], hi[1] - lo[1]) < THIN_BODY_M:      # a room door has no inside to hold the clicked thing
             continue
-        if point_in_box(p, lo, hi):
+        if point_in_box(p, lo, hi) and not (inside_only and p[2] > hi[2] - INSIDE_TOP_MARGIN_M):
             vol = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])
             if best is None or vol < best[0]:
                 best = (vol, o)
     return None if best is None else best[1]
 
 
-def opening_info(backend, obj, point):
+def opening_info(backend, obj, point, inside_only=False):
     """Opening normal of the openable object hit (or containing the hit point); dict for the private record."""
-    body = _container_of_point(backend, obj, point)
+    body = _container_of_point(backend, obj, point, inside_only=inside_only)
     if body is None:
         return {'status': 'not_openable'}
     from omnigibson.object_states.open_state import _get_relevant_joints

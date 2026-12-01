@@ -11,6 +11,10 @@ to 2 nearby candidates) treats them like any other failed check:
   - upright_kept: an item that was standing when it was picked up (tilt <= 15 deg at its pre-grasp rest pose) must not
     end tilted > 45 deg; movable items standing on / in the target before the release must not end > 45 deg.
   - carried_contents_kept: when a carrier is put down, every carried item is still OnTop / Inside the carrier.
+    rc5 (2026-12-01, MAS_ATTACHED_CONTENTS, default on): a part attached to the carrier (AttachedTo, either direction:
+    a bulb fitted into a lamp) also counts as kept. Before: T3 r9 -- a lamp carried with its bulb attached was
+    rejected on every release (only carried_contents_kept failed; the bulb is attached, not OnTop / Inside), neon
+    ctrl/v3 4 and 6 rejections in a row, then the lamp was dropped and toppled. Off = rc4.
   - settled counts: after the normal settling, up to EXTRA_SETTLE_STEPS more simulation steps run while the measured
     pose window (RestingMotionWindow, 0.25 s, <= 2 mm, <= 2 deg) is not stable; still not stable = failed.
     Extra steps do not change robot time (the robot clock only notes that physics ran).
@@ -186,16 +190,26 @@ def upright_failures(held, before):
     return out
 
 
-def _directly_supported_on(obj, support, OnTop, Inside):
+def attached_contents_enabled():
+    return os.environ.get('MAS_ATTACHED_CONTENTS', 'on') == 'on'
+
+
+def _directly_supported_on(obj, support, OnTop, Inside, AttachedTo=None):
     try:
         states = getattr(obj, 'states', None) or {}
-        return bool((OnTop in states and states[OnTop].get_value(support)) or
-                    (Inside in states and states[Inside].get_value(support)))
+        if (OnTop in states and states[OnTop].get_value(support)) or \
+                (Inside in states and states[Inside].get_value(support)):
+            return True
+        if AttachedTo is not None:
+            sup_states = getattr(support, 'states', None) or {}
+            return bool((AttachedTo in states and states[AttachedTo].get_value(support)) or
+                        (AttachedTo in sup_states and sup_states[AttachedTo].get_value(obj)))
+        return False
     except Exception:
         return False
 
 
-def _carried_contents_supported(held, contents, OnTop, Inside):
+def _carried_contents_supported(held, contents, OnTop, Inside, AttachedTo=None):
     """Transitive OnTop/Inside reachability from `held` across `contents` (e.g. apple -> plate -> tray).
 
     OmniGibson's OnTop predicate is non-transitive, so checking only direct OnTop(obj, held) falsely fails
@@ -211,7 +225,7 @@ def _carried_contents_supported(held, contents, OnTop, Inside):
         next_frontier = []
         still_remaining = []
         for obj in remaining:
-            if any(_directly_supported_on(obj, sup, OnTop, Inside) for sup in frontier):
+            if any(_directly_supported_on(obj, sup, OnTop, Inside, AttachedTo) for sup in frontier):
                 supported_ids.add(id(obj))
                 next_frontier.append(obj)
             else:
@@ -225,9 +239,13 @@ def after_settle(backend, held, before):
     if before is None:
         return {}
     from omnigibson.object_states import Inside, OnTop
+    attached = None
+    if attached_contents_enabled():
+        import omnigibson.object_states as _og_states
+        attached = getattr(_og_states, 'AttachedTo', None)
     return evaluate(tilt_deg(held.get_position_orientation()[1]),
                     [tilt_deg(o.get_position_orientation()[1]) for o in before['neighbours']],
-                    _carried_contents_supported(held, before['contents'], OnTop, Inside), before)
+                    _carried_contents_supported(held, before['contents'], OnTop, Inside, attached), before)
 
 
 def passes(checks):

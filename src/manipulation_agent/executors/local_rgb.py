@@ -34,10 +34,42 @@ class LocalRGBManipulation:
         return obj,self.torch.tensor(point,dtype=base.dtype,device=base.device)
 
     def _local_ready(self,primitive,obj,point,operation):
-        return math.dist(self._local_pose()[:2],point[:2])<=operation.reach_m
+        near=math.dist(self._local_pose()[:2],point[:2])<=operation.reach_m
+        # rc5 MAS_LOCAL_OPENING_STANCE (opening_stance.py): decided once, before the first approach; the check after
+        # the approach is reach only, so a missing front cell never turns into out_of_reach.
+        if getattr(operation,'opening_front_checked',False):
+            return near
+        operation.opening_front_checked=True
+        note=self._local_opening_front(primitive,obj,point)
+        if note is not None:
+            operation.opening_front_note=note
+            self._local_record(phase='opening_front_check',primitive=primitive,opening_front=note)
+            if note.get('reposition'):
+                return False
+        return near
+
+    def _local_opening_front(self,primitive,obj,point):
+        """Private note, or None when not applicable. reposition=True when the robot is not in front of the opening."""
+        from . import opening_stance as OS
+        if not OS.local_enabled() or primitive not in OS.LOCAL_PRIMITIVES:
+            return None
+        try:
+            info=OS.opening_info(self,obj,point,inside_only=True)
+        except Exception as exc:
+            return {'status':'error','error':f'{type(exc).__name__}: {exc}'[:200]}
+        if not info.get('normal'):
+            return None
+        x,y,_=self._local_pose()
+        ok,along,lat=OS.in_front((x,y),info['face_center'],info['normal'])
+        return {'body':info.get('body'),'normal':info['normal'],'face_center':info['face_center'],
+                'along_m':round(along,3),'lateral_m':round(lat,3),'in_front':ok,'reposition':not ok}
 
     def _local_reposition(self,primitive,obj,point,operation):
         anchor=SimpleNamespace(get_position_orientation=lambda:(point,None))
+        from . import opening_stance as OS
+        if OS.local_enabled() and primitive in OS.LOCAL_PRIMITIVES:
+            anchor.selected_object=obj
+            anchor.local_opening_stance=True
         return self._navigate(anchor,operation.step_limit-(self.steps-operation.start_steps),
                               for_manipulation=True)
 

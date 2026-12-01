@@ -352,6 +352,13 @@ class ControlledCarry:
         if state not in obj.states:
             raise SkillError('pre_condition_error','Selected object does not support this operation',
                              stage='unsupported_object_action')
+        # rc5 MAS_TOGGLE_STATE_RECEIPT (benchmark side, default on): read the switch before the setter so the receipt
+        # can say whether this action changed it (a person sees a lamp light up). Before: toggle_on on a lamp that was
+        # already on also returned plain "completed"; the on-state is not visible in RGB, and T3 r9 sol runs switched
+        # lamp1 on twice, never lamp2, then claimed both lit. Off = rc4.
+        import os as _os
+        toggle_prior=(bool(obj.states[state].get_value())
+                      if state is ToggledOn and _os.environ.get('MAS_TOGGLE_STATE_RECEIPT','on')=='on' else None)
         # Open.set_value teleports articulated joints. Drawer contents must move
         # with their supporting volume, not be left at the previous world pose.
         payload=self._container_payload(obj) if state is Open else []
@@ -461,7 +468,8 @@ class ControlledCarry:
                 'fully_open_or_closed':primitive=='close','opening_policy':'native_joint_metadata' if primitive=='open' else None,
                 **opening_feedback,
                 'postcondition':'official_state_and_containment_after_step',
-                'preserved_contained_objects':len(payload),'failure_policy':'retain_physical_result'}
+                'preserved_contained_objects':len(payload),'failure_policy':'retain_physical_result',
+                **({'toggle_state_changed':toggle_prior!=wanted} if toggle_prior is not None else {})}
 
     def _checked_attach(self, parent, max_steps):
         """Attach the carried child to the visually selected compatible parent."""

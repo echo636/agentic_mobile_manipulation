@@ -522,6 +522,16 @@ class VisionHarness:
                 'primitive_attempts':int(local['primitive_attempts']),
                 'operation_committed':True,
                 'message':'Operation completed on the selected target. Inspect the returned RGB.'}
+        if primitive in {'toggle_on','toggle_off'} and isinstance(details.get('toggle_state_changed'),bool):
+            # rc5 MAS_TOGGLE_STATE_RECEIPT (benchmark side): what a person would see -- did the switch change?
+            word='on' if primitive=='toggle_on' else 'off'
+            if details['toggle_state_changed']:
+                effect.update(state_change=f'switched_{word}',
+                              message=f'The selected object is now switched {word}. Inspect the returned RGB.')
+            else:
+                effect.update(state_change='none',
+                              message=f'The selected object was already switched {word}; this action changed nothing. '
+                                      'Inspect the returned RGB.')
         if details.get('public_process'):
             effect['process']=details['public_process']
         if details.get('public_tool_cleanliness'):
