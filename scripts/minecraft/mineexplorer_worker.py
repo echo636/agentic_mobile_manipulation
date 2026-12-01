@@ -1,6 +1,7 @@
 """Run a published MineExplorer scene inside its image and retain the evaluator on the worker."""
 import argparse
 import base64
+from collections import Counter
 import io
 import json
 import os
@@ -32,6 +33,7 @@ class Game:
         self.completed = {}
         self.coverage = set()
         self.mapped_location_stats = False
+        self.slot_inventory = False
         self.env.reset()
         noop = self.action([], [0.,0.])
         for _ in range(20):
@@ -59,6 +61,16 @@ class Game:
             info = {**info, 'player_pos':{k:float(loc[k+'pos']) for k in ('x','y','z')}}
             info['player_pos']['yaw'] = float(loc['yaw'])
             self.mapped_location_stats = True
+        inventory = info.get('inventory')
+        if isinstance(inventory, dict) and inventory and all(isinstance(slot, dict) and
+                'type' in slot and 'quantity' in slot for slot in inventory.values()):
+            counts = Counter()
+            for slot in inventory.values():
+                name = slot['type'].removeprefix('minecraft:')
+                if name != 'air':
+                    counts[name] += int(slot['quantity'])
+            info = {**info, 'inventory': dict(counts)}
+            self.slot_inventory = True
         self.info = info
         self.frame = get_frame(obs,info)
         self.done = terminated or truncated
@@ -95,7 +107,7 @@ class Game:
     def save(self,status):
         record=dict(status=status,case=self.output.name,pid=os.getpid(),host=os.uname().nodename,steps=self.steps,
                     admitted_calls=self.revision,missing_evidence=sorted(self.trackable-self.coverage),
-                    mapped_location_stats=self.mapped_location_stats,trackable=sorted(self.trackable),completed=self.completed,
+                    slot_inventory=self.slot_inventory, mapped_location_stats=self.mapped_location_stats,trackable=sorted(self.trackable),completed=self.completed,
                     presatisfied=sorted(self.baseline),engine_info_keys=sorted(self.info),elapsed_s=time.time()-self.started)
         path=self.output/'validation.json'
         stage=path.with_suffix('.tmp')
@@ -131,6 +143,10 @@ class Game:
         self.revision+=1
         self.last=self.capture()
         with (self.output/'inputs.jsonl').open('a') as log:print(json.dumps(dict(at=time.time(),**msg)),file=log)
+        with (self.output/'judge_trace.jsonl').open('a') as log:
+            print(json.dumps(dict(step=self.steps, revision=self.revision, completed=self.completed,
+                                  inventory=self.info.get('inventory'), position=self.info.get('player_pos')),
+                             default=lambda v: v.item()),file=log)
         self.save('running')
         return self.last
 
