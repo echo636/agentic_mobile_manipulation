@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import socketserver
+import shutil
+import tempfile
 import time
 import traceback
 
@@ -151,9 +153,31 @@ class Game:
         return self.last
 
 
+def start_game(args):
+    if not args.hide_chat_overlay:
+        return Game(args.metadata, args.output)
+
+    from minestudio.simulator.minerl.env.malmo import InstanceManager
+
+    # MineStudio copies this directory into the new client before starting Minecraft.
+    # Chat must still accept server commands for the published scene to be constructed.
+    original = InstanceManager.RUNTIME_DIR
+    with tempfile.TemporaryDirectory(prefix='mineexplorer-display-') as runtime:
+        shutil.copytree(original, runtime, dirs_exist_ok=True)
+        path = Path(runtime) / 'options.txt'
+        options = path.read_text().splitlines() if path.exists() else []
+        options = [line for line in options if line.partition(':')[0] not in ('chatScale', 'chatVisibility')]
+        path.write_text('\n'.join([*options, 'chatVisibility:0', 'chatScale:0.0']) + '\n')
+        InstanceManager.RUNTIME_DIR = runtime
+        try:
+            return Game(args.metadata, args.output)
+        finally:
+            InstanceManager.RUNTIME_DIR = original
+
+
 def main(args):
     args.output.mkdir(parents=True,exist_ok=False)
-    game=Game(args.metadata,args.output)
+    game=start_game(args)
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             msg=json.loads(self.rfile.readline(32768))
@@ -170,6 +194,8 @@ def main(args):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     for key in ('metadata','output','socket'):parser.add_argument('--'+key,type=Path,required=True)
+    parser.add_argument('--hide-chat-overlay', action='store_true',
+                        help='Hide chat pixels while keeping the published setup commands active')
     args=parser.parse_args()
     try:main(args)
     except Exception as e:
