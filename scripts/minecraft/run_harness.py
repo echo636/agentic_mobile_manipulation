@@ -24,6 +24,7 @@ def serve(args, game):
     backend = backend_type(args.output/'game',game)
     try:
         config = dict(task='minecraft_workshop',instruction=backend.instruction,tier=args.tier,
+                      rolling_handoff_steps=args.rolling_handoff_steps if full else 0,
                       source=os.environ.get('MC_RELEASE'),model='gpt-6.2-sol',player_executor=args.control, motor=None if direct else 'gpt-6-astra')
         recorder = Recorder(args.output/'harness',config)
         harness = VisionHarness(backend,recorder,Budget(wall_seconds=None),unbounded_episode=True,
@@ -39,7 +40,7 @@ def episode(args, game):
     root = args.output.resolve()
     root.mkdir(parents=True,exist_ok=False)
     env={**os.environ,'MAS_CLIENT_STATE_ROOT':str(root/'model_state')}
-    service_cmd=[sys.executable,'-B',str(HERE),'--serve','--control',args.control,'--output',str(root),'--tier',args.tier,'--',*game]
+    service_cmd=[sys.executable,'-B',str(HERE),'--serve','--control',args.control,'--output',str(root),'--tier',args.tier,'--rolling-handoff-steps',str(args.rolling_handoff_steps),'--',*game]
     with (root/'service.log').open('w') as errors:
         service=subprocess.Popen(service_cmd,stdout=subprocess.PIPE,stderr=errors,text=True,env=env)
         url=None
@@ -64,7 +65,7 @@ def episode(args, game):
                  '--output',str(root/'brain'),'--timeout','0','--isolate-client-storage',
                  '--resume-backoff-seconds','10','--unfinished-turn-nudges','2']
             if full:
-                cmd+=['--rgb-reference-review','--rolling-handoff-steps','6','--handoff-progress-note','on']
+                cmd+=['--rgb-reference-review','--rolling-handoff-steps',str(args.rolling_handoff_steps),'--handoff-progress-note','on']
             with (root/'controller.log').open('w') as log:
                 result=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,env=env)
         finally:
@@ -88,8 +89,11 @@ if __name__=='__main__':
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--control',choices=('direct','motor'),default='direct')
     parser.add_argument('--tier',choices=('minimal','a','ab'),required=True)
+    parser.add_argument('--rolling-handoff-steps',type=int,default=6,
+                        help='Player inputs per scheduled context handoff for A and A+B (0 disables periodic handoffs).')
     parser.add_argument('game',nargs=argparse.REMAINDER)
     args=parser.parse_args()
+    if args.rolling_handoff_steps < 0: parser.error('--rolling-handoff-steps must be nonnegative')
     if len(args.game)<2 or args.game[0]!='--':parser.error('Supply -- GAME_COMMAND [args]')
     if args.serve: serve(args,args.game[1:])
     else: raise SystemExit(episode(args,args.game[1:]))
