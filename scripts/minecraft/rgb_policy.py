@@ -59,7 +59,7 @@ class TemporaryProviderError(RuntimeError):
 
 
 class Session:
-    def __init__(self,root,name,model,instructions,schema):
+    def __init__(self,root,name,model,instructions,schema,*,observation_instructions=COMMON):
         self.root=root/name
         self.root.mkdir()
         self.model=model
@@ -68,7 +68,7 @@ class Session:
         self.adapter=CodexAdapter()
         cfg=ClientConfig('codex',model,'','unused',[],self.root,timeout=None,reasoning_effort='low',
                          model_provider_profile='yyf',codex_context='minimal',isolate_client_storage=True)
-        self.project=self.adapter.prepare_project(cfg,COMMON+'\n'+instructions,[])
+        self.project=self.adapter.prepare_project(cfg,observation_instructions+'\n'+instructions,[])
         self.thread=None
         self.turn=0
 
