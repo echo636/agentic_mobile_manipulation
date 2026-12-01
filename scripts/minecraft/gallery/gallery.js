@@ -24,6 +24,7 @@ function stamp(s) {
 }
 function clock() { return beyondMedia ? ep.duration : pendingTime ?? video.currentTime; }
 function urlFor(id, t, camera, section) {
+  if (t === undefined) return new URL('runs/'+encodeURIComponent(id)+'/agent_steps.html',location.href).href;
   const u = new URL('./', location.href);
   u.searchParams.set('run', id);
   if (Number.isFinite(t) && t === 0) u.searchParams.set('mode','video');
@@ -39,7 +40,7 @@ function updateLink(write=false) {
   if (record?.agent_steps?.length) {
     const at=record.agent_steps.filter(s=>s.t<=clock()+.005).pop();
     const step=new URL(urlFor(ep.id));
-    step.searchParams.set('step',beyondMedia?'final':at?.number??0);
+    if (beyondMedia) step.searchParams.set('at','final'); else step.hash=at?'agent-step-'+at.number:'start';
     $('stepMode').href=step.href;
   }
   if (write) history.replaceState(null, '', url);
@@ -233,6 +234,15 @@ async function main() {
   if (query.get('page')==='overview') {overview();return;}
   const pick=rows.find(r=>r.id===query.get('run')) || rows.find(r=>r.video) || rows[0];
   ep=await json('runs/'+pick.id+'/episode.json');
+  if (query.has('step') || !(query.get('mode')==='video' || ['t','panel','view'].some(k=>query.has(k)))) {
+    const target=new URL(urlFor(ep.id)), value=query.get('step');
+    if (value==='final') target.searchParams.set('at','final');
+    else if (value==='0') target.hash='start';
+    else if (/^[1-9]\d*$/.test(value||'')) target.hash='agent-step-'+value;
+    else if (location.hash) target.hash=location.hash;
+    location.replace(target.href);
+    return;
+  }
   $('watch').hidden=false; $('watchLink').setAttribute('aria-current','page');
   $('name').textContent=numberOf(ep.case)+' '+ep.title;
   $('goal').textContent=ep.goal;
@@ -241,19 +251,9 @@ async function main() {
   const tierInfo = {Minimal:'基础视觉执行', A:'视觉执行＋目标树与记忆', 'A+B':'目标树与记忆＋任务图调度'};
   $('tierInfo').textContent=ep.tier+' · '+tierInfo[ep.tier];
   $('group').onchange=library; library();
-  const requestedStep=query.has('step');
-  const videoMode=!requestedStep && (query.get('mode')==='video' || ['t','panel','view'].some(k=>query.has(k)));
   $('stepMode').href=urlFor(ep.id);
   $('videoMode').href=urlFor(ep.id,0);
-  (videoMode?$('videoMode'):$('stepMode')).setAttribute('aria-current','page');
-  if (!videoMode) {
-    document.querySelector('.viewer').hidden=true;
-    document.querySelector('.inspector').hidden=true;
-    record=await json('runs/'+pick.id+'/trace.json');
-    $('stepView').hidden=false;
-    showAgentSteps(ep,record,query.get('step'));
-    return;
-  }
+  $('videoMode').setAttribute('aria-current','page');
   const views=ep.video?['front','around','observations']:['observations'];
   for (const key of views) $('camera').add(new Option(cameras[key][0],key));
   buildEvents();

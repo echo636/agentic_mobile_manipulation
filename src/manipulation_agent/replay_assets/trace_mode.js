@@ -17,6 +17,10 @@ if(data.spectator_walltime_video?.status==='passed'&&data.spectator_walltime_vid
  link.textContent='完整第三人称 · 实际耗时 ↗';
 }
 let mode='trace';
+function linkedAction() {
+ const id=location.hash.slice(1);
+ return /^agent-step-\d+$/.test(id) ? document.getElementById(id) : null;
+}
 function activate(next){
  mode=next==='video'?'video':'trace';document.body.classList.toggle('trace-mode',mode==='trace');
  $('trace-workspace').hidden=mode!=='trace';$('video-workspace').hidden=mode!=='video';
@@ -24,7 +28,14 @@ function activate(next){
  $('trace-stats').hidden=mode!=='trace';$('trace-top').hidden=mode!=='trace';
  if(mode==='video')window.startReplayPlayer();
  else if(window.replayPlayerStarted){const play=$('video-play');if(play.textContent.includes('暂停'))play.click();$('episode-video').pause();}
- const url=new URL(location.href);if(mode!=='trace')url.searchParams.set('view',mode);else url.searchParams.delete('view');if(mode!=='video')url.hash='';if(location.protocol!=='about:')history.replaceState(null,'',url);
+ const url=new URL(location.href);
+ if(mode==='video'){
+  url.searchParams.set('view',mode);
+  url.searchParams.delete('dag');url.searchParams.delete('plan');
+ }else{
+  url.searchParams.delete('view');if(!linkedAction())url.hash='';
+ }
+ if(location.protocol!=='about:')history.replaceState(null,'',url);
  window.dispatchEvent(new Event('resize'));
 }
 function replay(number){activate('video');const i=data.steps.findIndex(s=>s.index===number);if(i>=0){$('step-select').value=String(i);$('step-select').dispatchEvent(new Event('change'));}}
@@ -46,6 +57,17 @@ $('trace-top').onclick=()=>{$('tool-trace-feed').scrollTo({top:0,behavior:'auto'
 $('trace-image-close').onclick=()=>$('trace-image-dialog').close();
 $('trace-image-dialog').addEventListener('click',e=>{if(e.target===$('trace-image-dialog'))$('trace-image-dialog').close()});
 activate(params.get('view')==='video'||/^#step=\d+$/.test(location.hash)?'video':'trace');
+function showLinkedAction() {
+ const card=linkedAction();
+ if (!card) return;
+ if (mode!=='trace') activate('trace');
+ const url=new URL(location.href);
+ url.searchParams.delete('dag');url.searchParams.delete('plan');
+ if(location.protocol!=='about:')history.replaceState(null,'',url);
+ requestAnimationFrame(()=>card.scrollIntoView({block:'start'}));
+}
+showLinkedAction();
+window.addEventListener('hashchange',showLinkedAction);
 // Existing bookmarks land on the same archived version, now inside the trace.
 if(params.get('view')==='goals'){
  const version=params.get('version');

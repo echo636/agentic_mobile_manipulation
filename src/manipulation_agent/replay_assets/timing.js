@@ -1,7 +1,7 @@
 /* One display clock. Review holds are reading time, never measured LLM latency. */
 window.ReplayTiming = {
   review(data) {
-    const segments=[],video=data.video?.status==='passed'?data.video:null,duration=video?.duration_seconds||0;
+    const segments=[],video=!data.discrete_camera_review&&data.video?.status==='passed'?data.video:null,duration=video?.duration_seconds||0;
     if(!video&&!data.steps.length&&!(data.model_transcript||[]).length)return null;
     let cursor=0,media=0;
     const add=(step,phase,seconds,start,end,through)=>{

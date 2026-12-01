@@ -79,6 +79,15 @@ function paintCameras(){
 function updateObservationNote(){const obs=observation();text('observation-note',mode==='execution'?'实际运行录像 · 第三人称仅供回放 · 点击缩略图切换主画面':obs?'模型已收到 RGB · revision '+obs.revision+(obs.capture?' · '+obs.capture.captured_at.slice(11,19)+' UTC':''):'此时尚未通过工具向模型返回 RGB')}
 function setMode(value){mode=value;$('mode-execution').setAttribute('aria-pressed',String(mode==='execution'));$('mode-input').setAttribute('aria-pressed',String(mode==='input'));$('input-side').hidden=mode!=='input';updateObservationNote();paintCameras()}
 $('mode-execution').onclick=()=>setMode('execution');$('mode-input').onclick=()=>setMode('input');$('input-side').disabled=true;$('input-side').title='随当前阶段切换，避免显示尚未收到的观测';
+if(D.discrete_camera_review){
+ $('input-side').title='定位到此步调用前或工具返回后的记录';
+ $('input-side').onchange=()=>{
+  const selected=step();if(!selected||edition!=='review'||!record)return;
+  const phase=$('input-side').value==='before'?'tool':'result';
+  const segment=record.segments.find(s=>s.step===selected.index&&s.phase===phase);
+  if(segment)seekTo(segment.start_seconds+Math.min(.04,(segment.end_seconds-segment.start_seconds)/2));
+ };
+}
 const phaseTitle=document.createElement('span'),phaseLabel=document.createElement('span'),phaseProgress=document.createElement('progress');
 phaseLabel.className='phase';phaseProgress.id='phase-progress';phaseProgress.max=1;phaseProgress.setAttribute('aria-label','当前阶段进度');$('current-step').append(phaseTitle,phaseLabel,phaseProgress);
 function applyState(next){
@@ -132,6 +141,7 @@ function chooseEdition(){
  const desired=loading?pendingIndex:index;pause();loading=true;pendingIndex=desired;state=null;conversation.key=null;reviewMediaKey=null;
  edition=$('video-edition').value;record=edition==='review'?D.review_timeline:edition==='inspection'?D.inspection_video:edition==='walltime'?D.walltime_video:D.video;
  if(!record||record.status!=='passed')record=null;
+ $('input-side').disabled=!(D.discrete_camera_review&&edition==='review'&&record);
  $('video-play').disabled=!record;$('video-seek').disabled=!record;$('video-download').hidden=!record?.file;$('video-error').hidden=true;
  if(!record){video.removeAttribute('src');video.load();loading=false;text('time-note','未归档此模式 · 按步骤查看模型输入');setMode('input');selectStep(desired,false);return}
  text('time-note',edition==='review'?'事件回放：含阅读停留，非模型真实速度；执行沿用原录像':edition==='inspection'?'详读录像：含阅读停留，非逐 token 时间':edition==='walltime'?'真实耗时：保留等待；工具内帧时间为估计':'仿真时间：省略模型等待，同一时刻的工具会合并；逐步查看请用事件回放');
@@ -184,7 +194,7 @@ function frame(now){
  requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-document.addEventListener('keydown',e=>{if(['INPUT','SELECT','TEXTAREA','BUTTON','SUMMARY'].includes(e.target.tagName)||$('zoom').open)return;if(e.key==='ArrowRight'){e.preventDefault();selectStep(index+1,true)}if(e.key==='ArrowLeft'){e.preventDefault();selectStep(index-1,true)}if(e.code==='Space'){e.preventDefault();$('video-play').click()}});
+document.addEventListener('keydown',e=>{if($('video-workspace').hidden||['INPUT','SELECT','TEXTAREA','BUTTON','SUMMARY'].includes(e.target.tagName)||$('zoom').open)return;if(e.key==='ArrowRight'){e.preventDefault();selectStep(index+1,true)}if(e.key==='ArrowLeft'){e.preventDefault();selectStep(index-1,true)}if(e.code==='Space'){e.preventDefault();$('video-play').click()}});
 window.addEventListener('hashchange',()=>{const match=location.hash.match(/^#step=(\d+)$/);if(match)selectStep(Number(match[1])-1,true)});
 const evaluation=D.evaluation_offline_only||{},success=evaluation.task_success;
 text('title',(D.config.task||D.run_id).replaceAll('_',' '));text('instruction',D.instruction||'未记录任务指令');

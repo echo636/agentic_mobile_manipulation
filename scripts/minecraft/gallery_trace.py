@@ -7,6 +7,8 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from gallery_native import render
+
 
 def read(path):
     return json.loads(path.read_text())
@@ -75,9 +77,11 @@ def export(run, ep, output):
     awaiting = {receipts[row["request_id"]]["id"]: (row, event["t"]) for row, event in zip(calls, timeline)}
     notes_path = run / "harness/task_notes.json"
     final_notes = read(notes_path) if notes_path.is_file() else {}
-    trace, steps = [], []
+    trace, steps, messages = [], [], []
     for index, event in enumerate(records(run / "brain/model_events.jsonl")):
         item = event.get("item", {})
+        if event.get("type") == "item.completed" and item.get("type") == "agent_message" and item.get("text"):
+            messages.append(dict(kind="assistant", source="模型公开输出", source_line=index+1, text=item["text"]))
         if event.get("type") != "item.completed" or item.get("type") != "mcp_tool_call":
             continue
         name, args = item["tool"], item["arguments"]
@@ -152,6 +156,10 @@ def export(run, ep, output):
     motor_steps = {i: m[1] for i, m in zip(events, motor)}
     admitted = action_sequence(server, calls, receipts, trace, steps, dict(zip(events, motor)))
     dump(root / "trace.json", dict(tool_trace=trace, steps=steps, motor=motor_steps, agent_steps=admitted))
+    native_page = render(ep, trace, steps, admitted, motor_steps, messages)
+    temp = root / "agent_steps.next"
+    temp.write_text(native_page)
+    temp.replace(root / "agent_steps.html")
     return dict(id=ep["id"], tool_calls=len(trace)//2, server_calls=len(steps), agent_steps=len(admitted),
                 attachments=sum(e.get("image_count", 0) for e in trace), motor_actions=len(motor))
 

@@ -228,7 +228,17 @@ window.ReplayToolTrace = class ReplayToolTrace {
         if (result) this.result(card, result);
       }
       const recordedStep=steps.get(entry.step ?? result?.step);
-      if(recordedStep?.is_motor_action)header.append(this.node('span',`agent step ${recordedStep.agent_step ?? '?'}`,'tt-count'));
+      if (recordedStep?.is_motor_action) {
+        const label = `agent step ${recordedStep.agent_step ?? '?'}`;
+        if (entry.kind === 'tool_call' && Number.isInteger(recordedStep.agent_step)) {
+          card.id = 'agent-step-' + recordedStep.agent_step;
+          const permalink = this.node('a', label, 'tt-count');
+          permalink.href = '#' + card.id;
+          header.append(permalink);
+        } else {
+          header.append(this.node('span', label, 'tt-count'));
+        }
+      }
       if(!message && window.renderTaskNotes && recordedStep?.task_notes && (recordedStep.is_motor_action || (entry.tool==='task_notes' && result))){
         const panel=this.node('section');window.renderTaskNotes(panel,recordedStep.task_notes,{compact:recordedStep.is_motor_action});card.append(panel);
       }

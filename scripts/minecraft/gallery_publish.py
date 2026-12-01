@@ -24,6 +24,7 @@ def install(source, target):
 
 def publish(archive, stage, destination):
     files = {}
+    episode_files = {}
     for row in json.loads((archive / "index.json").read_text()):
         root = Path("runs") / row["id"]
         ep = json.loads((archive / root / "episode.json").read_text())
@@ -31,6 +32,12 @@ def publish(archive, stage, destination):
         for frame in ep["frames"]:
             files[root / frame["file"]] = archive
         files[root / "trace.json"] = stage
+        record = json.loads((stage / root / "trace.json").read_text())
+        for event in record["tool_trace"]:
+            for image in event.get("images", []):
+                path = Path(image["file"])
+                install(stage/path, destination/root/path)
+        episode_files[root / "agent_steps.html"] = stage
         files[Path("media") / (row["id"]+"-observations.mp4")] = stage
         if row["video"]:
             video = Path(row["video"])
@@ -40,8 +47,9 @@ def publish(archive, stage, destination):
         files[file.relative_to(stage)] = stage
     for file in ("trace.js", "trace.css", "goals.js"):
         files[Path(file)] = HERE.parents[1] / "src/manipulation_agent/replay_assets"
-    for file in ("agent_steps.js", "gallery.js", "gallery.css"):
+    for file in ("episode_tools.js", "gallery.js", "gallery.css"):
         files[Path(file)] = HERE / "gallery"
+    files.update(episode_files)
     files[Path("index.json")] = archive
     files[Path("index.html")] = HERE / "gallery"
     for name, folder in files.items():

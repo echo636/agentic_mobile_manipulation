@@ -122,7 +122,7 @@ python scripts/minecraft/render_player_replay.py "$MC_GAME_RUN/player-samples.js
 
 ### 按任务查看整局回放
 
-[任务总览](http://10.76.5.241:18872/tasks/?page=overview) 按工单和 Minimal、A、A+B 分组。点击回合默认逐个查看服务端记录的 `agent_step_admitted`。每个 `act` 或 `look` 步骤可对照调用前后的四向模型原图、选点、动作回执，以及这个委派期间的小脑指令与窗口点击。用左右方向键翻步，步骤选择器也提供初始观测和终局裁判。规划和笔记保留在相邻决策的工具调用中。[整局播放器](http://10.76.5.241:18872/tasks/) 的时间轴使用原始回合时钟。工具记录复用 BEHAVIOR 的展示组件，可查看原始参数、返回图像、目标笔记以及当时引用的图像选点。点击小脑事件可查看输入画面和窗口点击顺序。末尾独立裁判保留原判及计数。
+[任务总览](http://10.76.5.241:18872/tasks/?page=overview) 按工单和 Minimal、A、A+B 分组。点击任一回合进入 BEHAVIOR 同款 `agent_steps.html`。默认「完整过程」连续展示大脑公开输出、工具、调用参数、实际返回附件和可放大的选点。顶部「跳至 Agent Step」对应服务端登记的 `act` 和 `look`；每步可以展开小脑指令和点击图。有调度记录时，DAG 的箭头使用求解器实际返回的 `causal_predecessors`。点击「回放此步」进入 BEHAVIOR 的双栏播放器，四向模型观测、动作前后时点、阶段进度与右侧模型记录同步。「整局录像」另开原来的墙钟播放器。
 
 归档包含 `index.json` 和各回合 `runs/<id>/episode.json`、观测 JPEG。以下命令在独立目录构建播放器所需文件。连续记录回合保留原先的第一人称 MP4 和字幕，使用同一份原始采样导出四向视频。
 
