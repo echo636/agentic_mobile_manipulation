@@ -230,6 +230,8 @@ def main(argv=None, *, allow_client=False):
         p.add_argument('--client', choices=['codex', 'opencode', 'kimi', 'claude', 'agy'], default='codex')
         p.add_argument('--probe', action='store_true', help='Report installed CLI capabilities; does not call a model')
     p.add_argument("--minecraft-control", choices=("direct", "motor"), default="direct")
+    p.add_argument("--minecraft-front", action="store_true")
+    p.add_argument("--planner-release", type=Path, help="Extracted, frozen independent DAG advisor release")
     p.add_argument("--environment",choices=("robot","minecraft"),default="robot")
     p.add_argument("--model", default='gpt-6.1-sol')
     p.add_argument("--instruction", required=not probing)
@@ -322,8 +324,11 @@ def main(argv=None, *, allow_client=False):
         p.error('Rate-limit resume is supported only for Codex, Claude and Agy')
     if args.permanent_route_forks < 0 or (args.permanent_route_forks and client != 'codex'):
         p.error('Permanent route forks require Codex and a nonnegative count')
+    if args.planner_release and not (args.environment == 'minecraft' and args.minecraft_front and
+                                     args.planner_model and args.model_provider_profile == 'yyf'):
+        p.error('The external DAG release requires the Minecraft front-camera arm and YYF planner')
     if args.planner_model and (args.agent_profile != 'basic-skills' or not args.model_provider_profile
-                              or not args.model_provider_gateway):
+                              or not (args.model_provider_gateway or args.planner_release)):
         p.error('The planning subagent requires basic-skills and an explicit provider/gateway')
     # Benchmark side (all tiers): the scoring objective travels with the task text,
     # including rolling-handoff prompts that restate args.instruction.
@@ -351,7 +356,7 @@ def main(argv=None, *, allow_client=False):
         configure = configure_direct_act if args.minecraft_control == 'direct' else configure_player_act
         configure(next(t for t in catalog if t['name']=='act'))
         instructions = player_instructions(args.agent_profile, planning=args.planning_mode=='task_graph',
-            memory=args.state_memory=='on', review=args.rgb_reference_review, control=args.minecraft_control)
+            memory=args.state_memory=='on', review=args.rgb_reference_review, control=args.minecraft_control, front_only=args.minecraft_front)
     raw_mcp_args = json.loads(args.mcp_args_json)
     if isinstance(raw_mcp_args, list) and (
         'manipulation_agent.mcp_server' in raw_mcp_args
@@ -381,8 +386,20 @@ def main(argv=None, *, allow_client=False):
         write_json(planner_path, planner_config)
         args.mcp_command = args.planner_python
         args.mcp_args_json = json.dumps(['-m', 'manipulation_agent.planner_server', '--config', str(planner_path)])
-        instructions += ACTOR_INSTRUCTION
-        catalog = [*catalog, PLANNER_TOOL]
+        if args.planner_release:
+            planner_src = (args.planner_release / 'src').resolve(strict=True)
+            isolated = ['PYTHONPATH=' + str(planner_src), args.planner_python]
+            exported = subprocess.check_output(['/usr/bin/env', *isolated, '-B', '-c',
+                'import json; from manipulation_agent.agent.planning_subagent import ACTOR_INSTRUCTION, PLANNER_TOOL, UPDATE_PLAN_TOOL; print(json.dumps([ACTOR_INSTRUCTION, PLANNER_TOOL, UPDATE_PLAN_TOOL]))'],
+                cwd=args.output, text=True)
+            actor_guidance, plan_tool, update_tool = json.loads(exported)
+            instructions += actor_guidance
+            catalog = [*catalog, plan_tool, update_tool]
+            args.mcp_command = '/usr/bin/env'
+            args.mcp_args_json = json.dumps([*isolated, *json.loads(args.mcp_args_json)])
+        else:
+            instructions += ACTOR_INSTRUCTION
+            catalog = [*catalog, PLANNER_TOOL]
     config = ClientConfig(client, args.model, args.instruction, args.mcp_command,
                           json.loads(args.mcp_args_json), args.output, args.timeout,
                           args.agent_profile, args.isolate_client_storage,

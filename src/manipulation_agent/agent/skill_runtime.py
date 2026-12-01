@@ -15,8 +15,8 @@ def skill_root():
 
 
 class SkillLibrary:
-    def __init__(self, output: Path, *, exclude=()):
-        root = skill_root()
+    def __init__(self, output: Path, *, exclude=(), root=None):
+        root = root or skill_root()
         self.resources = {}; self.entries = []
         digest = hashlib.sha256()
         for main in sorted(root.glob("*/SKILL.md")):

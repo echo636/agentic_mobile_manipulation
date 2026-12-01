@@ -51,7 +51,7 @@ def configure_direct_act(spec):
     spec.update(inputSchema=object_schema(fields), description=DIRECT_DESCRIPTION)
 
 
-def player_instructions(profile, *, planning, memory, review, control='motor'):
+def player_instructions(profile, *, planning, memory, review, control='motor', front_only=False):
     from ..agent.vision_policy import (AUTONOMY_INSTRUCTION, TOOL_INTENT_PROMPT,
         TASK_GRAPH_PLANNING_INSTRUCTION, TASK_GRAPH_INLINE_INSTRUCTION)
     text = """Control one Minecraft survival player using the manipulation MCP tools. Call initialize first.
@@ -71,6 +71,8 @@ Right-click a reachable block under the crosshair to use it. In an open GUI clic
 normalized image point, left to pick/place, right to split/place one, shift_left to quick-transfer.
 Use Escape to close. Inspect the returned screen and player feedback after each input. The
 world clock continues during inference. Call finish when your evidence supports completion."""
+    if front_only:
+        text = text.replace("In the four world views, the\nfront image", "The first-person front image")
     text += '\n'+AUTONOMY_INSTRUCTION+'\n'+TOOL_INTENT_PROMPT
     if memory:
         text += ('\nUse public state_memory and task_notes to keep a compact record of landmarks, '

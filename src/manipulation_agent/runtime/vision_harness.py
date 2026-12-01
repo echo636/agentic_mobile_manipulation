@@ -133,7 +133,7 @@ class VisionHarness:
                 excluded = excluded | {'time-space-scheduling'}
             if planning_mode != 'task_graph':
                 excluded = excluded | {'task-graph-planning'}
-            self.skills=SkillLibrary(recorder.output,exclude=excluded)
+            self.skills=SkillLibrary(recorder.output,exclude=excluded,root=getattr(backend, "skill_directory", None))
         recorder.run['config']['agent_profile'] = profile
         recorder.run['config']['rgb_reference_review'] = rgb_reference_review
         recorder.run['config'].update(goal_skill=goal_skill,
@@ -147,7 +147,7 @@ class VisionHarness:
         self.deadline.check()
         self.snapshot=self.refresh()
         recorder.run.update(backend=backend.provenance(),budget=asdict(budget),skill_bundle_sha256=self.skills.digest if self.skills else None,
-                            observation_contract="rgb_four_camera_same_state_v1" if 'capture' in self.snapshot else "rgb_only_v1")
+                            observation_contract="rgb_front_camera_v1" if getattr(backend, "capture_views", None) == ("front",) else "rgb_four_camera_same_state_v1" if 'capture' in self.snapshot else "rgb_only_v1")
         recorder.run['execution_limit_policy']={'clock':'episode_execution_excludes_initialization',
             'managed_action_step_limit':'execution_deadline_only',
             'unmanaged_action_step_limit':budget.max_steps_per_action,
@@ -213,7 +213,7 @@ class VisionHarness:
         return result
 
     def refresh(self):
-        self.snapshot=public_observation(self.backend.observe(),self.revision)
+        self.snapshot=public_observation(self.backend.observe(),self.revision, capture_views=getattr(self.backend, 'capture_views', None))
         return copy.deepcopy(self.snapshot)
 
     def image_bytes(self, image_ref): return self.backend.image_bytes(image_ref)

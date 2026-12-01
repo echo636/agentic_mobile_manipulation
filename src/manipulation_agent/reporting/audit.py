@@ -139,6 +139,8 @@ def audit_rgb_transport(run_dir: Path, sim_events: list[dict], model_events: lis
     items = [e['item'] for e in model_events if e.get('type') == 'item.completed'
              and e.get('item', {}).get('type') == 'mcp_tool_call']
     results = [e for e in sim_events if e.get('kind') == 'tool_result']
+    run_path = run_dir / 'run.json'
+    front_only = run_path.is_file() and json.loads(run_path.read_text()).get('observation_contract') == 'rgb_front_camera_v1'
     capture_path = run_dir / 'captures.jsonl'
     captures = [json.loads(s) for s in capture_path.read_text().splitlines()] if capture_path.exists() else []
     files = {i['image_ref']: i for c in captures for i in c['images']}
@@ -183,7 +185,7 @@ def audit_rgb_transport(run_dir: Path, sim_events: list[dict], model_events: lis
             public = True
             try:
                 raw = {k: v for k, v in observation.items() if k != 'revision'}
-                public_observation(raw, observation['revision'])
+                public_observation(raw, observation['revision'], capture_views=('front',) if front_only else None)
             except (RuntimeError, KeyError, TypeError):
                 public = False
                 checks['rgb_observation_allowlist'] = False

@@ -11,16 +11,19 @@ from manipulation_agent.records import Recorder
 from manipulation_agent.runtime.vision_harness import VisionHarness
 from manipulation_agent.tools.intent import supervisor_finish_arguments
 from manipulation_agent.transport import bridge
-from harness_backend import DirectMinecraftBackend, MinecraftBackend
+from harness_backend import DirectMinecraftBackend, FrontMinecraftBackend, MinecraftBackend
 
 HERE = Path(__file__).resolve()
 REPO = HERE.parents[2]
 
 
 def serve(args, game):
-    full = args.tier != 'minimal'
+    front = args.tier in ('advisor-off', 'advisor-on')
+    full = args.tier in ('a', 'ab')
     direct = args.control == 'direct'
     backend_type = DirectMinecraftBackend if direct else MinecraftBackend
+    if front:
+        backend_type = FrontMinecraftBackend
     backend = backend_type(args.output/'game',game)
     try:
         config = dict(task='minecraft_workshop',instruction=backend.instruction,tier=args.tier,
@@ -28,8 +31,8 @@ def serve(args, game):
                       source=os.environ.get('MC_RELEASE'),model='gpt-6.2-sol',player_executor=args.control, motor=None if direct else 'gpt-6-astra')
         recorder = Recorder(args.output/'harness',config)
         harness = VisionHarness(backend,recorder,Budget(wall_seconds=None),unbounded_episode=True,
-            profile='goal-tree' if full else 'minimal',goal_skill='tree' if full else 'none',
-            planning_mode='task_graph' if args.tier=='ab' else 'off',rgb_reference_review=full,
+            profile='basic-skills' if front else 'goal-tree' if full else 'minimal',goal_skill='tree' if full else 'none',
+            planning_mode='task_graph' if args.tier=='ab' else 'off',rgb_reference_review=full or front,
             auxiliary_feedback=full,state_memory=full,require_tool_intent=True,unknown_entity_locations=True)
         bridge.serve(harness,0)
     finally:
@@ -51,13 +54,14 @@ def episode(args, game):
                     break
             if not url: raise RuntimeError('Episode service failed to start; see service.log')
             record=json.loads((root/'harness/run.json').read_text())
-            full=args.tier!='minimal'
+            full=args.tier in ('a', 'ab')
+            front=args.tier in ('advisor-off', 'advisor-on')
             mcp=['-m','manipulation_agent.mcp_server','--bridge',url,'--max-inline-image-bytes','20000']
             if full:
                 mcp+=['--click-echo','on','--finish-guard','unbounded','--guard-state',str(root/'guard.json')]
             cmd=[sys.executable,'-B',str(REPO/'scripts/run_model_controller.py'),'--environment','minecraft','--minecraft-control',args.control,
                  '--model','gpt-6.2-sol','--model-provider-profile','yyf','--reasoning-effort','low',
-                 '--instruction',record['config']['instruction'],'--agent-profile','goal-tree' if full else 'minimal',
+                 '--instruction',record['config']['instruction'],'--agent-profile','basic-skills' if front else 'goal-tree' if full else 'minimal',
                  '--goal-skill','tree' if full else 'none','--state-memory','on' if full else 'off',
                  '--planning-mode','task_graph' if args.tier=='ab' else 'off','--require-tool-intent',
                  '--autonomy-instruction','on','--codex-context','minimal','--mcp-tool-exposure','direct',
@@ -66,6 +70,15 @@ def episode(args, game):
                  '--resume-backoff-seconds','10','--unfinished-turn-nudges','2']
             if full:
                 cmd+=['--rgb-reference-review','--rolling-handoff-steps',str(args.rolling_handoff_steps),'--handoff-progress-note','on']
+            if front:
+                cmd += ['--minecraft-front', '--rgb-reference-review', '--rate-limit-resumes', '0']
+                # Each subprocess uses its own package even across nested MCP connections.
+                cmd[cmd.index('--mcp-command') + 1] = '/usr/bin/env'
+                cmd[cmd.index('--mcp-args-json') + 1] = json.dumps(
+                    ['PYTHONPATH=' + str(REPO / 'src'), sys.executable, *mcp])
+                if args.tier == 'advisor-on':
+                    cmd += ['--planner-release', str(args.planner_release.resolve()),
+                            '--planner-model', 'gpt-6-astra', '--planner-reasoning-effort', 'xhigh']
             with (root/'controller.log').open('w') as log:
                 result=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,env=env)
         finally:
@@ -88,11 +101,16 @@ if __name__=='__main__':
     parser.add_argument('--serve',action='store_true',help=argparse.SUPPRESS)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--control',choices=('direct','motor'),default='direct')
-    parser.add_argument('--tier',choices=('minimal','a','ab'),required=True)
+    parser.add_argument('--tier',choices=('minimal','a','ab','advisor-off','advisor-on'),required=True)
+    parser.add_argument('--planner-release',type=Path)
     parser.add_argument('--rolling-handoff-steps',type=int,default=6,
                         help='Player inputs per scheduled context handoff for A and A+B (0 disables periodic handoffs).')
     parser.add_argument('game',nargs=argparse.REMAINDER)
     args=parser.parse_args()
+    if args.tier.startswith('advisor-') and args.control != 'direct':
+        parser.error('The advisor comparison uses direct player inputs')
+    if args.tier == 'advisor-on' and not args.serve and not args.planner_release:
+        parser.error('advisor-on needs the frozen planner release')
     if args.rolling_handoff_steps < 0: parser.error('--rolling-handoff-steps must be nonnegative')
     if len(args.game)<2 or args.game[0]!='--':parser.error('Supply -- GAME_COMMAND [args]')
     if args.serve: serve(args,args.game[1:])

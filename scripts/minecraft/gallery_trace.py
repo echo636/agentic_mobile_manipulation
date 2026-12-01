@@ -26,7 +26,7 @@ def dump(path, record):
     tmp.replace(path)
 
 
-def action_sequence(server, calls, receipts, trace, timings, motors):
+def action_sequence(server, calls, receipts, trace, timings, motors, front_only=False):
     """Bind model observations to admitted actions and to motor turns inside each call."""
     admits = {r["request_id"]: r["step"] for r in server if r["kind"] == "agent_step_admitted"}
     issued = {r["call_id"]: r for r in trace if r["kind"] == "tool_call"}
@@ -47,7 +47,7 @@ def action_sequence(server, calls, receipts, trace, timings, motors):
                 raise ValueError(f"Missing selected observation in step {admits[key]}")
             def complete(images):
                 labels = [im["view"] for im in images]
-                return labels == ["window"] or (len(labels) == 4 and set(labels) == directions)
+                return labels == ["window"] or (labels == ["front"] if front_only else len(labels) == 4 and set(labels) == directions)
             if not complete(before) or not complete(after):
                 raise ValueError(f"Incomplete step observations for {key}")
             start, end = [datetime.fromisoformat(rec["at"]).timestamp() for rec in (call, reply)]
@@ -164,7 +164,8 @@ def export(run, ep, output):
     motor.sort(key=lambda m: m[0])
     assert len(events) == len(motor)
     motor_steps = {i: m[1] for i, m in zip(events, motor)}
-    admitted = action_sequence(server, calls, receipts, trace, steps, dict(zip(events, motor)))
+    admitted = action_sequence(server, calls, receipts, trace, steps, dict(zip(events, motor)),
+                               front_only=read(run / "harness/run.json").get("observation_contract") == "rgb_front_camera_v1")
     dump(root / "trace.json", dict(tool_trace=trace, steps=steps, motor=motor_steps, agent_steps=admitted, unfinished_server_calls=interrupted))
     native_page = render(ep, trace, steps, admitted, motor_steps, messages)
     temp = root / "agent_steps.next"

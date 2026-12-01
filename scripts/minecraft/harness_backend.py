@@ -85,7 +85,7 @@ class MinecraftBackend:
         with Image.open(io.BytesIO(self.sheet)) as image:
             w,h=image.width//2,image.height//2
             frames=[]
-            for i,view in enumerate(DIRECTIONS):
+            for i,view in enumerate(getattr(self, 'world_views', DIRECTIONS)):
                 x,y=(i%2)*w,(i//2)*h
                 data=io.BytesIO()
                 image.crop((x,y,x+w,y+h)).save(data,format='JPEG',quality=94)
@@ -278,3 +278,11 @@ class DirectMinecraftBackend(MinecraftBackend):
     def provenance(self):
         return dict(name='minecraft', mode='direct_player_inputs', views=[*DIRECTIONS,'window'],
                     transport='Minecraft Java 1.12.2', motor_model=None)
+
+class FrontMinecraftBackend(DirectMinecraftBackend):
+    world_views = ('front',)
+    capture_views = world_views
+    skill_directory = Path(__file__).resolve().parent / 'player_skills'
+
+    def provenance(self):
+        return {**super().provenance(), 'views': ['front', 'window']}
