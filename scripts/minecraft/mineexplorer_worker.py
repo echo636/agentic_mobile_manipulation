@@ -24,8 +24,9 @@ class Game:
         self.checker = MilestoneChecker.from_metadata(str(metadata))
         scene = json.loads(metadata.read_text())
         self.goal = scene['task_text']
+        commands = ['/gamerule sendCommandFeedback false', *scene['commands']]
         self.env = MinecraftSim(action_type='env',obs_size=[128,128],render_size=[640,360],
-                                seed=0,callbacks=[CommandsCallback(scene['commands'])])
+                                seed=0,callbacks=[CommandsCallback(commands)])
         self.closed = False
         self.steps = self.revision = 0
         self.completed = {}
