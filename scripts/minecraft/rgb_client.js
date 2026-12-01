@@ -200,6 +200,10 @@ async function main(){
   for await(const line of { [Symbol.asyncIterator]:()=>lines }){
     const action=JSON.parse(line)
     if(action.kind==='quit'){if (recorder) recorder(); bot.quit();return}
+    if(action.kind==='read_world_age'){
+      emit({worldAge:bot.time.age})
+      continue
+    }
     let error
     try {await interact(action)} catch(e){error=e.message}
     emit({...snapshot(),error})

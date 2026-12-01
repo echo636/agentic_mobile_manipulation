@@ -2369,7 +2369,7 @@ class TaskGraphSession:
             'verified_closed_enclosures_count': len(vclosed) if isinstance(vclosed, dict) else 0,
         }
 
-    def update_and_solve(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def update_and_solve(self, arguments: dict[str, Any], *, planning_clock_s: float | None = None) -> dict[str, Any]:
         if not isinstance(arguments, dict):
             raise SkillError('invalid_task_graph_input', 'Arguments must be an object.')
         if arguments.get('reset') is True:
@@ -2431,7 +2431,9 @@ class TaskGraphSession:
         compiled = compile_task_graph(
             merged_spec,
             measured_travel_s=self.measured_travel_s,
-            initial_clock_s=self.robot_clock_s,
+            # The last action receipt dates the physical start of a process.
+            # A continuously running world can advance before the next planning call.
+            initial_clock_s=max(self.robot_clock_s, planning_clock_s) if planning_clock_s is not None else self.robot_clock_s,
         )
         self.last_solution = solve_task_graph(compiled)
         return {

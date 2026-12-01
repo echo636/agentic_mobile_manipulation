@@ -123,11 +123,20 @@ def main(args):
                 if first_world_age is None: first_world_age=age
                 public['game_seconds']=max(0,age-first_world_age)/20
             if revision==0: public['instruction']=instruction
-            send(dict(observation=public,jpeg=base64.b64encode(path.read_bytes()).decode('ascii')))
-            line=sys.stdin.readline()
-            if not line: raise RuntimeError('Controller disconnected')
-            msg=json.loads(line)
-            cmd=msg['kind']
+            frame=dict(observation=public,jpeg=base64.b64encode(path.read_bytes()).decode('ascii'))
+            if revision == 0: frame['supports_player_clock']=True
+            send(frame)
+            # A planning request can read the player's public clock without capturing
+            # or replacing the last action image, changing revision, or moving the player.
+            while True:
+                line=sys.stdin.readline()
+                if not line: raise RuntimeError('Controller disconnected')
+                msg=json.loads(line)
+                cmd=msg['kind']
+                if cmd != 'read_world_age': break
+                age=apply({'kind':cmd}).get('worldAge')
+                elapsed=max(0,age-first_world_age)/20 if isinstance(age,int) and isinstance(first_world_age,int) else None
+                send({'player_clock_s':elapsed})
             with (work/'events.jsonl').open('a') as f:
                 f.write(json.dumps(dict(t=time.time(),public=public,action=msg))+'\n')
             if cmd=='abort': raise RuntimeError('Controller infrastructure error: '+msg['reason'][:200])

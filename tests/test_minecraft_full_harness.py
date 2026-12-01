@@ -9,6 +9,25 @@ from manipulation_agent.runtime.vision_harness import VisionHarness
 
 
 class PlayerContract(unittest.TestCase):
+    def test_continuous_planning_clock_preserves_process_start_receipt(self):
+        from manipulation_agent.agent.task_graph_planner import TaskGraphSession
+
+        session = TaskGraphSession()
+        session.observe_public_action('act', {}, {'ok': True, 'robot_time': {'total_s': 10}})
+        graph = dict(agent_location='oven', locations=[{'id': 'oven'}], state_vars={'ready': 0},
+                     operations=[dict(id='cook', location='oven', passive_duration_s=12,
+                                      passive_effects={'ready': 1})],
+                     goals={'predicates': {'ready': 1}})
+        update = dict(graph=graph, started_passive_operations=['cook'])
+        current = session.update_and_solve(update, planning_clock_s=25)['plan']
+        self.assertEqual(session.operations['cook']['started_at_s'], 10)
+        self.assertEqual(current['starting_clock_s'], 25)
+        self.assertEqual(current['estimated_remaining_s'], 0)
+        self.assertEqual(session.robot_clock_s, 10)
+        frozen = session.update_and_solve({})['plan']
+        self.assertEqual(frozen['starting_clock_s'], 10)
+        self.assertEqual(frozen['estimated_remaining_s'], 12)
+
     def test_catalog_and_normalization(self):
         spec=next(s for s in tool_specs('goal-tree',require_intent=True) if s['name']=='act')
         configure_player_act(spec)

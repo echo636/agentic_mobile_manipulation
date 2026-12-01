@@ -178,6 +178,7 @@ def plan_task_graph(
 ):
     session = ctx.harness.task_graph_session
     session.sync_from_state_memory(getattr(ctx.harness, 'state_memory', None))
+    read_clock = getattr(getattr(ctx.harness, 'backend', None), 'public_planning_clock', None)
     return session.update_and_solve({
         'graph': graph,
         'completed_operations': completed_operations,
@@ -185,4 +186,4 @@ def plan_task_graph(
         'remove_operations': remove_operations,
         'remove_entities': remove_entities,
         'reset': reset,
-    })
+    }, planning_clock_s=read_clock() if read_clock is not None else None)

@@ -48,10 +48,20 @@ class MinecraftBackend:
             write_json(self.directory/'validation.json',self.verdict)
             return
         self.current = row['observation']
+        if self.current['revision'] == 0:
+            self.supports_player_clock = row.get('supports_player_clock', False)
         self.sheet = base64.b64decode(row['jpeg'],validate=True)
         self.steps = max(self.steps,round(20*self.current.get('game_seconds',0)))
         self.sheet_path = self.frames/(self.current['image_ref']+'.jpg')
         self.sheet_path.write_bytes(self.sheet)
+
+    def public_planning_clock(self):
+        if not self.supports_player_clock:
+            return None
+        self.proc.stdin.write('{"kind":"read_world_age"}\n')
+        self.proc.stdin.flush()
+        reply = json.loads(self.proc.stdout.readline())
+        return reply['player_clock_s']
 
     def command(self, kind, **params):
         current = self.current
