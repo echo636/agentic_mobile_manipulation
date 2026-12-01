@@ -786,3 +786,22 @@ def test_delta_merge_state_memory_sync_and_mcp_proxy(tmp_path: Path) -> None:
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=5)
+
+
+def test_same_instant_passive_starts_preserve_additive_work():
+    # One existing batch matures at tick 10. Assigning the same scalar twice
+    # cannot help, while two additive batches genuinely yield two items.
+    for effect, goal in [('set', 1), ('add', 2)]:
+        graph = dict(agent_location='oven', locations=[{'id': 'oven'}],
+                     state_vars={'out': 0},
+                     operations=[dict(id='cook', location='oven', active_duration_s=0,
+                                      passive_duration_s=10, status='active_passive', started_at_s=0,
+                                      passive_effects=[dict(var='out', op=effect, value=1)])],
+                     goals={'predicates': [{'var': 'out', 'op': 'ge', 'value': goal}]})
+        from manipulation_agent.agent.task_graph_planner import (
+            compile_task_graph, _SearchAnalyzer, _expand_world, _initial_worlds)
+        compiled = compile_task_graph(graph)
+        _, initial, _ = _initial_worlds(compiled)[0]
+        successors = _expand_world(initial, _SearchAnalyzer(compiled))
+        pending = [len(world.passive_events) for step, world, _ in successors if step.op_id == 'cook']
+        assert pending == ([2] if effect == 'add' else [])

@@ -1409,9 +1409,19 @@ def _expand_world(
         pas_ready_s: float | None = None
         new_pas_list = list(rem_pas)
         if op.passive_duration_s > 0 and op.passive_effects:
-            pas_ready_s = t_end + op.passive_duration_s
-            new_pas_list.append(PassiveEvent(ready_at_s=pas_ready_s, op_id=oid, effects=op.passive_effects))
-            new_pas_list.sort(key=lambda x: x.ready_at_s)
+            due = t_end + op.passive_duration_s
+            new_event = PassiveEvent(ready_at_s=due, op_id=oid, effects=op.passive_effects)
+            # At one instant two adjacent identical scalar assignments have the
+            # same effect as one. A zero-duration start could enqueue them forever.
+            redundant = False
+            if t_end == world.clock_s and target_loc == world.agent_loc:
+                same_time_tail = next((ev for ev in reversed(rem_pas) if ev.ready_at_s == due), None)
+                redundant = (new_event == same_time_tail and
+                             all(e.op == 'set' and not _is_special_var(e.var) for e in op.passive_effects))
+            if not redundant:
+                pas_ready_s = due
+                new_pas_list.append(new_event)
+                new_pas_list.sort(key=lambda x: x.ready_at_s)
 
         new_exec = world.executed_once | ({oid} if not op.repeatable else frozenset())
         next_world = WorldState(
