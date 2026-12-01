@@ -12,6 +12,8 @@ import sys
 import time
 import uuid
 
+from PIL import ImageDraw
+
 from rgb_camera import gui, pick_pixel, scene
 from run_trial import Child, HERE, cuberite_world, dump
 
@@ -72,6 +74,7 @@ def main(args):
     def apply(cmd):
         player.stdin.write(json.dumps(cmd)+'\n');player.stdin.flush()
         return state()
+    direct = False
     anchor=None
     errors=(work/'player.log').open('w')
     try:
@@ -101,13 +104,20 @@ def main(args):
         feedback='Ready.'
         while True:
             window=obs['window']
-            img,picks=gui(window,args.assets) if window else scene(obs,args.assets,anchor,player_views=args.player_views)
+            img,picks=gui(window,args.assets) if window else scene(
+                obs,args.assets,anchor,player_views=args.player_views or direct,player_aim=direct)
+            if direct and not window:
+                x, y = img.width // 4, img.height // 4
+                draw = ImageDraw.Draw(img)
+                draw.line((x-5,y,x+5,y), fill='white')
+                draw.line((x,y-5,x,y+5), fill='white')
             ref=f'{revision:04d}-{uuid.uuid4().hex[:10]}'
             path=work/'frames'/(ref+'.jpg')
             img.save(path,quality=91)
             public=dict(image_ref=ref,revision=revision,view='window' if window else 'first_person',
                         inventory=obs['inventory'],feedback=feedback,walked=round(obs['walked'],2))
-            if args.player_views: public['walking_seconds']=obs['walkingTicks']/20
+            if direct: public['hotbar'] = obs['hotbar']
+            if args.player_views or direct: public['walking_seconds']=obs['walkingTicks']/20
             age=obs.get('worldAge')
             if isinstance(age,int):
                 if first_world_age is None: first_world_age=age
@@ -125,7 +135,26 @@ def main(args):
                 if msg.get('image_ref')!=ref or msg.get('revision')!=revision:
                     raise ValueError('Stale frame reference')
                 if cmd=='finish': break
-                if cmd=='target':
+                if cmd == 'enable_direct' and revision == 0:
+                    direct = True
+                    rec['control'] = 'direct'
+                    obs = apply({'kind': 'observe'})
+                elif direct:
+                    if cmd == 'gui_click':
+                        if not window: raise ValueError('Open a window before clicking a slot')
+                        slot = int(pick_pixel(picks, msg['point']))
+                        if slot < 0: raise ValueError('Click the inside of a visible slot')
+                        if msg['button'] not in ('left','right','shift_left'): raise ValueError('Unknown button')
+                        button = 'shift' if msg['button'] == 'shift_left' else msg['button']
+                        obs = apply(dict(kind='click', slot=slot, windowId=window['id'], button=button))
+                    elif cmd == 'escape' and window:
+                        obs = apply({'kind': 'close'})
+                    elif cmd == 'wait' or (not window and cmd in (
+                            'keys','mouse_move','mouse_left','mouse_right','hotbar')):
+                        obs = apply({k: v for k, v in msg.items() if k not in ('revision', 'image_ref')})
+                    else:
+                        raise ValueError('Input unavailable on this screen')
+                elif cmd=='target':
                     if window: raise ValueError('World point requires a world view')
                     target=pick_pixel(picks,msg['point']).tolist()
                     if target[0]==-32768: raise ValueError('Pixel hit sky or caption')

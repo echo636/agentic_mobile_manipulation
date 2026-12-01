@@ -109,3 +109,27 @@ class PlayerGraph(unittest.TestCase):
         session.update_and_solve(dict(graph=dict(entities=[dict(id='stock',location='shelf')])))
         session.update_and_solve(dict(graph=dict(entities=[dict(id='stock',movable=True)])))
         self.assertEqual(session.entities['stock']['location'],'shelf')
+
+
+class DirectPlayerContract(unittest.TestCase):
+    def test_world_inputs_and_gui_pixel_have_distinct_contracts(self):
+        from manipulation_agent.tools.player import configure_direct_act, player_instructions
+        import sys
+        from pathlib import Path
+        from unittest.mock import patch
+        with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts/minecraft'), *sys.path]):
+            from harness_backend import DirectMinecraftBackend
+        spec = next(s for s in tool_specs('minimal', require_intent=True) if s['name'] == 'act')
+        configure_direct_act(spec)
+        action = dict(primitive='keys', target=None, revision=0, input=dict(keys=['W','Space'],ticks=4),
+                      intent='Walk and jump')
+        validate(action,spec['inputSchema'])
+        with self.assertRaises(SkillError):
+            validate({**action, 'primitive':'operate'},spec['inputSchema'])
+        backend = object.__new__(DirectMinecraftBackend)
+        backend.validate_action_target('keys',None)
+        with self.assertRaises(SkillError):
+            backend.validate_action_target('gui_click',None)
+        text = player_instructions('minimal', planning=False, memory=False, review=False, control='direct')
+        self.assertIn('crosshair',text)
+        self.assertNotIn('Delegate',text)

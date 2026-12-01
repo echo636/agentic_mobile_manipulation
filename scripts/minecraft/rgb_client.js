@@ -56,7 +56,7 @@ function snapshot(includeVolume = true) {
   const w=bot.currentWindow
   const carried = w ? w.slots.slice(w.inventoryStart, w.inventoryEnd).filter(Boolean) : bot.inventory.items()
   const out={eye:[p.x,p.y+1.62,p.z], yaw:bot.entity.yaw, pitch:bot.entity.pitch,
-    walked:distance, walkingTicks, worldAge:bot.time.age, inventory:carried.map(s=>({name:s.name,count:s.count})),window:null}
+    walked:distance, walkingTicks, hotbar:bot.quickBarSlot+1, worldAge:bot.time.age, inventory:carried.map(s=>({name:s.name,count:s.count})),window:null}
   if (w) {
     out.window={type:w.type, start:w.inventoryStart, id:w.id,cursor,bars:w.furnaceBars,
       slots:w.slots.map(s=>s ? {name:s.name,count:s.count} : null)}
@@ -78,8 +78,74 @@ function snapshot(includeVolume = true) {
   }
   return {...out, origin,shape,palette,voxels:data.toString('base64')}
 }
+const movementKeys = new Map(Object.entries({
+  W:'forward', A:'left', S:'back', D:'right', Space:'jump', Shift:'sneak', Ctrl:'sprint'
+}))
+
+function holdTicks(ticks) {
+  if (!Number.isInteger(ticks) || ticks < 1 || ticks > 600) throw Error('Use 1 to 600 ticks per input')
+  return bot.waitForTicks(ticks)
+}
+
+async function clickCrosshair(action) {
+  const { yaw, pitch, position } = bot.entity
+  const direction = new Vec3(-Math.sin(yaw)*Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw)*Math.cos(pitch))
+  const hit = bot.world.raycast(position.offset(0,1.62,0), direction, 4.5)
+  if (action.kind === 'mouse_right') {
+    if (hit) {
+      // 1.12.2 use-on-block packet. Preserve the exact orientation and intersected face.
+      const cursor = hit.intersect.minus(hit.position)
+      bot._client.write('block_place', {location:hit.position, direction:hit.face, hand:0,
+        cursorX:cursor.x, cursorY:cursor.y, cursorZ:cursor.z})
+      bot.swingArm()
+    } else {
+      bot.activateItem()
+      await bot.waitForTicks(1)
+      bot.deactivateItem()
+    }
+    await bot.waitForTicks(4)
+    return
+  }
+  if (!hit || !bot.canDigBlock(hit)) {
+    bot.swingArm()
+    await holdTicks(action.ticks)
+    return
+  }
+  let failure
+  const digging = bot.dig(hit, 'ignore').catch(err => {failure = err})
+  let released = false
+  try {
+    await holdTicks(action.ticks)
+  } finally {
+    if (bot.targetDigBlock) {
+      released = true
+      bot.stopDigging()
+    }
+    await digging
+  }
+  if (failure && !(released && failure.message === 'Digging aborted')) throw failure
+}
+
 async function interact(action) {
-  if(action.kind==='approach' || action.kind==='use') {
+  if (action.kind === 'keys') {
+    if (!Array.isArray(action.keys) || !action.keys.length || action.keys.some(k => !movementKeys.has(k))) {
+      throw Error('Unknown movement key')
+    }
+    try {
+      for (const key of action.keys) bot.setControlState(movementKeys.get(key), true)
+      await holdTicks(action.ticks)
+    } finally { bot.clearControlStates() }
+  } else if (action.kind === 'mouse_move') {
+    if (![action.right,action.down].every(v => Number.isFinite(v) && Math.abs(v) <= 180)) throw Error('Invalid mouse delta')
+    const rad = Math.PI / 180
+    const pitch = Math.max(-Math.PI/2, Math.min(Math.PI/2, bot.entity.pitch-action.down*rad))
+    await bot.look(bot.entity.yaw-action.right*rad, pitch, true)
+  } else if (action.kind === 'mouse_left' || action.kind === 'mouse_right') {
+    await clickCrosshair(action)
+  } else if (action.kind === 'hotbar') {
+    if (!Number.isInteger(action.slot) || action.slot < 1 || action.slot > 9) throw Error('Use slots 1 to 9')
+    bot.setQuickBarSlot(action.slot-1)
+  } else if(action.kind==='approach' || action.kind==='use') {
     if(bot.currentWindow) throw Error('Close the open window before moving or using a block')
     const p=new Vec3(...action.xyz)
     const center=p.offset(.5,.5,.5)
@@ -109,7 +175,7 @@ async function interact(action) {
     if(bot.currentWindow) bot.closeWindow(bot.currentWindow)
     cursor=null
   } else if(action.kind==='wait'){
-    await bot.waitForTicks(action.ticks)
+    await holdTicks(action.ticks)
   } else if(action.kind==='look'){
     await bot.look(bot.entity.yaw + action.radians, bot.entity.pitch, false)
   } else if(action.kind==='walk'){

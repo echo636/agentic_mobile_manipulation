@@ -78,7 +78,7 @@ PYTHONPATH="$PWD/src" python3 -B scripts/minecraft/rgb_policy.py --planning task
 
 ## 使用机器人项目的原生 Harness
 
-`run_harness.py` 是三组对照的统一入口。它启动项目已有的 `VisionHarness`、桥接服务、FastMCP 和原生模型控制器。Minecraft 适配器负责观测、局部动作和独立计分。大脑用 GPT-6.2-Sol，每个有效的点选用新的 GPT-6-Astra 会话执行一次局部委派，同一委派可连续做多个动作。两者使用已有的 YYF 配置。
+`run_harness.py` 是三组对照的统一入口。它启动项目已有的 `VisionHarness`、桥接服务、FastMCP 和原生模型控制器。Minecraft 适配器负责观测、局部动作和独立计分。默认 `--control direct` 让 GPT-6.2-Sol 自己发玩家输入。每次按键、相对鼠标转向、准星操作或容器槽位点击都会生成一个 Agent Step 并返回新画面。模型看到四向 RGB，前向画面准星与玩家实际俯仰一致；开箱后看到整张容器界面。WASD 相对于玩家当前朝向，按键以游戏刻为时长，GUI 点击使用当前帧上的归一化像素。输入通过 Mineflayer 发给 Cuberite，无桌面客户端或操作系统键鼠注入。原有委派实验用 `--control motor` 重现，以下表格和点选回执描述对应历史委派模式。两个控制条件分别统计。
 
 | `--tier` | 大脑可用的机制 |
 |---|---|
@@ -96,7 +96,7 @@ MC_CASE=corridor
 MC_TIER=ab
 MC_ID="${MC_CASE}-${MC_TIER}-01"
 MC_RELEASE="$MC_SOURCE" PYTHONPATH="$PWD/src" "$MC_CONTROLLER_PYTHON" -B \
-  scripts/minecraft/run_harness.py --output "$MC_WORK/$MC_ID-controller" --tier "$MC_TIER" -- \
+  scripts/minecraft/run_harness.py --output "$MC_WORK/$MC_ID-controller" --tier "$MC_TIER" --control motor -- \
   bwrap --die-with-parent --unshare-net --bind / / --dev /dev --proc /proc -- \
   env NODE_PATH="$MC_WORK/runtime/node_modules" OPENBLAS_NUM_THREADS=1 \
   "$MC_GAME_PYTHON" -B scripts/minecraft/rgb_game.py --player-views \

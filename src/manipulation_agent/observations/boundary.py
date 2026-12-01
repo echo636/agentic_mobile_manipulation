@@ -35,6 +35,7 @@ def labeled_rgb_images(observation, reference_image=None):
 
 
 ERROR_MESSAGES = {
+    "player_input_rejected": "The player input could not be applied. Inspect the last player receipt and current screen.",
     "arm_blocked":"The arm agent could not complete this operation from the current pose. Inspect RGB.",
     "arm_unconfirmed":"Gripper feedback did not confirm the arm agent's reported grasp or release.",
     "arm_client_error":"The arm model session failed to return a command. Inspect the latest RGB.",

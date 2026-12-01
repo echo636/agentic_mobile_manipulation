@@ -229,6 +229,7 @@ def main(argv=None, *, allow_client=False):
     if allow_client:
         p.add_argument('--client', choices=['codex', 'opencode', 'kimi', 'claude', 'agy'], default='codex')
         p.add_argument('--probe', action='store_true', help='Report installed CLI capabilities; does not call a model')
+    p.add_argument("--minecraft-control", choices=("direct", "motor"), default="direct")
     p.add_argument("--environment",choices=("robot","minecraft"),default="robot")
     p.add_argument("--model", default='gpt-6.1-sol')
     p.add_argument("--instruction", required=not probing)
@@ -346,10 +347,11 @@ def main(argv=None, *, allow_client=False):
                          planning_mode=args.planning_mode, arm_executor=args.arm_executor,
                          astra_control_scope=args.astra_control_scope)
     if args.environment == 'minecraft':
-        from manipulation_agent.tools.player import configure_player_act, player_instructions
-        configure_player_act(next(t for t in catalog if t['name']=='act'))
+        from manipulation_agent.tools.player import configure_direct_act, configure_player_act, player_instructions
+        configure = configure_direct_act if args.minecraft_control == 'direct' else configure_player_act
+        configure(next(t for t in catalog if t['name']=='act'))
         instructions = player_instructions(args.agent_profile, planning=args.planning_mode=='task_graph',
-            memory=args.state_memory=='on', review=args.rgb_reference_review)
+            memory=args.state_memory=='on', review=args.rgb_reference_review, control=args.minecraft_control)
     raw_mcp_args = json.loads(args.mcp_args_json)
     if isinstance(raw_mcp_args, list) and (
         'manipulation_agent.mcp_server' in raw_mcp_args
@@ -424,7 +426,8 @@ def main(argv=None, *, allow_client=False):
                 "client_version": capability.version, "client_capability": asdict(capability)}
     if args.environment == 'minecraft':
         metadata.update(environment='minecraft',arm_executor=None,astra_control_scope=None,
-                        player_executor='independent_visual_motor_session',motor_rgb_views=['front','back','left','right','window'])
+                        player_executor=args.minecraft_control,
+                        motor_rgb_views=[] if args.minecraft_control=='direct' else ['front','back','left','right','window'])
     if planner_config is not None:
         metadata['planning_subagent'] = planner_config
     if project.client_storage is not None:

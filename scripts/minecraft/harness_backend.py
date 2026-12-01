@@ -13,7 +13,7 @@ from PIL import Image
 from manipulation_agent.contracts import SkillError
 from manipulation_agent.observations.rig import DIRECTIONS
 from manipulation_agent.records import now, write_json
-from manipulation_agent.tools.player import configure_player_act
+from manipulation_agent.tools.player import DIRECT_INPUTS, configure_direct_act, configure_player_act
 from rgb_policy import MOTOR, MOTOR_MODEL, MOTOR_SCHEMA, Session
 
 
@@ -91,6 +91,7 @@ class MinecraftBackend:
     def public_player_feedback(self, name):
         feedback={'inventory':self.current['inventory'],'walked_blocks':self.current['walked'],
                   'game_seconds':self.current.get('game_seconds')}
+        if 'hotbar' in self.current: feedback['selected_hotbar_slot'] = self.current['hotbar']
         if self.last_receipt: feedback['last_operation']=self.last_receipt
         result={'player':feedback}
         if self.last_evidence and name=='act':
@@ -207,3 +208,57 @@ class MinecraftBackend:
             except subprocess.TimeoutExpired: self.proc.terminate();self.proc.wait()
             self.proc.stdout.close()
             self.log.close()
+
+
+class DirectMinecraftBackend(MinecraftBackend):
+    """Translate a brain input to player controls and return the next screen."""
+    configure_action_tool = staticmethod(configure_direct_act)
+
+    def __init__(self, directory, game_argv):
+        super().__init__(directory, game_argv)
+        try:
+            self.command('enable_direct')
+            if self.current['feedback'] != 'enable_direct completed':
+                raise RuntimeError('Game did not enable direct player controls')
+        except BaseException:
+            self.close()
+            raise
+
+    def observe(self):
+        ref = self.current['image_ref']
+        if self.current['view'] == 'first_person':
+            return super().observe()
+        view = 'window'
+        with Image.open(io.BytesIO(self.sheet)) as screen:
+            image = self.store_view(ref, view, screen.size, self.sheet)
+        return dict(observation_mode='rgb_only', images=[image])
+
+    def validate_action_target(self, primitive, target):
+        if (primitive == 'gui_click') != (target is not None):
+            raise SkillError('invalid_target', 'Select a current slot pixel for gui_click. Other inputs take null.')
+
+    def execute_visual(self, primitive, target, max_steps, **options):
+        params = options.get('player_input', {})
+        if primitive == 'look':
+            primitive = 'mouse_move'
+            params = dict(right=-options['yaw_degrees'], down=0)
+        if primitive not in DIRECT_INPUTS or set(params) != set(DIRECT_INPUTS[primitive]):
+            raise SkillError('invalid_arguments', 'Check the required parameters for this player input.')
+        start = self.current
+        params = dict(params)
+        if target is not None:
+            params['point'] = target['point']
+        self.command(primitive, **params)
+        feedback = self.current['feedback']
+        ok = feedback == primitive + ' completed'
+        self.last_receipt = dict(status='applied' if ok else 'rejected', report=feedback,
+                                 controls_sent={primitive: 1},
+                                 walked_blocks=round(self.current['walked'] - start['walked'], 3))
+        self.record_motion(start['game_seconds'], start['walking_seconds'])
+        if not ok:
+            raise SkillError('player_input_rejected', feedback)
+        return {}
+
+    def provenance(self):
+        return dict(name='minecraft', mode='direct_player_inputs', views=[*DIRECTIONS,'window'],
+                    transport='Minecraft Java 1.12.2', motor_model=None)

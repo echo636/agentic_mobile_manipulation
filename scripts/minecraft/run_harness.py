@@ -11,7 +11,7 @@ from manipulation_agent.records import Recorder
 from manipulation_agent.runtime.vision_harness import VisionHarness
 from manipulation_agent.tools.intent import supervisor_finish_arguments
 from manipulation_agent.transport import bridge
-from harness_backend import MinecraftBackend
+from harness_backend import DirectMinecraftBackend, MinecraftBackend
 
 HERE = Path(__file__).resolve()
 REPO = HERE.parents[2]
@@ -19,10 +19,12 @@ REPO = HERE.parents[2]
 
 def serve(args, game):
     full = args.tier != 'minimal'
-    backend = MinecraftBackend(args.output/'game',game)
+    direct = args.control == 'direct'
+    backend_type = DirectMinecraftBackend if direct else MinecraftBackend
+    backend = backend_type(args.output/'game',game)
     try:
         config = dict(task='minecraft_workshop',instruction=backend.instruction,tier=args.tier,
-                      source=os.environ.get('MC_RELEASE'),model='gpt-6.2-sol',motor='gpt-6-astra')
+                      source=os.environ.get('MC_RELEASE'),model='gpt-6.2-sol',player_executor=args.control, motor=None if direct else 'gpt-6-astra')
         recorder = Recorder(args.output/'harness',config)
         harness = VisionHarness(backend,recorder,Budget(wall_seconds=None),unbounded_episode=True,
             profile='goal-tree' if full else 'minimal',goal_skill='tree' if full else 'none',
@@ -37,7 +39,7 @@ def episode(args, game):
     root = args.output.resolve()
     root.mkdir(parents=True,exist_ok=False)
     env={**os.environ,'MAS_CLIENT_STATE_ROOT':str(root/'model_state')}
-    service_cmd=[sys.executable,'-B',str(HERE),'--serve','--output',str(root),'--tier',args.tier,'--',*game]
+    service_cmd=[sys.executable,'-B',str(HERE),'--serve','--control',args.control,'--output',str(root),'--tier',args.tier,'--',*game]
     with (root/'service.log').open('w') as errors:
         service=subprocess.Popen(service_cmd,stdout=subprocess.PIPE,stderr=errors,text=True,env=env)
         url=None
@@ -52,7 +54,7 @@ def episode(args, game):
             mcp=['-m','manipulation_agent.mcp_server','--bridge',url,'--max-inline-image-bytes','20000']
             if full:
                 mcp+=['--click-echo','on','--finish-guard','unbounded','--guard-state',str(root/'guard.json')]
-            cmd=[sys.executable,'-B',str(REPO/'scripts/run_model_controller.py'),'--environment','minecraft',
+            cmd=[sys.executable,'-B',str(REPO/'scripts/run_model_controller.py'),'--environment','minecraft','--minecraft-control',args.control,
                  '--model','gpt-6.2-sol','--model-provider-profile','yyf','--reasoning-effort','low',
                  '--instruction',record['config']['instruction'],'--agent-profile','goal-tree' if full else 'minimal',
                  '--goal-skill','tree' if full else 'none','--state-memory','on' if full else 'off',
@@ -84,6 +86,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--serve',action='store_true',help=argparse.SUPPRESS)
     parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--control',choices=('direct','motor'),default='direct')
     parser.add_argument('--tier',choices=('minimal','a','ab'),required=True)
     parser.add_argument('game',nargs=argparse.REMAINDER)
     args=parser.parse_args()

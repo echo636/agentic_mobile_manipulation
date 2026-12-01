@@ -43,7 +43,7 @@ def rays(dx,dz,pitch=None):
 DIRECTIONS=[rays(*d) for _,d in VIEWS]
 
 
-def scene(obs,root,anchor,*,player_views=False,recorded_front=False):
+def scene(obs,root,anchor,*,player_views=False,recorded_front=False,player_aim=False):
     volume=np.frombuffer(base64.b64decode(obs["voxels"]),np.uint8).reshape(obs["shape"])
     origin=np.array(obs["origin"])
     bounds=np.array(volume.shape)
@@ -61,6 +61,8 @@ def scene(obs,root,anchor,*,player_views=False,recorded_front=False):
         heading=obs['yaw']
         angles=[heading + offset for offset in (0,np.pi,np.pi/2,-np.pi/2)]
         directions=[rays(-np.sin(a),-np.cos(a)) for a in angles]
+        if player_aim:
+            directions[0] = rays(-np.sin(heading), -np.cos(heading), obs['pitch'])
         compass=('N','NW','W','SW','S','SE','E','NE')
         labels=[f'{view} {compass[round(a/(np.pi/4))%8]}' for view,a in
                 zip(('front','back','left','right'),angles)]

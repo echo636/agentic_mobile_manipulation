@@ -482,7 +482,9 @@ class VisionHarness:
         if self.legacy_limits_active and (
                 self.actions>=self.budget.max_actions or self.backend.steps>=self.budget.max_sim_steps):
             raise SkillError('budget_exhausted','Action/step budget exhausted')
-        if primitive == 'release':
+        if hasattr(self.backend, 'validate_action_target'):
+            self.backend.validate_action_target(primitive, target)
+        elif primitive == 'release':
             if target is not None and getattr(self.backend, 'astra_control_scope', None) != 'whole-body':
                 raise SkillError('invalid_target','Use a null target for release')
         elif (target is None and primitive in HELD_TARGET_PRIMITIVES
