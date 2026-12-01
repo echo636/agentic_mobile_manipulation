@@ -116,14 +116,28 @@
     }
   }
 
+  const shownProposals = new Set();
   for (const entry of entries) {
     const call = calls.get(entry.call_id);
     const tool = entry.tool || call?.tool;
-    if (entry.kind !== 'tool_result' || !['plan_task', 'update_plan'].includes(tool)) continue;
-    let plan = entry.structured_content;
+    if (entry.kind !== 'tool_result') continue;
+    const planningTool = tool === 'plan_task' || tool === 'update_plan';
+    let plan = planningTool ? entry.structured_content : null;
+    let background = null;
     for (const text of entry.text_blocks || []) {
-      try { const value = JSON.parse(text); if (Array.isArray(value?.nodes) || Array.isArray(value?.remaining)) { plan = value; break; } } catch {}
+      if (!planningTool && !text.includes('"background_advice"')) continue;
+      try {
+        const value = JSON.parse(text);
+        const ticket = value?.background_advice || (tool === 'plan_task' ? value : null);
+        if (ticket?.status === 'ready' && Array.isArray(ticket.proposal?.nodes)) {
+          background = ticket;
+          plan = {...ticket.proposal, progress: '顾问基于观测 '+ticket.source_revision+' 提议，执行大脑在观测 '+ticket.current_revision+' 收到。'};
+          break;
+        }
+        if (planningTool && (Array.isArray(value?.nodes) || Array.isArray(value?.remaining))) { plan = value; break; }
+      } catch {}
     }
+    if (background && shownProposals.has(background.id)) continue;
     if (tool === 'update_plan' && Array.isArray(plan?.remaining)) {
       let args = call?.arguments || {};
       if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
@@ -142,7 +156,8 @@
     card.insertBefore(panel, original || null);
     drawPlan(panel, plan, number);
     plans.push(panel);
-    if (tool === 'plan_task') consultations.push(panel);
+    if (background) shownProposals.add(background.id);
+    if (background || tool === 'plan_task') consultations.push(panel);
   }
   if (!plans.length) return;
   const jump = node('select', null, 'sp-jump');

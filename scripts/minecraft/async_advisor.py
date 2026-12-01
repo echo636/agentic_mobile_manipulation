@@ -110,11 +110,21 @@ class BackgroundAdvice:
             msg['proposal'] = self.proposal
         return msg
 
+    def mark_delivered(self, tool):
+        if not self.notified:
+            self.event('advisor_delivered', id=self.ticket['id'], revision=self.revision, tool=tool)
+            self.notified = True
+
+    def allows_action(self):
+        return self.live.plan is None or self.ticket is not None or self.live.selected_work_ready()
+
     def start(self, progress, refresh=False):
         self.poll()
         if self.closed or self.revision is None:
             return {'ok': False, 'error': 'Initialize an open episode before requesting advice.'}
         if self.ticket and (self.ticket['status']=='pending' or self.ticket['status']=='ready' and not refresh):
+            if self.ticket['status'] == 'ready':
+                self.mark_delivered('plan_task')
             return {'ok': True, **self.message()}
         live = self.live
         ticket = dict(id=uuid4().hex, status='pending', source_revision=self.revision,
@@ -183,8 +193,7 @@ class BackgroundAdvice:
             reply = reply.model_copy(update={'content':[*reply.content, block({'plan_execution':context})]})
         self.poll()
         if self.ticket and self.ticket['status'] in ('ready','failed') and not self.notified:
-            self.notified = True
-            self.event('advisor_delivered', id=self.ticket['id'], revision=self.revision, tool=name)
+            self.mark_delivered(name)
             return reply.model_copy(update={'content':[*reply.content, block({'background_advice':self.message()})]})
         return reply
 
@@ -232,7 +241,7 @@ async def serve(config):
                         return [block(advice.start(**args))]
                     if name == 'update_plan':
                         return [block(advice.update(**args))]
-                    if name in ('act','look') and advice.live.plan and not advice.live.selected_work_ready():
+                    if name in ('act','look') and not advice.allows_action():
                         return [block({'ok':False,'error':'Select a ready node in the current graph with update_plan.'})]
                     reply = await session.call_tool(name,args)
                     return advice.receipt(name,args,reply)
