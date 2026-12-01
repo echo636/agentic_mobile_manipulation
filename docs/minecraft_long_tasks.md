@@ -94,3 +94,7 @@
 湖畔工坊在第 18 次与第 19 次输入之间遇到模型服务容量限制。两次动作回执相隔 341.38 秒，只推进一个游戏步。顾问原请求耗时 145.67 秒，产生完整提案到第 19 次输入的回执又经过 283.56 秒，大脑再过 358.52 秒才完成提案核对。本实现后台生成计划，在大脑有工具交互时送达，随后还需要大脑的一次判断才能采用。三段时延应分列，服务排队同时记录。这局截至各时刻的阶段与分数保存在本机批次的 `validation.json`、`me_summary.json` 和逐步回放中，单独报告加测结果。
 
 原始数据位置为 V05 的 `operations_spool/minecraft_published_long_20261201`。其中 `pc_design.json`、`pc_test_design.json`、`me_design.json` 和 `me_extra_design.json` 给出选题、版本和源码校验，`matched_controls.json` 给出三对结果和初始画面校验，`journal.jsonl` 记录每次启动及排除原因。每局的 `brain/planner/events.jsonl` 可核对提案的提交、投递和采纳，`server-judge_trace.jsonl` 仅供离线核对。复查 3D 时用 `scripts/minecraft/mineexplorer_worker.py` 在作者镜像内运行原生引擎与裁判，对无聊天目标的实例可用 `--hide-chat-overlay`。大脑通过 `manipulation_agent.tools.mineexplorer` 操作单一连续世界。
+
+### MineExplorer 规划顾问开关对照
+
+后续批次给 0069、0059、0029 的开启组分别匹配关闭组。0022 早先因模型服务中断，另设新的关闭和开启回合。每次只运行一个世界，沿用相同的公开指令、玩家模型、种子、动作接口、场景布置、出生判据和评分器。保存首帧原图、哈希和画面差异，区分界面动画与场景变化。进度页并列展示两组得分、输入次数、原生游戏步、控制器墙钟和逐步回放；结构化数据另列双方共同里程碑的首次达成步数。每个条件各一次，服务中断单列。[MineExplorer 对照与逐步回放](http://10.76.5.241:18872/mineexplorer-pairs/) · [逐对结果](http://10.76.5.241:18872/mineexplorer-pairs/results.json)
