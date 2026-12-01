@@ -57,7 +57,7 @@ Work autonomously through the whole instruction in this episode; nobody reads yo
 '''
 
 STATE_MEMORY_INSTRUCTION = '''
-Each tool response includes state_memory summarizing visited locations, measured point-to-point travel times, current hand state, enclosure open/closed states, and verified placements from earlier steps. Consult state_memory across long horizons instead of revisiting or reopening already-verified closed enclosures unless modifying their contents.
+Each tool response includes state_memory summarizing visited locations, measured point-to-point travel times, current hand state, enclosure open/closed states, and verified placements from earlier steps. Consult state_memory across long horizons instead of revisiting or reopening already-verified closed enclosures unless modifying their contents. You may pass optional short item_label / target_label on act calls so state_memory records your own readable names for items, containers, and surfaces.
 '''
 
 

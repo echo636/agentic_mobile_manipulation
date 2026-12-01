@@ -45,6 +45,95 @@ PLACEMENT_STATUS_MAP = {
 MACRO_TRAVEL_METERS = 1.5
 MACRO_TRAVEL_SECONDS = 3.5
 SAME_VIEW_CONTAINER_RADIUS = 0.25
+# 2026-11-21 container matching by lines of sight (coordinator 09:34 / 09:58; offline replay sec20/container_match).
+# A click is a line of sight: start = the robot's odometry stance when the clicked image was taken, direction = its
+# odometry heading + the camera's yaw + the click's horizontal angle in the image. A record keeps all its lines of
+# sight; a new click is the same container if it agrees with every one of them: stances within NEAR_STANCE_M ->
+# headings within SAME_CONTAINER_HEADING_DEG and |dy| <= 0.25; stances further apart -> the lines cross
+# RAY_MIN_M..RAY_MAX_M in front of both at CROSS_MIN_ANGLE_DEG or more, or nearly coincide (COLLINEAR_ACCEPT).
+# Fallback only for close / place_inside / take out (the container is open now): the one open record here or within
+# OPEN_FALLBACK_RADIUS_M; for close, when several are open, the one whose lines of sight loosely agree (45 deg at one
+# stance, any crossing 0.2-4 m). open has no fallback. Without odometry: the old same-view rule. Odometry never reaches the
+# model (the proxy strips _private_odometry).
+SAME_CONTAINER_HEADING_DEG = 12.0
+VIEW_YAW_DEG = {'front': 0.0, 'back': 180.0, 'left': 90.0, 'right': -90.0}
+HALF_HFOV_TAN = 1.0   # 90-degree horizontal field of view (focal 10, aperture 20)
+NEAR_STANCE_M = 0.5            # two clicks from stances this close: compare headings (and click y)
+RAY_MIN_M, RAY_MAX_M = 0.3, 3.0  # stances further apart: the lines of sight must cross this far in front of both
+OPEN_FALLBACK_RADIUS_M = 3.0   # close / place_inside fallback: the one open record here or within this distance
+CROSS_MIN_ANGLE_DEG = 30.0     # lines of sight from different stances must meet at least at this angle
+RAYS_MUST_ALL_AGREE = True     # a new click must agree with every line of sight of the record (else: any)
+RAYS_RECENT = 0                # if > 0: only the record's most recent lines of sight are compared
+OPEN_FALLBACK_LATEST = False   # several open records nearby: the one operated most recently
+OPEN_FALLBACK_LOOSE = True     # several open records nearby: the one whose lines of sight loosely agree (best score)
+LOOSE_FOR = ('close',)         # which actions may use the loose choice (coordinator 10:17, candidate (a))
+COLLINEAR_ACCEPT = True        # shallow-angle lines of sight that nearly coincide (each stance <= NEAR_STANCE_M off
+                               # the other line, same direction) are the same thing
+PRIVATE_ODOMETRY_KEY = '_private_odometry'   # bridge -> memory only; the proxy removes it before the model
+
+
+def _click_heading(obs_heading, view, point):
+    if obs_heading is None or view not in VIEW_YAW_DEG or not point:
+        return None
+    offset = -math.degrees(math.atan((2.0 * float(point[0]) - 1.0) * HALF_HFOV_TAN))
+    return (float(obs_heading) + VIEW_YAW_DEG[view] + offset) % 360.0
+
+
+def _heading_gap(a, b):
+    return abs((float(a) - float(b) + 180.0) % 360.0 - 180.0)
+
+
+def _rays_loose(a, b):
+    """Looser agreement for choosing among open records: 45 deg at one stance, any crossing 0.2-4 m."""
+    if a is None or b is None:
+        return None
+    ax, ay = a['xy']; bx, by = b['xy']
+    gap = _heading_gap(a['heading'], b['heading'])
+    if math.dist((ax, ay), (bx, by)) <= NEAR_STANCE_M:
+        return gap / 45.0 if gap <= 45.0 else None
+    d1 = (math.cos(math.radians(a['heading'])), math.sin(math.radians(a['heading'])))
+    d2 = (math.cos(math.radians(b['heading'])), math.sin(math.radians(b['heading'])))
+    den = d1[0] * d2[1] - d1[1] * d2[0]
+    wx, wy = bx - ax, by - ay
+    if abs(den) < 1e-3:
+        lateral = abs(wx * d1[1] - wy * d1[0])
+        return 1.0 + lateral if gap <= 45.0 and lateral <= 0.5 else None
+    t = (wx * d2[1] - wy * d2[0]) / den
+    u = (wx * d1[1] - wy * d1[0]) / den
+    return 1.0 + abs(t - u) / 4.0 if 0.2 <= t <= 4.0 and 0.2 <= u <= 4.0 else None
+
+
+def _rays_agree(a, b):
+    """Two lines of sight {'xy', 'heading', 'y'} on one container? -> a score (lower = better) or None."""
+    if a is None or b is None:
+        return None
+    ax, ay = a['xy']; bx, by = b['xy']
+    gap = _heading_gap(a['heading'], b['heading'])
+    if math.dist((ax, ay), (bx, by)) <= NEAR_STANCE_M:
+        if gap > SAME_CONTAINER_HEADING_DEG:
+            return None
+        if a.get('y') is not None and b.get('y') is not None and abs(a['y'] - b['y']) > SAME_VIEW_CONTAINER_RADIUS:
+            return None
+        return gap / SAME_CONTAINER_HEADING_DEG
+    d1 = (math.cos(math.radians(a['heading'])), math.sin(math.radians(a['heading'])))
+    d2 = (math.cos(math.radians(b['heading'])), math.sin(math.radians(b['heading'])))
+    den = d1[0] * d2[1] - d1[1] * d2[0]
+    wx, wy = bx - ax, by - ay
+    if abs(den) < math.sin(math.radians(max(5.0, CROSS_MIN_ANGLE_DEG))) and gap > 5.0:
+        if COLLINEAR_ACCEPT and gap <= SAME_CONTAINER_HEADING_DEG:
+            off_a = abs(wx * d1[1] - wy * d1[0]); off_b = abs(wx * d2[1] - wy * d2[0])
+            if off_a <= NEAR_STANCE_M and off_b <= NEAR_STANCE_M:
+                return 1.0 + max(off_a, off_b)
+        return None
+    if abs(den) < math.sin(math.radians(5)):
+        # (anti)parallel: the same thing only when both look the same way along one line (stepped back / forward)
+        lateral = abs(wx * d1[1] - wy * d1[0])
+        return 1.0 + lateral if gap <= SAME_CONTAINER_HEADING_DEG and lateral <= NEAR_STANCE_M else None
+    t = (wx * d2[1] - wy * d2[0]) / den      # distance along a's line of sight
+    u = (wx * d1[1] - wy * d1[0]) / den      # distance along b's line of sight
+    if RAY_MIN_M <= t <= RAY_MAX_M and RAY_MIN_M <= u <= RAY_MAX_M:
+        return 1.0 + abs(t - u) / RAY_MAX_M
+    return None
 IMAGE_BLOCK_TYPES = frozenset({'input_image', 'image', 'image_url'})
 OMITTED_IMAGE_PLACEHOLDER = '[omitted historical RGB frame; state retained in StateMemory]'
 
@@ -118,9 +207,66 @@ def _is_image_part(node: Any) -> bool:
 
 
 
-def _placed_by_robot(info):
+LABEL_MAX = 40
+STATE_MEMORY_LABEL_KEYS = ('item_label', 'target_label')
+STATE_MEMORY_LABEL_TEXT = (
+    ' Optional item_label and target_label (short text up to 40 characters, or null) attach your own '
+    'readable names for the item or target container/surface in state_memory.'
+)
+
+
+def state_memory_catalog(catalog, *, enabled: bool = False):
+    """Proxy-side catalog transform for --state-memory on: expose optional item_label / target_label on act."""
+    if not enabled:
+        return catalog
+    out = []
+    for spec in catalog:
+        spec = copy.deepcopy(spec)
+        if spec.get('name') == 'act':
+            props = spec.get('inputSchema', {}).get('properties', {})
+            if 'item_label' not in props:
+                props['item_label'] = {
+                    'type': ['string', 'null'],
+                    'maxLength': LABEL_MAX,
+                    'description': 'Optional short label you choose for the manipulated item in state_memory (or null).',
+                }
+            if 'target_label' not in props:
+                props['target_label'] = {
+                    'type': ['string', 'null'],
+                    'maxLength': LABEL_MAX,
+                    'description': 'Optional short label you choose for the target container, surface, or unit in state_memory (or null).',
+                }
+            if STATE_MEMORY_LABEL_TEXT not in spec.get('description', ''):
+                spec['description'] = spec.get('description', '') + STATE_MEMORY_LABEL_TEXT
+        out.append(spec)
+    return out
+
+
+def _is_anonymous_id(value: Any, prefix: str) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(rf'{prefix}_\d+', value))
+
+
+def _format_entity_id(entity_id: str, info: dict[str, Any] | None) -> str:
+    label = (info or {}).get('label')
+    if isinstance(label, str) and label and label != entity_id:
+        return f'{entity_id}({label})'
+    return entity_id
+
+
+def _placed_by_robot(info, object_states: dict[str, dict[str, Any]] | None = None):
     """Memory only counts items the robot itself placed inside; it never observes other contents."""
-    n = len(info.get('items_inside') or [])
+    items = info.get('items_inside') or []
+    n = len(items)
+    named = []
+    for oid in items:
+        obj = (object_states or {}).get(oid) if isinstance(object_states, dict) else None
+        lbl = (obj or {}).get('label')
+        if isinstance(lbl, str) and lbl:
+            named.append(lbl)
+        elif not _is_anonymous_id(oid, 'item'):
+            named.append(str(oid))
+    if named:
+        return f"robot placed {n} item(s) inside ({', '.join(named[:4])}); other contents not tracked"
     return f"robot placed {n} item(s) inside; other contents not tracked"
 
 class StateMemory:
@@ -149,6 +295,9 @@ class StateMemory:
             }
         }
         self.travel_records: dict[str, dict[str, Any]] = {}
+        # Harness option --place-travel (h6_vista_v4, default off): public_view lists the measured travel from the
+        # current location to each listed place (shortest path over the robot's own measured travel receipts).
+        self.show_place_travel: bool = False
         self.hand_holding: dict[str, Any] = {
             'status': 'empty',
             'item': None,
@@ -309,6 +458,45 @@ class StateMemory:
             })
         return edges
 
+    def travel_from(self, src: str) -> dict[str, tuple[float, float]]:
+        """Shortest measured (seconds, meters) from `src` to every location reachable over measured travel edges."""
+        import heapq
+        adj: dict[str, list[tuple[str, float, float]]] = {}
+        for rec in self.travel_records.values():
+            adj.setdefault(rec['from_location'], []).append(
+                (rec['to_location'], float(rec['seconds']), float(rec['meters'])))
+        best: dict[str, tuple[float, float]] = {src: (0.0, 0.0)}
+        heap: list[tuple[float, float, str]] = [(0.0, 0.0, src)]
+        while heap:
+            sec, met, u = heapq.heappop(heap)
+            if (sec, met) > best.get(u, (math.inf, math.inf)):
+                continue
+            for v, ds, dm in adj.get(u, []):
+                cand = (sec + ds, met + dm)
+                if cand < best.get(v, (math.inf, math.inf)):
+                    best[v] = cand
+                    heapq.heappush(heap, (cand[0], cand[1], v))
+        return best
+
+    def _listed_places(self) -> list[dict[str, Any]]:
+        locs = list(self.visited_locations.values())
+        return [r for r in locs[:-6] if r.get('name')] + locs[-6:]
+
+    def place_travel_view(self) -> dict[str, str]:
+        """{place: '~24 m / ~65 s' | 'here' | 'not measured'} for the places listed in the summary."""
+        best = self.travel_from(self.current_location)
+        out: dict[str, str] = {}
+        for r in self._listed_places():
+            key = r.get('name') or r['id']
+            if r['id'] == self.current_location:
+                out[key] = 'here'
+            elif r['id'] in best:
+                sec, met = best[r['id']]
+                out[key] = f'~{met:.0f} m / ~{sec:.0f} s'
+            else:
+                out[key] = 'not measured'
+        return out
+
     def travel_cost_matrix(self, default_unobserved_s: float | None = None) -> dict[str, dict[str, float]]:
         locs = list(self.visited_locations.keys())
         n = len(locs)
@@ -409,6 +597,61 @@ class StateMemory:
         self._loc_seq += 1
         return f'loc_{self._loc_seq}'
 
+    # ------------------------------------------------------------------
+    # Harness options --place-names / --place-return (2026-11-21, default off). Names come only from the model.
+    # ------------------------------------------------------------------
+    @staticmethod
+    def place_key(name: Any) -> str | None:
+        if not isinstance(name, str):
+            return None
+        words = name.strip().lower().split()
+        while words and words[0] in ('a', 'an', 'the'):
+            words = words[1:]
+        return ' '.join(words) or None
+
+    def named_places(self) -> dict[str, str]:
+        return {info['name']: loc for loc, info in self.visited_locations.items() if info.get('name')}
+
+    def location_for_name(self, name: Any) -> str | None:
+        key = self.place_key(name)
+        if key is None:
+            return None
+        for loc, info in self.visited_locations.items():
+            if info.get('name') and self.place_key(info['name']) == key:
+                return loc
+        return None
+
+    def name_location(self, loc_id: str, name: str) -> dict[str, Any]:
+        """Bind `name` to `loc_id`; one name per location and one location per name (latest wins)."""
+        entry = self.visited_locations.get(loc_id)
+        if entry is None:
+            return {'ignored': True, 'message': f'No location {loc_id} to name.'}
+        clean = ' '.join(name.strip().split())
+        note: dict[str, Any] = {'location': loc_id, 'name': clean}
+        previous_owner = self.location_for_name(clean)
+        if previous_owner is not None and previous_owner != loc_id:
+            self.visited_locations[previous_owner].pop('name', None)
+            note['message'] = f"name '{clean}' moved from {previous_owner} to {loc_id}"
+        old = entry.get('name')
+        if old and self.place_key(old) != self.place_key(clean):
+            note['message'] = f"{loc_id} renamed '{old}' -> '{clean}'"
+        entry['name'] = clean
+        note.setdefault('message', f"{loc_id} is now named '{clean}'")
+        self._persist()
+        return note
+
+    def resolve_place(self, place: Any) -> tuple[str, int] | None:
+        """A model-given place (a name or a loc id) -> (loc id, observation revision of its latest visit)."""
+        if not isinstance(place, str) or not place.strip():
+            return None
+        loc = self.location_for_name(place)
+        if loc is None and place.strip() in self.visited_locations:
+            loc = place.strip()
+        if loc is None:
+            return None
+        revision = self.visited_locations[loc].get('last_revision')
+        return (loc, int(revision)) if isinstance(revision, int) else None
+
     def _touch_location(self, loc_id: str, step: int, revision: int, image_refs: list[str], hint: str | None = None) -> None:
         entry = self.visited_locations.get(loc_id)
         if entry is None:
@@ -432,6 +675,15 @@ class StateMemory:
                 entry['hint'] = hint
         self.current_location = loc_id
 
+    def has_custom_labels(self) -> bool:
+        for oid, info in self.object_states.items():
+            if info.get('label') or not _is_anonymous_id(oid, 'item'):
+                return True
+        for cid, info in self.container_states.items():
+            if info.get('label') or not _is_anonymous_id(cid, 'container'):
+                return True
+        return False
+
     def _match_or_create_container(
         self,
         arguments: dict[str, Any],
@@ -443,66 +695,111 @@ class StateMemory:
         create_if_missing: bool = True,
     ) -> str | None:
         explicit = _clean_short(arguments.get('container_label') or arguments.get('target_label'), 40)
+        heading = getattr(self, '_click_heading', None)
+        stance = getattr(self, '_click_stance', None)
+        ray = ({'xy': [round(stance[0], 3), round(stance[1], 3)], 'heading': round(heading, 1),
+                'y': None if not point else point[1]} if heading is not None and stance is not None else None)
+
+        def take(cid):
+            if ray is not None:
+                rays = self.container_states[cid].setdefault('rays', [])
+                if ray not in rays:
+                    rays.append(dict(ray))
+            if explicit and not self.container_states[cid].get('label'):
+                self.container_states[cid]['label'] = explicit
+            return cid
+
         if explicit:
-            if explicit not in self.container_states and create_if_missing:
-                self.container_states[explicit] = {
-                    'id': explicit,
-                    'location': self.current_location,
-                    'state': 'unknown',
-                    'verified_closed': False,
-                    'items_inside': [],
-                    'partial_opening': False,
-                    'needs_reinspection': False,
-                    'opened_at_step': None,
-                    'closed_at_step': None,
-                    'last_step': self.steps_observed,
-                    'last_revision': self.last_revision,
-                    'view': view,
-                    'point': point,
-                    'hint': hint,
-                }
-            return explicit if explicit in self.container_states else None
+            if explicit in self.container_states:
+                return take(explicit)
+            norm_explicit = _norm_key(explicit)
+            if norm_explicit:
+                for info in reversed(list(self.container_states.values())):
+                    if (_norm_key(info.get('label')) == norm_explicit
+                            or _norm_key(info.get('id')) == norm_explicit):
+                        return take(info['id'])
 
         candidates_here = [
             info for info in self.container_states.values()
             if info.get('location') == self.current_location
         ]
         norm_hint = _norm_key(hint)
-        if norm_hint:
+        if norm_hint and not explicit:
             for info in reversed(candidates_here):
                 if _norm_key(info.get('hint')) == norm_hint:
-                    return info['id']
+                    return take(info['id'])
 
-        if view and point:
-            best_id = None
-            best_dist = SAME_VIEW_CONTAINER_RADIUS
-            for info in candidates_here:
-                if info.get('view') == view and isinstance(info.get('point'), list) and len(info['point']) == 2:
-                    if expected_current_state and info.get('state') not in {expected_current_state, 'unknown'}:
-                        continue
-                    d = math.dist(point, info['point'])
-                    if d <= best_dist:
-                        best_dist = d
-                        best_id = info['id']
-            if best_id is not None:
-                return best_id
+        def state_ok(info):
+            return not expected_current_state or info.get('state') in {expected_current_state, 'unknown'}
 
-        if expected_current_state:
-            matching_state = [
-                info for info in candidates_here
-                if info.get('state') == expected_current_state
-            ]
+        def ray_score(info):
+            """Best agreement between this click's line of sight and any of the record's; None = no match."""
+            best = None
+            rays = info.get('rays') or []
+            for r in (rays[-RAYS_RECENT:] if RAYS_RECENT else rays):
+                sc = _rays_agree(ray, r)
+                if sc is None and RAYS_MUST_ALL_AGREE:
+                    return None
+                if sc is not None and (best is None or sc < best):
+                    best = sc
+            return best
+
+        # Main rule. With a line of sight (odometry stance + heading): any of the record's lines of sight agrees
+        # (same stance: heading within SAME_CONTAINER_HEADING_DEG and |dy| <= 0.25; different stances: the two
+        # lines cross RAY_MIN_M..RAY_MAX_M in front of both). Without odometry: the old same-view rule.
+        best_id, best_key = None, None
+        for info in candidates_here:
+            if not state_ok(info):
+                continue
+            if ray is not None and info.get('rays'):
+                sc = ray_score(info)
+                if sc is None:
+                    continue
+                key = (0, sc)
+            elif ray is None and view and point and info.get('view') == view and isinstance(info.get('point'), list) \
+                    and len(info['point']) == 2 and math.dist(point, info['point']) <= SAME_VIEW_CONTAINER_RADIUS:
+                key = (1, math.dist(point, info['point']))
+            else:
+                continue
+            if best_key is None or key < best_key:
+                best_id, best_key = info['id'], key
+        if best_id is not None:
+            globals()['_last_match_rule'] = (('same_stance' if best_key[1] < 1.0 else 'crossing') if best_key[0] == 0
+                                             else 'same_view')
+            return take(best_id)
+
+        # Fallback by action. close / place_inside / take out (expected open): the container is open right now, so
+        # the one record here (or within OPEN_FALLBACK_RADIUS_M of the robot) marked open. open: no fallback.
+        if expected_current_state == 'open':
+            near = [info for info in self.container_states.values() if info.get('state') == 'open' and (
+                info.get('location') == self.current_location or (stance is not None and any(
+                    math.dist(stance, r['xy']) <= OPEN_FALLBACK_RADIUS_M for r in info.get('rays') or [])))]
+            if OPEN_FALLBACK_LOOSE and len(near) > 1 and ray is not None and arguments.get('primitive') in LOOSE_FOR:
+                scored = []
+                for info in near:
+                    scs = [sc for sc in (_rays_loose(ray, r) for r in info.get('rays') or []) if sc is not None]
+                    if scs:
+                        scored.append((min(scs), info['id']))
+                if scored:
+                    globals()['_last_match_rule'] = 'open_fallback_loose'
+                    return take(min(scored)[1])
+            if len(near) == 1 or (near and OPEN_FALLBACK_LATEST):
+                globals()['_last_match_rule'] = 'open_fallback'
+                return take(max(near, key=lambda r: int(r.get('last_step') or 0))['id'])
+        elif expected_current_state and not point:
+            # No click at all (old compatibility events): the one container here in that state.
+            matching_state = [info for info in candidates_here if info.get('state') == expected_current_state]
             if len(matching_state) == 1:
-                return matching_state[0]['id']
-            if matching_state and expected_current_state == 'open':
-                matching_state.sort(key=lambda r: int(r.get('last_step') or 0))
-                return matching_state[-1]['id']
+                return take(matching_state[0]['id'])
 
         if not create_if_missing:
             return None
-        self._container_seq += 1
-        cid = f'container_{self._container_seq}'
-        self.container_states[cid] = {
+        if explicit:
+            cid = explicit
+        else:
+            self._container_seq += 1
+            cid = f'container_{self._container_seq}'
+        entry = {
             'id': cid,
             'location': self.current_location,
             'state': 'unknown',
@@ -517,7 +814,11 @@ class StateMemory:
             'view': view,
             'point': point,
             'hint': hint,
+            'rays': [] if ray is None else [dict(ray)],
         }
+        if explicit:
+            entry['label'] = explicit
+        self.container_states[cid] = entry
         return cid
 
     def _observe_notes(self, name: str, arguments: dict[str, Any], result: dict[str, Any]) -> None:
@@ -546,6 +847,23 @@ class StateMemory:
 
     def observe(self, name: str, arguments: dict[str, Any] | None, result: dict[str, Any]) -> None:
         """Update structured external memory from one public tool call and receipt."""
+        if not isinstance(result, dict):
+            return
+        args = arguments if isinstance(arguments, dict) else {}
+        target = args.get('target') if isinstance(args.get('target'), dict) else None
+        self._click_heading = _click_heading(getattr(self, '_obs_heading', None),
+                                             _view_from_ref((target or {}).get('image_ref')), _point_pair(target))
+        self._click_stance = getattr(self, '_obs_stance', None)
+        try:
+            self._observe_public(name, arguments, result)
+        finally:
+            odo = result.get(PRIVATE_ODOMETRY_KEY)
+            if isinstance(odo, dict) and isinstance(odo.get('yaw_deg'), (int, float)) and math.isfinite(float(odo['yaw_deg'])):
+                self._obs_heading = float(odo['yaw_deg'])   # heading of the new observation (the next click's image)
+                xy = odo.get('xy')
+                self._obs_stance = [float(xy[0]), float(xy[1])] if isinstance(xy, (list, tuple)) and len(xy) == 2 else None
+
+    def _observe_public(self, name: str, arguments: dict[str, Any] | None, result: dict[str, Any]) -> None:
         if not isinstance(result, dict):
             return
         args = arguments if isinstance(arguments, dict) else {}
@@ -751,17 +1069,28 @@ class StateMemory:
             explicit_item = _clean_short(
                 args.get('item_label') or args.get('object_label') or args.get('target_label'), 40
             )
+            regrasped = self._regrasped_unverified_item()
             if explicit_item:
+                if regrasped is not None and _is_anonymous_id(regrasped, 'item'):
+                    self.object_states.pop(regrasped, None)
                 item_id = explicit_item
+                existing = self.object_states.get(item_id)
+                if (existing is not None and existing.get('status') not in {'held', 'unverified_after_release'}
+                        and existing.get('area') != self.current_location):
+                    suffix = 2
+                    while f'{explicit_item}#{suffix}' in self.object_states:
+                        suffix += 1
+                    item_id = f'{explicit_item}#{suffix}'
             else:
-                item_id = self._regrasped_unverified_item()
+                item_id = regrasped
                 if item_id is None:
                     self._item_seq += 1
                     item_id = f'item_{self._item_seq}'
 
             # If grasping from a currently open container in the same view/proximity, remove one matching item if tracked
+            container_lookup_args = {k: v for k, v in args.items() if k != 'target_label'}
             src_cid = self._match_or_create_container(
-                args, view=view, point=point, hint=None, expected_current_state='open', create_if_missing=False
+                container_lookup_args, view=view, point=point, hint=None, expected_current_state='open', create_if_missing=False
             )
             if src_cid and self.container_states[src_cid]['items_inside']:
                 inside_list = self.container_states[src_cid]['items_inside']
@@ -775,8 +1104,10 @@ class StateMemory:
                 'from_location': self.current_location,
                 'hint': hint,
             }
+            if explicit_item:
+                self.hand_holding['label'] = explicit_item
             prev_obj = self.object_states.get(item_id, {})
-            self.object_states[item_id] = {
+            obj_entry = {
                 **prev_obj,
                 'id': item_id,
                 'location': 'in_hand',
@@ -788,6 +1119,9 @@ class StateMemory:
                 'last_revision': self.last_revision,
                 'hint': hint or prev_obj.get('hint'),
             }
+            if explicit_item:
+                obj_entry['label'] = explicit_item
+            self.object_states[item_id] = obj_entry
 
         elif primitive in HAND_RELEASING_PRIMITIVES:
             held_id = self.hand_holding.get('item')
@@ -795,6 +1129,7 @@ class StateMemory:
                 self._item_seq += 1
                 held_id = f'item_{self._item_seq}'
             held_hint = self.hand_holding.get('hint')
+            place_item_label = _clean_short(args.get('item_label') or args.get('object_label'), 40)
             status_label = PLACEMENT_STATUS_MAP.get(primitive, 'placed')
             dest_str = f'at:{self.current_location}'
             cid_used = None
@@ -814,7 +1149,7 @@ class StateMemory:
                         last_step=step,
                         last_revision=self.last_revision,
                     )
-                    dest_str = f'inside:{cid_used}'
+                    dest_str = f'inside:{_format_entity_id(cid_used, cinfo)}'
             elif primitive == 'place_on_top':
                 surf_label = _clean_short(args.get('surface_label') or args.get('target_label'), 40)
                 if not surf_label:
@@ -822,10 +1157,11 @@ class StateMemory:
                     surf_label = f'surface@{self.current_location}'
                 dest_str = f'on_top:{surf_label}'
             else:
-                dest_str = f'{status_label}:{self.current_location}'
+                tgt_label = _clean_short(args.get('target_label'), 40)
+                dest_str = f'{status_label}:{tgt_label}' if tgt_label else f'{status_label}:{self.current_location}'
 
             prev_obj = self.object_states.get(held_id, {})
-            self.object_states[held_id] = {
+            obj_entry = {
                 **prev_obj,
                 'id': held_id,
                 'location': dest_str,
@@ -837,6 +1173,9 @@ class StateMemory:
                 'last_revision': self.last_revision,
                 'hint': held_hint or prev_obj.get('hint') or hint,
             }
+            if place_item_label and not obj_entry.get('label'):
+                obj_entry['label'] = place_item_label
+            self.object_states[held_id] = obj_entry
             self.hand_holding = {
                 'status': 'empty',
                 'item': None,
@@ -991,8 +1330,10 @@ class StateMemory:
     # ------------------------------------------------------------------
     def render_memory_summary(self, *, max_chars: int = 620) -> str:
         """Render a compact structured summary (~100-150 tokens) bounded by `max_chars`."""
+        held_item = self.hand_holding.get('item')
+        held_disp = _format_entity_id(str(held_item), self.object_states.get(held_item)) if held_item else None
         hand_desc = (
-            f"holding({self.hand_holding['item']})"
+            f"holding({held_disp})"
             if self.hand_holding.get('status') == 'holding_item'
             else 'empty'
         )
@@ -1004,9 +1345,13 @@ class StateMemory:
 
         # Line 1: Visited locations & measured point-to-point travel times
         locs = list(self.visited_locations.values())
+        # Harness option --place-names (default off): named places are listed besides the last 6; without any
+        # name the output is unchanged.
+        shown = [r for r in locs[:-6] if r.get('name')] + locs[-6:]
         loc_parts = [
-            f"{r['id']}" + (f"({r['hint']})" if r.get('hint') else '') + f":v{r['visits']}"
-            for r in locs[-6:]
+            f"{r['id']}" + (f' "{r["name"]}"' if r.get('name') else '')
+            + (f"({r['hint']})" if r.get('hint') else '') + f":v{r['visits']}"
+            for r in shown
         ]
         loc_prefix = f"Locations({len(locs)}): " + ', '.join(loc_parts)
         edges = self.travel_edges()
@@ -1021,12 +1366,12 @@ class StateMemory:
 
         # Line 2: Containers (verified closed with items vs currently open)
         closed_verified = [
-            f"{cid}@{info['location']}[closed, {_placed_by_robot(info)}]"
+            f"{_format_entity_id(cid, info)}@{info['location']}[closed, {_placed_by_robot(info, self.object_states)}]"
             for cid, info in self.container_states.items()
             if info.get('state') == 'closed' and info.get('verified_closed')
         ]
         open_now = [
-            f"{cid}@{info['location']}[open, {_placed_by_robot(info)}"
+            f"{_format_entity_id(cid, info)}@{info['location']}[open, {_placed_by_robot(info, self.object_states)}"
             + (', partial_open' if info.get('partial_opening') else '') + ']'
             for cid, info in self.container_states.items()
             if info.get('state') == 'open'
@@ -1047,13 +1392,14 @@ class StateMemory:
         unverified = self.unverified_items()
         if verified_objs or unverified:
             recent_v = [
-                f"{o['id']}->{o['location']}"
+                f"{_format_entity_id(o['id'], o)}->{o['location']}"
                 + (f"({o['pieces_created']}pcs)" if o.get('pieces_created') else '')
                 for o in verified_objs[-4:]
             ]
             obj_line = f"- Verified items({len(verified_objs)}): " + (', '.join(recent_v) if recent_v else 'none')
             if unverified:
-                obj_line += f" | UNVERIFIED_RELEASE: {', '.join(unverified[:3])}"
+                unv_disp = [_format_entity_id(uid, self.object_states.get(uid)) for uid in unverified[:3]]
+                obj_line += f" | UNVERIFIED_RELEASE: {', '.join(unv_disp)}"
             lines.append(obj_line)
 
         # Line 4: Process, tool state, and failure loop alert
@@ -1085,6 +1431,14 @@ class StateMemory:
 
     def public_view(self, *, include_handoff: bool = False, instruction: str | None = None) -> dict[str, Any]:
         """Compact JSON block attached to public `initialize` / `look` / `act` receipts."""
+        hand_item = self.hand_holding.get('item')
+        hand_block: dict[str, Any] = {
+            'status': self.hand_holding['status'],
+            'item': hand_item,
+        }
+        hand_lbl = self.hand_holding.get('label') or (self.object_states.get(hand_item) or {}).get('label')
+        if hand_lbl and hand_lbl != hand_item:
+            hand_block['label'] = hand_lbl
         view: dict[str, Any] = {
             'summary': self.render_memory_summary(),
             'current_location': self.current_location,
@@ -1093,22 +1447,25 @@ class StateMemory:
                 f"{e['from_location']}<->{e['to_location']}": e['seconds']
                 for e in self.travel_edges()[-10:]
             },
-            'hand_holding': {
-                'status': self.hand_holding['status'],
-                'item': self.hand_holding.get('item'),
-            },
+            'hand_holding': hand_block,
             'verified_closed_containers': {
                 cid: {
                     'location': info['location'],
                     'items_count': len(info['items_inside']),
-                    'items': info['items_inside'][-6:],
+                    'items': [
+                        _format_entity_id(oid, self.object_states.get(oid))
+                        for oid in info['items_inside'][-6:]
+                    ],
                     'closed_at_step': info.get('closed_at_step'),
+                    **({'label': info['label']} if info.get('label') and info['label'] != cid else {}),
                 }
                 for cid, info in self.container_states.items()
                 if info.get('state') == 'closed' and info.get('verified_closed')
             },
             'open_containers': [
-                cid for cid, info in self.container_states.items() if info.get('state') == 'open'
+                _format_entity_id(cid, info)
+                for cid, info in self.container_states.items()
+                if info.get('state') == 'open'
             ],
             'verified_placements_count': sum(
                 1 for o in self.object_states.values()
@@ -1118,6 +1475,11 @@ class StateMemory:
             'any_process_running': bool(self.process_state.get('any_running')),
             'process_elapsed_s': self.process_state.get('elapsed_active_s'),
         }
+        named = self.named_places()
+        if named:
+            view['named_places'] = named
+        if self.show_place_travel:
+            view['travel_from_here'] = self.place_travel_view()
         if self.tool_state.get('state') is not None:
             view['tool_state'] = {
                 'level': self.tool_state.get('level'),
@@ -1219,7 +1581,8 @@ class StateMemory:
         closed_map = self.verified_closed_containers()
         if closed_map:
             closed_desc = '; '.join(
-                f"{cid} at {info['location']} ({len(info['items_inside'])} verified item(s) inside: {', '.join(info['items_inside'][:6])})"
+                f"{_format_entity_id(cid, info)} at {info['location']} ({len(info['items_inside'])} verified item(s) inside: "
+                f"{', '.join(_format_entity_id(oid, self.object_states.get(oid)) for oid in info['items_inside'][:6])})"
                 for cid, info in list(closed_map.items())[:8]
             )
             lines.append(
@@ -1228,8 +1591,14 @@ class StateMemory:
 
         open_map = self.open_containers()
         if open_map:
-            open_desc = ', '.join(f"{cid}@{info['location']}" for cid, info in list(open_map.items())[:8])
+            open_desc = ', '.join(
+                f"{_format_entity_id(cid, info)}@{info['location']}" for cid, info in list(open_map.items())[:8]
+            )
             lines.append(f'Currently open enclosures: {open_desc}.')
+
+        named = self.named_places()
+        if named:
+            lines.append('Named places: ' + ', '.join(f'"{n}" = {loc}' for n, loc in named.items()) + '.')
 
         if self.unresolved_notes_goals:
             lines.append(f"Unfinished subgoals from your task_notes: {', '.join(self.unresolved_notes_goals[:8])}.")

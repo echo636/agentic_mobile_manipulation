@@ -134,16 +134,15 @@ def latest_steps_remaining(events):
 
 
 def rolling_handoff_due(events, *, returncode, finish_received, timed_out, rolling_handoff_steps,
-                        cleanup_reason=None, handoffs=0, max_handoffs=40):
-    """True when the segment reached its rolling step window without finishing the episode."""
-    if rolling_handoff_steps <= 0 or finish_received or timed_out or handoffs >= max_handoffs:
+                        rolling_handoff_images=0, thread_robot_calls=0, cleanup_reason=None, handoffs=0, max_handoffs=40):
+    """True when the segment or current thread reached its rolling step/image window without finishing."""
+    if (rolling_handoff_steps <= 0 and rolling_handoff_images <= 0) or finish_received or timed_out or handoffs >= max_handoffs:
         return False
     if cleanup_reason == 'rolling_handoff_step_limit':
         return True
-    return returncode == 0 and (
-        segment_robot_calls(events) >= rolling_handoff_steps
-        or saw_rolling_handoff_checkpoint(events)
-    )
+    seg_calls = segment_robot_calls(events)
+    step_hit = rolling_handoff_steps > 0 and max(seg_calls, int(thread_robot_calls)) >= rolling_handoff_steps
+    return returncode == 0 and (step_hit or saw_rolling_handoff_checkpoint(events))
 
 
 def turn_completed_without_error(events):
@@ -274,6 +273,8 @@ def main(argv=None, *, allow_client=False):
                    help='Harness option: enable structured public state memory prompt and handoff tracking (default off)')
     p.add_argument('--rolling-handoff-steps', type=int, default=0,
                    help='Harness option: roll over to a fresh client session with state_memory handoff summary every N act/look steps (0 disables)')
+    p.add_argument('--rolling-handoff-images', type=int, default=0,
+                   help='Harness option: roll over to a fresh client session after M images sent in one segment (0 disables)')
     p.add_argument('--planning-mode', choices=['off','task_graph'], default='off',
                    help='Harness option: general precondition and cost-aware task graph planner (default off)')
     p.add_argument('--handoff-progress-note', choices=['off','on'], default='off',
@@ -314,6 +315,8 @@ def main(argv=None, *, allow_client=False):
     if args.timeout<0:p.error('--timeout must be nonnegative')
     if args.rolling_handoff_steps < 0:
         p.error('--rolling-handoff-steps must be nonnegative')
+    if args.rolling_handoff_images < 0:
+        p.error('--rolling-handoff-images must be nonnegative')
     if args.timeout==0:args.timeout=None
     # v10: a client must never cut a tool call the executor is still allowed to run (stall guard + margin).
     from manipulation_agent.executors.local_manipulation import LocalLimits
@@ -360,6 +363,8 @@ def main(argv=None, *, allow_client=False):
             raw_mcp_args = [*raw_mcp_args, '--state-memory', 'on']
         if args.rolling_handoff_steps > 0 and '--rolling-handoff-steps' not in raw_mcp_args:
             raw_mcp_args = [*raw_mcp_args, '--rolling-handoff-steps', str(args.rolling_handoff_steps)]
+        if args.rolling_handoff_images > 0 and '--rolling-handoff-images' not in raw_mcp_args:
+            raw_mcp_args = [*raw_mcp_args, '--rolling-handoff-images', str(args.rolling_handoff_images)]
         if args.planning_mode == 'task_graph' and '--planning-mode' not in raw_mcp_args:
             raw_mcp_args = [*raw_mcp_args, '--planning-mode', 'task_graph']
         if args.handoff_progress_note == 'on' and '--handoff-progress-note' not in raw_mcp_args:
@@ -369,6 +374,40 @@ def main(argv=None, *, allow_client=False):
             # v12 harness option: the proxy adds the zoom tool and a zoom target for act; the frozen catalog matches.
             from manipulation_agent.tools.zoom_select import two_step_catalog
             catalog = two_step_catalog(catalog)
+        # Harness options --place-names / --place-return (2026-11-21): the proxy adds name_here / return_to+place;
+        # the frozen catalog matches (same transform, mcp_server.place_catalog), else the schema preflight refuses.
+        def _switch_on(flag):
+            return flag in raw_mcp_args and raw_mcp_args.index(flag) + 1 < len(raw_mcp_args) \
+                and raw_mcp_args[raw_mcp_args.index(flag) + 1] == 'on'
+        if _switch_on('--state-memory'):
+            from manipulation_agent.agent.state_memory import state_memory_catalog
+            catalog = state_memory_catalog(catalog, enabled=True)
+            if '--place-memory-state' not in raw_mcp_args:
+                raw_mcp_args = [*raw_mcp_args, '--place-memory-state',
+                                str((args.output / 'proxy_state_memory.pkl').resolve())]
+                args.mcp_args_json = json.dumps(raw_mcp_args)
+        if _switch_on('--place-names') or _switch_on('--place-return') or _switch_on('--place-travel'):
+            from manipulation_agent.agent.place_options import place_catalog, place_instructions
+            names_on, ret_on = _switch_on('--place-names'), _switch_on('--place-return')
+            catalog = place_catalog(catalog, names=names_on, ret=ret_on)
+            place_hint = place_instructions(names=names_on, ret=ret_on, travel=_switch_on('--place-travel'))
+            if place_hint:
+                instructions += '\n' + place_hint + '\n'
+        vista_vm_on = _switch_on('--vista-visual-memory')
+        vista_notes_on = _switch_on('--vista-notes')
+        vista_po_on = _switch_on('--vista-predict-observe')
+        if vista_vm_on or vista_notes_on or vista_po_on:
+            from manipulation_agent.agent.vista_harness import vista_catalog, vista_instructions
+            catalog = vista_catalog(catalog, visual_memory=vista_vm_on, notes=vista_notes_on)
+            vista_hint = vista_instructions(
+                visual_memory=vista_vm_on, notes=vista_notes_on, predict_observe=vista_po_on
+            )
+            if vista_hint:
+                instructions += '\n' + vista_hint + '\n'
+            if (vista_vm_on or vista_notes_on) and '--vista-state-dir' not in raw_mcp_args:
+                raw_mcp_args = [*raw_mcp_args, '--vista-state-dir',
+                                str((args.output / 'vista_state').resolve())]
+                args.mcp_args_json = json.dumps(raw_mcp_args)
     planner_config = None
     mcp_env_vars = ()
     judge_relay_config = None
@@ -377,32 +416,37 @@ def main(argv=None, *, allow_client=False):
     # returns the crops). Other clients get freshness checks only (no judge).
     if isinstance(raw_mcp_args, list) and '--finish-evidence' in raw_mcp_args:
         i = raw_mcp_args.index('--finish-evidence')
-        if i + 1 < len(raw_mcp_args) and raw_mcp_args[i + 1] == 'on' and '--finish-evidence-dir' not in raw_mcp_args:
-            evidence_dir = (args.output / 'finish_evidence').resolve()
-            extra = ['--finish-evidence-dir', str(evidence_dir)]
-            if client == 'codex' and args.model_provider_profile:
-                provider_path = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))) / 'config.toml'
-                provider = tomllib.loads(provider_path.read_text())['model_providers'][args.model_provider_profile]
-                judge_path = (args.output / 'finish_evidence_judge.json').resolve()
-                write_json(judge_path, dict(client='codex', model=args.model, effort=args.reasoning_effort,
-                                            provider=args.model_provider_profile,
-                                            gateway=args.model_provider_gateway, output=str(evidence_dir / 'judge'),
-                                            queue=str(evidence_dir / 'judge_queue')))
-                judge_relay_config = json.loads(judge_path.read_text())
-                extra += ['--finish-evidence-judge', str(judge_path)]
-                # Codex filters MCP subprocess environments. Forward names, never write credential values.
-                mcp_env_vars = ('PYTHONPATH', 'CODEX_HOME', 'MAS_CLIENT_STATE_ROOT', 'no_proxy', 'NO_PROXY',
-                                *([provider['env_key']] if provider.get('env_key') else []))
-            elif client == 'agy':
-                judge_path = (args.output / 'finish_evidence_judge.json').resolve()
-                write_json(judge_path, dict(client='agy', model=args.model, effort=args.reasoning_effort,
-                                            provider='agy', output=str(evidence_dir / 'judge'),
-                                            queue=str(evidence_dir / 'judge_queue')))
-                judge_relay_config = json.loads(judge_path.read_text())
-                extra += ['--finish-evidence-judge', str(judge_path)]
-                mcp_env_vars = ('PYTHONPATH', 'MAS_CLIENT_STATE_ROOT', 'HOME', 'PATH', 'no_proxy', 'NO_PROXY')
-            raw_mcp_args = [*raw_mcp_args, *extra]
-            args.mcp_args_json = json.dumps(raw_mcp_args)
+        if i + 1 < len(raw_mcp_args) and raw_mcp_args[i + 1] == 'on':
+            extra = []
+            if '--finish-evidence-state' not in raw_mcp_args:
+                extra += ['--finish-evidence-state', str((args.output / 'finish_evidence_state.json').resolve())]
+            if '--finish-evidence-dir' not in raw_mcp_args:
+                evidence_dir = (args.output / 'finish_evidence').resolve()
+                extra += ['--finish-evidence-dir', str(evidence_dir)]
+                if client == 'codex' and args.model_provider_profile:
+                    provider_path = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))) / 'config.toml'
+                    provider = tomllib.loads(provider_path.read_text())['model_providers'][args.model_provider_profile]
+                    judge_path = (args.output / 'finish_evidence_judge.json').resolve()
+                    write_json(judge_path, dict(client='codex', model=args.model, effort=args.reasoning_effort,
+                                                provider=args.model_provider_profile,
+                                                gateway=args.model_provider_gateway, output=str(evidence_dir / 'judge'),
+                                                queue=str(evidence_dir / 'judge_queue')))
+                    judge_relay_config = json.loads(judge_path.read_text())
+                    extra += ['--finish-evidence-judge', str(judge_path)]
+                    # Codex filters MCP subprocess environments. Forward names, never write credential values.
+                    mcp_env_vars = ('PYTHONPATH', 'CODEX_HOME', 'MAS_CLIENT_STATE_ROOT', 'no_proxy', 'NO_PROXY',
+                                    *([provider['env_key']] if provider.get('env_key') else []))
+                elif client == 'agy':
+                    judge_path = (args.output / 'finish_evidence_judge.json').resolve()
+                    write_json(judge_path, dict(client='agy', model=args.model, effort=args.reasoning_effort,
+                                                provider='agy', output=str(evidence_dir / 'judge'),
+                                                queue=str(evidence_dir / 'judge_queue')))
+                    judge_relay_config = json.loads(judge_path.read_text())
+                    extra += ['--finish-evidence-judge', str(judge_path)]
+                    mcp_env_vars = ('PYTHONPATH', 'MAS_CLIENT_STATE_ROOT', 'HOME', 'PATH', 'no_proxy', 'NO_PROXY')
+            if extra:
+                raw_mcp_args = [*raw_mcp_args, *extra]
+                args.mcp_args_json = json.dumps(raw_mcp_args)
     if judge_relay_config is not None:
         # v10c: the judge runs here, outside the client's sandbox; the proxy relays requests through files.
         import threading
@@ -474,6 +518,7 @@ def main(argv=None, *, allow_client=False):
     metadata['scheduling_mode'] = args.scheduling_mode
     metadata['state_memory'] = args.state_memory
     metadata['rolling_handoff_steps'] = args.rolling_handoff_steps
+    metadata['rolling_handoff_images'] = args.rolling_handoff_images
     metadata['planning_mode'] = args.planning_mode
     metadata['handoff_progress_note'] = args.handoff_progress_note
     write_json(args.output / "controller.json", metadata)
@@ -526,7 +571,7 @@ def main(argv=None, *, allow_client=False):
     policy_started_monotonic=time.monotonic()
     hard_robot_cap = (args.rolling_handoff_steps + 2) if args.rolling_handoff_steps > 0 else 0
     episode_memory = (StateMemory(output_dir=args.output)
-                      if (args.state_memory == 'on' or args.rolling_handoff_steps > 0) else None)
+                      if (args.state_memory == 'on' or args.rolling_handoff_steps > 0 or args.rolling_handoff_images > 0) else None)
     process = adapter.run(project, args.output, deadline.remaining(args.timeout), on_start,
                           max_robot_calls=hard_robot_cap)
     raw_events=args.output/'model_events.jsonl'
@@ -537,6 +582,7 @@ def main(argv=None, *, allow_client=False):
         episode_memory.ingest_compat_events(segment_events, namespace='segment0')
     continuations=[]
     resume_count = fork_count = nudge_count = handoff_count = 0
+    thread_robot_calls = segment_robot_calls(segment_events)
     for attempt in itertools.count(1):
         remaining=(None if metadata['effective_timeout_seconds'] is None else
                    metadata['effective_timeout_seconds']-(time.monotonic()-policy_started_monotonic))
@@ -545,12 +591,20 @@ def main(argv=None, *, allow_client=False):
         if mode is None and client in {'codex', 'claude', 'agy'} and rolling_handoff_due(
                 segment_events, returncode=process.returncode, finish_received=process.finish_received,
                 timed_out=process.timed_out, rolling_handoff_steps=args.rolling_handoff_steps,
+                rolling_handoff_images=args.rolling_handoff_images,
+                thread_robot_calls=thread_robot_calls,
                 cleanup_reason=process.cleanup_reason, handoffs=handoff_count):
             mode = 'handoff'
         if mode is None and client in {'codex', 'claude', 'agy'} and unfinished_turn_nudge(
                 segment_events, returncode=process.returncode, finish_received=process.finish_received,
                 timed_out=process.timed_out, nudges=nudge_count, max_nudges=args.unfinished_turn_nudges):
-            mode = 'nudge'
+            # If the current thread is already near the rolling step cap (>=75%), upgrade a same-thread
+            # nudge into a clean rolling handoff so restarting the proxy never lets one session bloat past the cap.
+            if (args.rolling_handoff_steps > 0 and handoff_count < 40
+                    and thread_robot_calls >= max(1, (args.rolling_handoff_steps * 3) // 4)):
+                mode = 'handoff'
+            else:
+                mode = 'nudge'
         backoff = 0 if mode in {'nudge', 'handoff'} else args.resume_backoff_seconds
         if ((process.returncode == 0 and mode not in {'nudge', 'handoff'}) or process.finish_received or process.timed_out or
                 (not thread_id and mode != 'handoff') or mode is None or
@@ -575,6 +629,27 @@ def main(argv=None, *, allow_client=False):
                 progress_note=(last_agent_message(segment_events)
                                if args.handoff_progress_note == 'on' else None),
             )
+            vista_dir = args.output / 'vista_state'
+            vista_extra = []
+            if (vista_dir / 'vista_notes.json').is_file():
+                from manipulation_agent.agent.vista_harness import VistaNotes
+                notes_block = VistaNotes(vista_dir / 'vista_notes.json').handoff_block()
+                if notes_block:
+                    vista_extra.append(notes_block)
+            if (vista_dir / 'visual_memory_index.json').is_file():
+                from manipulation_agent.agent.vista_harness import VisualMemoryStore
+                vm_block = VisualMemoryStore(vista_dir / 'visual_memory_index.json').compact_handoff_index(tail=16)
+                if vm_block:
+                    vista_extra.append(vm_block)
+            if vista_extra:
+                resume_prompt = (
+                    resume_prompt.replace(
+                        'Prior historical RGB frames were dropped to prevent context bloat and single-session image limits.',
+                        'Prior historical RGB frames are preserved in lossless external visual memory (not lost); '
+                        'call visual_history and inspect_views(question, views) at 0 action cost to inspect any earlier frame.'
+                    )
+                    + '\n\n' + '\n\n'.join(vista_extra)
+                )
             resume_project = adapter.prepare_handoff(project, resume_prompt)
         else:
             stance_note = None
@@ -615,8 +690,10 @@ def main(argv=None, *, allow_client=False):
         process.finish_received=resumed.finish_received
         process.cleanup_reason=resumed.cleanup_reason
         process.duration_seconds=time.monotonic()-policy_started_monotonic
+        seg_calls_now = segment_robot_calls(segment_events)
         if mode == 'fork':
             fork_count += 1
+            thread_robot_calls += seg_calls_now
             if not continued_thread or continued_thread == thread_id:
                 metadata['provider_recovery']['state']='fork_identity_unconfirmed'
                 write_json(args.output/'controller.json',metadata)
@@ -624,11 +701,14 @@ def main(argv=None, *, allow_client=False):
             thread_id = continued_thread
         elif mode == 'handoff':
             handoff_count += 1
+            thread_robot_calls = seg_calls_now
             if continued_thread:
                 thread_id = continued_thread
         elif mode == 'nudge':
-            nudge_count = 0 if segment_robot_calls(segment_events) else nudge_count + 1
+            thread_robot_calls += seg_calls_now
+            nudge_count = 0 if seg_calls_now else nudge_count + 1
         else:
+            thread_robot_calls += seg_calls_now
             resume_count += 1
     if continuations:
         metadata['rate_limit_continuations']=continuations

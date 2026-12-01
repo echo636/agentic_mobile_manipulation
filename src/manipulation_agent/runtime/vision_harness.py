@@ -1,5 +1,6 @@
 """RGB-only model boundary, workflow tools, bounded actions and private evaluation."""
 import copy
+import math
 import json
 import threading
 import time
@@ -17,7 +18,7 @@ from ..observations.surround import SurroundJobs
 from .closure import EpisodeClosure
 from ..agent.task_notes import TaskNotes, model_planning_reply
 from ..agent.schedule_planner import PublicScheduleLedger
-from ..agent.state_memory import StateMemory
+from ..agent.state_memory import StateMemory, PRIVATE_ODOMETRY_KEY
 from ..agent.task_graph_planner import TaskGraphSession
 
 # Pre-execution validation / non-mutating refusal codes that never touch physics or render a new capture.
@@ -57,7 +58,7 @@ class VisionHarness:
                  goal_skill='hierarchical', unbounded_episode=False, require_tool_intent=False,
                  scheduling_mode='none', planning_mode='off', auxiliary_feedback=False, state_memory=False,
                  argument_tolerance=False, selection_assist=False, selection_names=False,
-                 operation_tips=False):
+                 operation_tips=False, place_return=False, place_return_visited_only=True):
         if profile == 'basic-skills': goal_skill = 'none'
         if profile == 'goal-tree': goal_skill = 'tree'
         if goal_skill not in {'hierarchical','tree','none'}: raise ValueError('Unknown goal skill mode')
@@ -110,6 +111,7 @@ class VisionHarness:
             profile, require_intent=require_tool_intent,
             scheduling_mode=scheduling_mode, planning_mode=planning_mode)}
         self.cache,self.evidence={},{}
+        self.place_return=bool(place_return)
         self.skills = None
         if profile == 'workflow':
             self.plan,self.memory=[],{}
@@ -140,6 +142,10 @@ class VisionHarness:
         recorder.run['episode_deadline_unix']=self.deadline.unix
         self.deadline.check()
         self.snapshot=self.refresh()
+        if self.place_return:
+            # Harness option --place-return (default off): private odometry by revision + bridge-only return_to.
+            from .place_return import install as install_place_return
+            install_place_return(self, visited_only=place_return_visited_only)
         recorder.run.update(backend=backend.provenance(),budget=asdict(budget),skill_bundle_sha256=self.skills.digest if self.skills else None,
                             observation_contract="rgb_four_camera_same_state_v1" if 'capture' in self.snapshot else "rgb_only_v1")
         recorder.run['execution_limit_policy']={'clock':'episode_execution_excludes_initialization',
@@ -172,6 +178,16 @@ class VisionHarness:
         recorder.event('episode_started',{'observation':self.snapshot})
 
     def tool_specs(self): return list(self.catalog.values())
+
+    def _odometry(self):
+        """The robot's own base pose (odometry) for the memory's container matching; never shown to the model."""
+        try:
+            p, q = self.backend.robot.get_position_orientation()
+            x, y, z, w = (float(v) for v in q)
+            return {'yaw_deg': round(math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))), 1),
+                    'xy': [round(float(p[0]), 3), round(float(p[1]), 3)]}
+        except Exception:
+            return None
 
     def sync_execution_clock(self): return LegacyPlanHelpers.sync_execution_clock(self)
     def start_standalone_clock(self): return LegacyPlanHelpers.start_standalone_clock(self)
@@ -408,6 +424,12 @@ class VisionHarness:
                 rt_init = self._public_robot_time()
                 if rt_init is not None and 'robot_time' not in result:
                     result['robot_time'] = rt_init
+            if name in {'initialize', 'act', 'look'}:
+                # 2026-11-21: odometry heading of the new observation, for the memory's container matching only;
+                # never shown to the model (mcp_server removes it before any text is returned).
+                odo = self._odometry()
+                if odo is not None:
+                    result[PRIVATE_ODOMETRY_KEY] = odo
             self.state_memory.observe(name, arguments if isinstance(arguments, dict) else None, result)
             if name in {'initialize', 'act', 'look'}:
                 result['state_memory'] = self.state_memory.public_view(

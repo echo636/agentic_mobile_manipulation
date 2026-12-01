@@ -46,9 +46,23 @@ _startup('proxy_import')
 from .transport.bridge import rpc
 from .runtime.deadline import tool_wait_seconds
 from .tools.finish_guard import FinishGuard
-from .agent.state_memory import StateMemory
+from .agent.state_memory import StateMemory, PRIVATE_ODOMETRY_KEY, STATE_MEMORY_LABEL_KEYS, state_memory_catalog
+from .agent.place_options import place_catalog, place_instructions, prepare as place_prepare, apply_name as place_apply_name
+from .agent.place_options import load_memory as place_load_memory, save_memory as place_save_memory
+from .agent.receipt_next_step import next_step as receipt_next_step
 from .agent.failure_memory import FailureMemory
 from .agent.stance_repeat import StanceRepeatGuard
+from .agent.vista_harness import (
+    INSPECT_VIEWS_TOOL,
+    READ_NOTES_TOOL,
+    UPDATE_NOTES_TOOL,
+    VISUAL_HISTORY_TOOL,
+    VISTA_TOOL_NAMES,
+    VisualMemoryStore,
+    VistaNotes,
+    vista_catalog,
+    vista_instructions,
+)
 from .tools.zoom_select import ZOOM_LIMIT, ZOOM_TOOL, compose_region, two_step_catalog, zoom_image, zoom_to_full
 
 # v12b (--two-step-select only): correct call shapes quoted in rejection messages.
@@ -314,11 +328,14 @@ def loopback_host(value):
 
 async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=False, guard_state=None,
                         enable_click_echo=False, max_inline_image_bytes=0, state_memory=False,
-                        rolling_handoff_steps=0, planning_mode='off', handoff_note=False,
+                        rolling_handoff_steps=0, rolling_handoff_images=0, planning_mode='off', handoff_note=False,
                         selection_assist=False, argument_tolerance=False, failure_look_again=False,
                         failure_memory=False, place_look_again=False, finish_evidence=False,
-                        finish_evidence_judge=None, finish_evidence_dir=None, stance_repeat_guard=False,
-                        stance_repeat_state=None, echo_full_frame=False, two_step_select=False):
+                        finish_evidence_judge=None, finish_evidence_dir=None, finish_evidence_state=None,
+                        stance_repeat_guard=False, stance_repeat_state=None, echo_full_frame=False,
+                        two_step_select=False, place_names=False, place_return=False, place_travel=False, place_memory_state=None,
+                        receipt_next_step_on=False, vista_visual_memory=False, vista_notes=False,
+                        vista_predict_observe=False, vista_state_dir=None):
     """Freeze the bridge catalog and register it without changing its schemas.
 
     SDK Tool/FuncMetadata support schemas from external catalogs. The permissive
@@ -350,6 +367,18 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
     # Harness-side option, off by default: defer early finishes while act/look budget remains.
     guard = FinishGuard(guard_state, state_memory=state_memory) if finish_guard else None
     proxy_memory = StateMemory() if state_memory else None
+    # Harness options --place-names / --place-return (2026-11-21, default off): both read and write state_memory.
+    if (place_names or place_return) and proxy_memory is None:
+        raise ValueError('--place-names / --place-return need --state-memory on')
+    # With place_names / place_return or custom item/target labels, the model sees this proxy's memory, so it must
+    # survive the proxy restarts of rolling handoffs: kept in place_memory_state when provided.
+    if proxy_memory is not None and place_memory_state:
+        proxy_memory = place_load_memory(place_memory_state) or proxy_memory
+    # Harness option --place-travel (h6_vista_v4, default off): state_memory.travel_from_here.
+    if place_travel and proxy_memory is None:
+        raise ValueError('--place-travel needs --state-memory on')
+    if proxy_memory is not None:
+        proxy_memory.show_place_travel = bool(place_travel)
     # Harness option (--failure-memory, default off): the model's own recent failed attempts.
     failures = FailureMemory() if failure_memory else None
     # Harness option (--stance-repeat-guard, v12, default off): same primitive failing repeatedly at one stance.
@@ -364,8 +393,52 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
             judge_config = json.loads(Path(finish_evidence_judge).read_text())
             judge = (relay_judge if judge_config.get('queue') else
                      agy_judge if judge_config.get('client') == 'agy' else codex_judge)(judge_config)
-        evidence = FinishEvidence(judge=judge, log_dir=finish_evidence_dir, crop=evidence_crops)
+        evidence = FinishEvidence(judge=judge, log_dir=finish_evidence_dir, crop=evidence_crops,
+                                  state_path=finish_evidence_state)
     segment_steps = 0
+    segment_images = 0
+    handoff_due_emitted = False
+
+    def _handoff_limit_hit(extra_images: int = 0) -> bool:
+        return (
+            (rolling_handoff_steps > 0 and segment_steps >= rolling_handoff_steps)
+            or (rolling_handoff_images > 0 and (segment_images + extra_images) >= rolling_handoff_images)
+        )
+
+    def _handoff_due_payload(projected_images: int) -> dict:
+        _vista_handoff_tail = ''
+        if vista_note_store is not None:
+            _vista_handoff_tail += (
+                ' Before ending this turn, call update_notes to save your latest scene_map '
+                '(with key image_ref bookmarks) and working checklist.'
+            )
+        if vista_memory is not None:
+            _vista_handoff_tail += (
+                ' All prior RGB frames remain archived in visual_history / inspect_views.'
+            )
+        return {
+            'due': True,
+            'segment_steps': segment_steps,
+            'segment_images': projected_images,
+            'message': (
+                'Rolling context checkpoint reached. If the task is not yet complete, end this '
+                'turn briefly without calling finish so the controller can continue in a fresh '
+                'context window with state_memory.'
+                + _vista_handoff_tail
+                + (HANDOFF_NOTE_REQUEST if handoff_note else '')
+            ),
+        }
+    _vista_root = Path(vista_state_dir) if vista_state_dir else None
+    vista_memory = (
+        VisualMemoryStore((_vista_root / 'visual_memory_index.json') if _vista_root else None)
+        if vista_visual_memory
+        else None
+    )
+    vista_note_store = (
+        VistaNotes((_vista_root / 'vista_notes.json') if _vista_root else None)
+        if vista_notes
+        else None
+    )
     bridge_has_task_graph = any(spec['name'] == 'plan_task_graph' for spec in catalog)
     local_task_graph = (
         TaskGraphSession()
@@ -389,8 +462,12 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     arguments = unwrapped
 
             async def call():
-                nonlocal segment_steps, arguments
-                if rolling_handoff_steps > 0 and name in ('act', 'look') and segment_steps >= rolling_handoff_steps:
+                nonlocal segment_steps, segment_images, handoff_due_emitted, arguments
+                if name in ('act', 'look') and _handoff_limit_hit():
+                    reason_detail = (
+                        f'{segment_steps} act/look steps ({segment_images} images)'
+                        if rolling_handoff_images > 0 else f'{segment_steps} act/look steps'
+                    )
                     checkpoint = {
                         'ok': False,
                         'error': {
@@ -398,7 +475,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                             'action_step_used': False,
                             'world_may_have_changed': False,
                             'message': (
-                                f'Rolling context checkpoint reached after {segment_steps} act/look steps in this '
+                                f'Rolling context checkpoint reached after {reason_detail} in this '
                                 'session. Stop calling tools and end this turn briefly now (do NOT call finish); '
                                 'the controller will immediately continue this live episode in a fresh context '
                                 'window with your state_memory.'
@@ -459,22 +536,59 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         )
                     except Exception:
                         pre_source = None
-                result = await asyncio.to_thread(rpc, url, name, arguments, str(uuid.uuid4()),timeout=rpc_timeout)
-                if two_step_select and name in ('initialize', 'act', 'look') and isinstance(result, dict):
-                    images = (result.get('observation') or {}).get('images') or []
-                    if images:
-                        zoom_state['latest_refs'] = {f.get('image_ref') for f in images}
-                    if name in ('act', 'look'):
-                        zoom_state['zooms'].clear()
-                        zoom_state['zoomed_since_step'] = 0
-                    if zoom_note is not None:
-                        result['zoom_selection'] = {**zoom_note, 'note': 'zoom point converted to the full image'}
-                if proxy_memory is not None and isinstance(result, dict):
-                    proxy_memory.observe(name, arguments if isinstance(arguments, dict) else {}, result)
-                    if name in ('initialize', 'act', 'look') and 'state_memory' not in result:
-                        result['state_memory'] = proxy_memory.public_view(
-                            include_handoff=(name == 'initialize' and proxy_memory.steps_observed > 0)
-                        )
+                forward_args, observe_args, name_here, early = place_prepare(
+                    name, arguments, proxy_memory, names=place_names, ret=place_return)
+                if early is not None:
+                    return [types.TextContent(type='text', text=json.dumps(without_wall_clock(early), ensure_ascii=False))]
+                if state_memory and name == 'act' and isinstance(forward_args, dict):
+                    if any(k in forward_args for k in STATE_MEMORY_LABEL_KEYS):
+                        forward_args = {k: v for k, v in forward_args.items() if k not in STATE_MEMORY_LABEL_KEYS}
+                result = await asyncio.to_thread(rpc, url, name, forward_args, str(uuid.uuid4()),timeout=rpc_timeout)
+                try:
+                    if two_step_select and name in ('initialize', 'act', 'look') and isinstance(result, dict):
+                        images = (result.get('observation') or {}).get('images') or []
+                        if images:
+                            zoom_state['latest_refs'] = {f.get('image_ref') for f in images}
+                        if name in ('act', 'look'):
+                            zoom_state['zooms'].clear()
+                            zoom_state['zoomed_since_step'] = 0
+                        if zoom_note is not None:
+                            result['zoom_selection'] = {**zoom_note, 'note': 'zoom point converted to the full image'}
+                    if proxy_memory is not None and isinstance(result, dict):
+                        proxy_memory.observe(name, observe_args if isinstance(observe_args, dict) else {}, result)
+                        if place_names:
+                            place_apply_name(result, proxy_memory, name_here)
+                        if place_memory_state:
+                            place_save_memory(proxy_memory, place_memory_state)
+                        if name in ('initialize', 'act', 'look') and (
+                            'state_memory' not in result
+                            or place_names
+                            or place_return
+                            or place_travel
+                            or (proxy_memory.has_custom_labels()
+                                and (name != 'initialize' or proxy_memory.steps_observed > 0))
+                        ):
+                            result['state_memory'] = proxy_memory.public_view(
+                                include_handoff=(name == 'initialize' and proxy_memory.steps_observed > 0)
+                            )
+                    if name == 'initialize' and (place_names or place_return or place_travel) and isinstance(result, dict):
+                        result['place_guidance'] = place_instructions(names=place_names, ret=place_return,
+                                                                      travel=place_travel)
+                    if guard is not None:
+                        guard_args = (observe_args if isinstance(observe_args, dict) and isinstance(result, dict)
+                                      and result.get('ok') else arguments)
+                        guard.observe(result, name, guard_args)
+                    if evidence is not None and name in ('initialize', 'act', 'look') and isinstance(result, dict):
+                        note = evidence.observe(name, result, observe_args if isinstance(observe_args, dict) else None)
+                        if note:
+                            result['finish_evidence_note'] = note
+                finally:
+                    if isinstance(result, dict):
+                        result.pop(PRIVATE_ODOMETRY_KEY, None)   # bridge -> memory only, never to the model
+                if vista_memory is not None and isinstance(result, dict):
+                    vista_memory.observe(name, observe_args if isinstance(observe_args, dict) else arguments, result)
+                if receipt_next_step_on:
+                    receipt_next_step(result, name, forward_args)
                 if failures is not None and isinstance(result, dict):
                     summary = failures.observe(name, arguments if isinstance(arguments, dict) else {}, result)
                     if summary is not None:
@@ -483,32 +597,23 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     note = stance.observe(name, arguments if isinstance(arguments, dict) else {}, result)
                     if note is not None:
                         result.update(note)
-                if guard is not None:
-                    guard.observe(result, name, arguments)
-                if evidence is not None and name in ('act', 'look') and isinstance(result, dict):
-                    note = evidence.observe(name, result, arguments if isinstance(arguments, dict) else None)
-                    if note:
-                        result['finish_evidence_note'] = note
                 if local_task_graph is not None:
                     if proxy_memory is not None:
                         local_task_graph.sync_from_state_memory(proxy_memory)
                     local_task_graph.observe_public_action(name, arguments if isinstance(arguments, dict) else None, result)
-                if rolling_handoff_steps > 0 and name in ('act', 'look') and isinstance(result, dict):
+                if (rolling_handoff_steps > 0 or rolling_handoff_images > 0) and name in ('act', 'look') and isinstance(result, dict):
                     step_used = not (isinstance(result.get('error'), dict)
                                      and result['error'].get('action_step_used') is False)
                     if step_used:
                         segment_steps += 1
-                        if segment_steps == rolling_handoff_steps:
-                            result['rolling_handoff'] = {
-                                'due': True,
-                                'segment_steps': segment_steps,
-                                'message': (
-                                    'Rolling context checkpoint reached. If the task is not yet complete, end this '
-                                    'turn briefly without calling finish so the controller can continue in a fresh '
-                                    'context window with state_memory.'
-                                    + (HANDOFF_NOTE_REQUEST if handoff_note else '')
-                                ),
-                            }
+                        obs_now = result.get('observation') if isinstance(result.get('observation'), dict) else {}
+                        obs_imgs = (
+                            len(obs_now.get('images') or [])
+                            if obs_now.get('observation_mode') == 'rgb_only' else 0
+                        )
+                        if not handoff_due_emitted and _handoff_limit_hit(extra_images=obs_imgs):
+                            handoff_due_emitted = True
+                            result['rolling_handoff'] = _handoff_due_payload(segment_images + obs_imgs)
                 content = [types.TextContent(type='text', text=json.dumps(without_wall_clock(result), ensure_ascii=False))]
                 adjustment = result.get('selection_adjustment') if isinstance(result, dict) else None
                 if (selection_assist and pre_source is not None and isinstance(adjustment, dict)
@@ -624,6 +729,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         content.append(types.ImageContent(
                             type='image', data=base64.b64encode(out_data).decode(), mimeType=out_mime,
                             _meta={'codex/imageDetail': 'original'}))
+                segment_images += sum(1 for item in content if isinstance(item, types.ImageContent))
                 return content
             # Finish must reach bridge.request_finish while an action is pending.
             # The bridge sets only stop intent here; simulator access and scoring
@@ -663,13 +769,16 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
 
     if two_step_select:
         catalog = two_step_catalog(catalog)
+    catalog = state_memory_catalog(catalog, enabled=state_memory)
+    catalog = place_catalog(catalog, names=place_names, ret=place_return)
+    catalog = vista_catalog(catalog, visual_memory=vista_visual_memory, notes=vista_notes)
     registered = [Tool(
         fn=wrap(spec['name']), name=spec['name'], description=spec.get('description', ''),
         parameters=deepcopy(spec['inputSchema']), is_async=True,
         fn_metadata=FuncMetadata(arg_model=BridgeArguments),
         annotations=types.ToolAnnotations(**spec['annotations']) if spec.get('annotations') else None,
         meta=deepcopy(spec.get('_meta')),
-    ) for spec in catalog if spec['name'] != ZOOM_TOOL['name']]
+    ) for spec in catalog if spec['name'] != ZOOM_TOOL['name'] and spec['name'] not in VISTA_TOOL_NAMES]
     if two_step_select:
         async def invoke_zoom(**arguments):
             async with lock:
@@ -755,10 +864,111 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
             annotations=types.ToolAnnotations(**tg_spec['annotations']) if tg_spec.get('annotations') else None,
             meta=deepcopy(tg_spec.get('_meta')),
         ))
+    if vista_memory is not None:
+        async def invoke_visual_history(**arguments):
+            async with lock:
+                if argument_tolerance:
+                    from .tools.tolerance import unwrap
+                    unwrapped, _ = unwrap(arguments)
+                    if isinstance(unwrapped, dict):
+                        arguments = unwrapped
+                payload = vista_memory.query_history(
+                    start_step=arguments.get('start_step'),
+                    end_step=arguments.get('end_step'),
+                    limit=arguments.get('limit'),
+                )
+                return [types.TextContent(type='text', text=json.dumps(without_wall_clock(payload), ensure_ascii=False))]
+
+        async def invoke_inspect_views(**arguments):
+            nonlocal segment_images, handoff_due_emitted
+            async with lock:
+                if argument_tolerance:
+                    from .tools.tolerance import unwrap
+                    unwrapped, _ = unwrap(arguments)
+                    if isinstance(unwrapped, dict):
+                        arguments = unwrapped
+
+                def _fetch_archived(ref):
+                    return fetch(url.rstrip('/') + '/image/' + quote(ref, safe=''))
+
+                # For byte-capped clients (agy <= 10KB/image), send each tile individually so each gets full budget;
+                # for uncapped clients (codex/claude), combine multi-view requests into one contact sheet.
+                payload, images_out = await asyncio.to_thread(
+                    vista_memory.inspect,
+                    arguments,
+                    _fetch_archived,
+                    combine_sheet=(max_inline_image_bytes == 0),
+                )
+                projected_images = segment_images + len(images_out)
+                if (rolling_handoff_images > 0 and not handoff_due_emitted
+                        and projected_images >= rolling_handoff_images and isinstance(payload, dict)):
+                    handoff_due_emitted = True
+                    payload['rolling_handoff'] = _handoff_due_payload(projected_images)
+                content = [types.TextContent(type='text', text=json.dumps(without_wall_clock(payload), ensure_ascii=False))]
+                for caption, img_bytes in images_out:
+                    enc_bytes, enc_mime = encode_within_byte_limit(img_bytes, 'image/jpeg', max_inline_image_bytes)
+                    content.append(types.TextContent(type='text', text=caption))
+                    content.append(types.ImageContent(
+                        type='image', data=base64.b64encode(enc_bytes).decode(), mimeType=enc_mime,
+                        _meta={'codex/imageDetail': 'original'}))
+                segment_images = projected_images
+                return content
+
+        registered.append(Tool(
+            fn=invoke_visual_history, name=VISUAL_HISTORY_TOOL['name'], description=VISUAL_HISTORY_TOOL['description'],
+            parameters=deepcopy(VISUAL_HISTORY_TOOL['inputSchema']), is_async=True,
+            fn_metadata=FuncMetadata(arg_model=BridgeArguments)))
+        registered.append(Tool(
+            fn=invoke_inspect_views, name=INSPECT_VIEWS_TOOL['name'], description=INSPECT_VIEWS_TOOL['description'],
+            parameters=deepcopy(INSPECT_VIEWS_TOOL['inputSchema']), is_async=True,
+            fn_metadata=FuncMetadata(arg_model=BridgeArguments)))
+    if vista_note_store is not None:
+        async def invoke_read_notes(**arguments):
+            async with lock:
+                payload = vista_note_store.read()
+                return [types.TextContent(type='text', text=json.dumps(without_wall_clock(payload), ensure_ascii=False))]
+
+        async def invoke_update_notes(**arguments):
+            async with lock:
+                if argument_tolerance:
+                    from .tools.tolerance import unwrap
+                    unwrapped, _ = unwrap(arguments)
+                    if isinstance(unwrapped, dict):
+                        arguments = unwrapped
+                step_now = (
+                    vista_memory.step if vista_memory is not None
+                    else (proxy_memory.steps_observed if proxy_memory is not None else segment_steps)
+                )
+                payload = vista_note_store.update(
+                    scene_map=arguments.get('scene_map'),
+                    working=arguments.get('working'),
+                    step=step_now,
+                )
+                return [types.TextContent(type='text', text=json.dumps(without_wall_clock(payload), ensure_ascii=False))]
+
+        registered.append(Tool(
+            fn=invoke_read_notes, name=READ_NOTES_TOOL['name'], description=READ_NOTES_TOOL['description'],
+            parameters=deepcopy(READ_NOTES_TOOL['inputSchema']), is_async=True,
+            fn_metadata=FuncMetadata(arg_model=BridgeArguments)))
+        registered.append(Tool(
+            fn=invoke_update_notes, name=UPDATE_NOTES_TOOL['name'], description=UPDATE_NOTES_TOOL['description'],
+            parameters=deepcopy(UPDATE_NOTES_TOOL['inputSchema']), is_async=True,
+            fn_metadata=FuncMetadata(arg_model=BridgeArguments)))
+    mcp_instructions = (
+        'One shared simulator episode. All clients share image revisions, budgets and closure. '
+        'Select targets from the latest RGB. Tool completion is not task success.'
+    )
+    place_hint = place_instructions(names=place_names, ret=place_return, travel=place_travel)
+    if place_hint:
+        mcp_instructions += ' ' + place_hint
+    vista_hint = vista_instructions(
+        visual_memory=vista_visual_memory, notes=vista_notes, predict_observe=vista_predict_observe
+    )
+    if vista_hint:
+        mcp_instructions += ' ' + vista_hint
     return FastMCP(
         'manipulation-agentic-system', tools=registered, host=host, port=port,
-        instructions='One shared simulator episode. All clients share image revisions, budgets and closure. '
-                     'Select targets from the latest RGB. Tool completion is not task success.',
+        instructions=mcp_instructions,
         log_level='WARNING',
     )
 
@@ -789,23 +999,33 @@ async def run_stdio_parsing_string_arguments(server):
 
 async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, finish_guard=False, guard_state=None,
               enable_click_echo=False, max_inline_image_bytes=0, state_memory=False, rolling_handoff_steps=0,
+              rolling_handoff_images=0,
               planning_mode='off', handoff_note=False, selection_assist=False, argument_tolerance=False,
               failure_look_again=False, failure_memory=False, place_look_again=False, finish_evidence=False,
-              finish_evidence_judge=None, finish_evidence_dir=None, stance_repeat_guard=False,
-              stance_repeat_state=None, echo_full_frame=False, two_step_select=False):
+              finish_evidence_judge=None, finish_evidence_dir=None, finish_evidence_state=None,
+              stance_repeat_guard=False, stance_repeat_state=None, echo_full_frame=False, two_step_select=False,
+              place_names=False, place_return=False, place_travel=False, place_memory_state=None,
+              receipt_next_step_on=False,
+              vista_visual_memory=False, vista_notes=False, vista_predict_observe=False, vista_state_dir=None):
     server = await create_server(url, host=host, port=port, finish_guard=finish_guard, guard_state=guard_state,
                                  enable_click_echo=enable_click_echo,
                                  max_inline_image_bytes=max_inline_image_bytes,
                                  state_memory=state_memory,
                                  rolling_handoff_steps=rolling_handoff_steps,
+                                 rolling_handoff_images=rolling_handoff_images,
                                  planning_mode=planning_mode, handoff_note=handoff_note,
                                  selection_assist=selection_assist, argument_tolerance=argument_tolerance,
                                  failure_look_again=failure_look_again, failure_memory=failure_memory,
                                  place_look_again=place_look_again, finish_evidence=finish_evidence,
                                  finish_evidence_judge=finish_evidence_judge,
                                  finish_evidence_dir=finish_evidence_dir,
+                                 finish_evidence_state=finish_evidence_state,
                                  stance_repeat_guard=stance_repeat_guard, stance_repeat_state=stance_repeat_state,
-                                 echo_full_frame=echo_full_frame, two_step_select=two_step_select)
+                                 echo_full_frame=echo_full_frame, two_step_select=two_step_select,
+                                 place_names=place_names, place_return=place_return, place_travel=place_travel,
+                                 place_memory_state=place_memory_state, receipt_next_step_on=receipt_next_step_on,
+                                 vista_visual_memory=vista_visual_memory, vista_notes=vista_notes,
+                                 vista_predict_observe=vista_predict_observe, vista_state_dir=vista_state_dir)
     _startup('serving')
     if transport == 'stdio' and argument_tolerance:
         await run_stdio_parsing_string_arguments(server)
@@ -836,6 +1056,8 @@ def main():
                         help='harness option: attach structured public state memory and enable memory-aware finish guard')
     parser.add_argument('--rolling-handoff-steps', type=int, default=0,
                         help='harness option: pause session after N act/look steps for rolling context handoff (0=off)')
+    parser.add_argument('--rolling-handoff-images', type=int, default=0,
+                        help='harness option: pause session after M inline images sent in this segment for rolling context handoff (0=off)')
     parser.add_argument('--planning-mode', choices=('off', 'task_graph'), default='off',
                         help='harness option: general precondition and cost-aware task graph planner (default off)')
     parser.add_argument('--handoff-progress-note', choices=('off', 'on'), default='off',
@@ -856,6 +1078,8 @@ def main():
     parser.add_argument('--finish-evidence-judge', default=None,
                         help='JSON file {model, effort, provider, gateway, output} for the evidence judge (codex path)')
     parser.add_argument('--finish-evidence-dir', default=None, help='directory for finish_evidence.jsonl')
+    parser.add_argument('--finish-evidence-state', default=None,
+                        help='finish-evidence state file kept across rolling-handoff proxy restarts')
     parser.add_argument('--stance-repeat-guard', choices=('off', 'on'), default='off',
                         help='harness option (v12): after 3 failures in a row of one primitive at one stance, advise a '
                              'new stance or look; the finish guard uses the same advice')
@@ -863,8 +1087,26 @@ def main():
                         help='state file of the stance-repeat guard (read by the unfinished-turn nudge)')
     parser.add_argument('--echo-full-frame', choices=('off', 'on'), default='off',
                         help='harness option (v12): echoes and look-again show the full cited view with the point marked')
+    parser.add_argument('--place-names', choices=('off', 'on'), default='off',
+                        help='harness option: act/look accept name_here to name the current place in state_memory')
+    parser.add_argument('--place-return', choices=('off', 'on'), default='off',
+                        help='harness option: act primitive return_to drives back to a named or visited place')
+    parser.add_argument('--place-travel', choices=('off', 'on'), default='off',
+                        help='harness option (h6_vista_v4): state_memory.travel_from_here = measured travel to listed places')
+    parser.add_argument('--receipt-next-step', choices=('off', 'on'), default='off',
+                        help='harness option: empty_hand / hand_occupied receipts add the operation to call next')
+    parser.add_argument('--place-memory-state', default=None,
+                        help='with --place-names/--place-return: file keeping the proxy state_memory across restarts')
     parser.add_argument('--two-step-select', choices=('off', 'on'), default='off',
                         help='harness option (v12): zoom tool; act may target a point in the newest zoomed image')
+    parser.add_argument('--vista-visual-memory', choices=('off', 'on'), default='off',
+                        help='harness option (h6_vista): lossless visual memory index + visual_history + inspect_views')
+    parser.add_argument('--vista-notes', choices=('off', 'on'), default='off',
+                        help='harness option (h6_vista): persistent free-form Markdown notes read_notes/update_notes')
+    parser.add_argument('--vista-predict-observe', choices=('off', 'on'), default='off',
+                        help='harness option (h6_vista): concise environment-neutral predict-then-observe prompt')
+    parser.add_argument('--vista-state-dir', default=None,
+                        help='directory keeping VISTA visual memory index and dual notes across restarts')
     args = parser.parse_args()
     asyncio.run(run(args.bridge, transport=args.transport, host=args.host, port=args.port,
                     finish_guard=args.finish_guard == 'on', guard_state=args.guard_state,
@@ -872,6 +1114,7 @@ def main():
                     max_inline_image_bytes=max(0, int(args.max_inline_image_bytes)),
                     state_memory=args.state_memory == 'on',
                     rolling_handoff_steps=max(0, int(args.rolling_handoff_steps)),
+                    rolling_handoff_images=max(0, int(args.rolling_handoff_images)),
                     planning_mode=args.planning_mode,
                     handoff_note=args.handoff_progress_note == 'on',
                     selection_assist=args.selection_assist == 'on',
@@ -882,10 +1125,19 @@ def main():
                     finish_evidence=args.finish_evidence == 'on',
                     finish_evidence_judge=args.finish_evidence_judge,
                     finish_evidence_dir=args.finish_evidence_dir,
+                    finish_evidence_state=args.finish_evidence_state,
                     stance_repeat_guard=args.stance_repeat_guard == 'on',
                     stance_repeat_state=args.stance_repeat_state,
                     echo_full_frame=args.echo_full_frame == 'on',
-                    two_step_select=args.two_step_select == 'on'))
+                    two_step_select=args.two_step_select == 'on',
+                    place_names=args.place_names == 'on', place_return=args.place_return == 'on',
+                    place_travel=args.place_travel == 'on',
+                    place_memory_state=args.place_memory_state,
+                    receipt_next_step_on=args.receipt_next_step == 'on',
+                    vista_visual_memory=args.vista_visual_memory == 'on',
+                    vista_notes=args.vista_notes == 'on',
+                    vista_predict_observe=args.vista_predict_observe == 'on',
+                    vista_state_dir=args.vista_state_dir))
 
 
 if __name__ == '__main__':

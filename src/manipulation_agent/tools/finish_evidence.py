@@ -25,11 +25,13 @@ import time
 from pathlib import Path
 
 CLOSED_CLAIM_OFFSET = 1000   # judge claim index of the "is closed now" check paired with item <index>
-MAX_ROUNDS = 3            # checklist request + up to two evidence checks that may send work back
+MAX_ROUNDS = 5            # checklist request + up to four evidence checks that may send work back
 RESERVE_MIN_STEPS = 10
+_LOCOMOTION_PRIMITIVES = frozenset({'navigate_to', 'return_to'})
+_SAME_ZONE_RADIUS_M = 2.5  # manipulations within 2.5 m of where a photo was taken invalidate that photo
 _PT = r'(?:\|\s*\[?\s*(?P<{x}>[01](?:\.\d+)?)\s*,\s*(?P<{y}>[01](?:\.\d+)?)\s*\]?)?\s*'
 LINE_RE = re.compile(
-    r'^\s*(?:[-*]\s*)?(?:ITEM\s*\d*\s*[:.)-]\s*)?(?P<item>[^|]+?)\s*\|\s*(?P<ref>rgb-\d+-[a-z]+|none)\s*'
+    r'^\s*(?:[-*]\s*)?(?:ITEM\s*\d*\s*[:.)-]\s*)?(?P<item>[^|]+?)\s*\|\s*(?P<ref>rgb-\d+-[a-z]+|none|receipt)\s*'
     + _PT.format(x='x', y='y')
     + r'(?:\|\s*(?P<ref2>rgb-\d+-[a-z]+)\s*' + _PT.format(x='x2', y='y2') + r')?$', re.IGNORECASE)
 
@@ -37,12 +39,16 @@ REQUEST = (
     'finish(outcome=achieved) was not accepted yet. Before finishing, list every item the instruction requires and '
     'show image evidence for each. Call finish(outcome=achieved) again with a reason made of one line per item, '
     'exactly:\n  ITEM: <what x count -> where> | <image_ref> | <x>, <y>\n'
-    'The image_ref must come from an observation returned by your last act or later (use look, or move and look, so '
-    'the item and where it is are visible), and the point must be on that item. Write "| none" if you cannot show it. '
+    'Each image_ref must come from an observation taken at that place at or after your last manipulation there '
+    '(moving with navigate_to/return_to or calling look does not invalidate earlier photos of untouched rooms, so '
+    'you may cite earlier verified room image_refs from visual_history or your scene_map), and the point must be on '
+    'that item. Write "| none" if you cannot show it. '
     'The cited points will be cropped and checked one by one. For something you put inside an enclosure and then '
     'closed, you may cite the image taken after putting it in and before closing (point on the item), followed by '
-    'a fresh image showing that the enclosure is closed now:\n'
-    '  ITEM: <what x count -> where> | <image_ref before closing> | <x>, <y> | <fresh image_ref> | <x>, <y>')
+    'an image showing that the enclosure is closed now:\n'
+    '  ITEM: <what x count -> where> | <image_ref before closing> | <x>, <y> | <closed image_ref> | <x>, <y>\n'
+    'For non-visual robot states confirmed by public action receipts (such as empty hand or a completed toggle_off), '
+    'you may write "| receipt".')
 JUDGE_INSTRUCTIONS = (
     'You check a household robot\'s claim that a task item is done. For each numbered claim you get two crops of the '
     'robot\'s own camera image around the point the robot cited (close, then wider; the magenta ring marks the '
@@ -55,6 +61,79 @@ JUDGE_SCHEMA = {
         'properties': {'index': {'type': 'integer'}, 'verdict': {'type': 'string', 'enum': ['yes', 'no', 'unclear']},
                        'what_is_visible': {'type': 'string'}}}}}}
 
+_HAND_EMPTY_RE = re.compile(
+    r'\b(?:hand_empty|empty\s+hands?|hands?\s+(?:is\s+|are\s+)?(?:empty|free)|'
+    r'gripper\s+(?:is\s+)?(?:empty|free)|not\s+holding(?:\s+anything|\s+any\s+(?:item|object))?|'
+    r'holding\s+nothing|free\s+hands?)\b'
+)
+_TOGGLE_OFF_RE = re.compile(
+    r'\b(?:toggle_off|toggled\s+off|switched\s+off|turned\s+off|powered\s+off|'
+    r'power\s+off|shut\s+off|is\s+off|off\s+state|not\s+running)\b'
+)
+_VISUAL_STATE_RE = re.compile(
+    r'->|\b(?:placed|put|inside|on\s+top|onto|next\s+to|under|attached|hung|'
+    r'open|opened|closed|shut(?!\s+off)|clean|wiped|cut|sliced|diced|poured|scooped)\b'
+)
+_FILLER_TOKENS = frozenset({
+    'the', 'an', 'is', 'are', 'be', 'being', 'been', 'was', 'were',
+    'has', 'have', 'had', 'now', 'still', 'already', 'properly', 'correctly',
+    'verified', 'confirmed', 'item', 'items', 'object', 'objects',
+    'on', 'in', 'at', 'to', 'of', 'into', 'onto', 'top', 'and', 'with',
+})
+_COUNT_TOKEN_RE = re.compile(r'^(?:x\d+|\d+)$')
+
+
+def _stem(tok: str) -> str:
+    if len(tok) >= 4 and tok.endswith('es') and not tok.endswith(('ses', 'ees')):
+        if tok.endswith(('tes', 'les', 'kes', 'res', 'nes', 'ces', 'ges', 'ves', 'pes', 'des', 'mes')):
+            return tok[:-1]
+        return tok[:-2]
+    if len(tok) >= 4 and tok.endswith('s') and not tok.endswith('ss'):
+        return tok[:-1]
+    return tok
+
+
+def _content_tokens(text: str) -> set[str]:
+    raw = re.findall(r'[a-z0-9]+', str(text).lower())
+    filtered = [_stem(t) for t in raw if t not in _FILLER_TOKENS and not _COUNT_TOKEN_RE.match(t)]
+    return set(filtered) if filtered else set(raw)
+
+
+def _item_covered(old_text: str, new_texts: list[str]) -> bool:
+    """Allow minor rewording or reasonable merging of checklist items without letting items silently vanish."""
+    norm_old = _norm(old_text)
+    if any(_norm(nt) == norm_old for nt in new_texts):
+        return True
+    if '->' in old_text:
+        old_subj_raw, old_dest_raw = old_text.split('->', 1)
+        old_subj = _content_tokens(old_subj_raw)
+        old_dest = _content_tokens(old_dest_raw)
+        subj_need = max(1, (len(old_subj) + 1) // 2) if old_subj else 0
+        dest_need = max(1, (len(old_dest) + 1) // 2) if old_dest else 0
+        for nt in new_texts:
+            new_all = _content_tokens(nt)
+            if ((not old_subj or len(old_subj & new_all) >= subj_need)
+                    and (not old_dest or len(old_dest & new_all) >= dest_need)):
+                return True
+        return False
+    old_toks = _content_tokens(old_text)
+    if not old_toks:
+        return True
+    need = max(1, (len(old_toks) + 1) // 2)
+    return any(len(old_toks & _content_tokens(nt)) >= need for nt in new_texts)
+
+
+def _nonvisual_claim_kind(item_text: str) -> str | None:
+    """Detect pure non-visual public-receipt claims that static egocentric RGB crops cannot prove."""
+    low = _norm(item_text)
+    if _VISUAL_STATE_RE.search(low):
+        return None
+    if _HAND_EMPTY_RE.search(low):
+        return 'hand_empty'
+    if _TOGGLE_OFF_RE.search(low):
+        return 'toggle_off'
+    return None
+
 
 def parse_checklist(reason):
     items = []
@@ -64,12 +143,14 @@ def parse_checklist(reason):
             continue
         ref = m.group('ref').lower()
         point = None
-        if ref != 'none' and m.group('x') is not None:
+        if ref not in ('none', 'receipt') and m.group('x') is not None:
             point = [float(m.group('x')), float(m.group('y'))]
         closed_ref = m.group('ref2').lower() if m.group('ref2') else None
         closed_point = ([float(m.group('x2')), float(m.group('y2'))]
                         if closed_ref and m.group('x2') is not None else None)
-        items.append({'item': m.group('item').strip()[:200], 'image_ref': None if ref == 'none' else ref,
+        items.append({'item': m.group('item').strip()[:200],
+                      'image_ref': None if ref in ('none', 'receipt') else ref,
+                      'receipt_cited': ref == 'receipt',
                       'point': point, 'closed_image_ref': closed_ref, 'closed_point': closed_point})
     return items
 
@@ -86,13 +167,14 @@ def _norm(text):
 
 
 class FinishEvidence:
-    def __init__(self, *, judge=None, log_dir=None, crop=None):
+    def __init__(self, *, judge=None, log_dir=None, crop=None, state_path=None):
         """judge(prompt_text, images[(caption, jpeg)]) -> (verdicts dict index->(verdict, note), usage, seconds)
         or None (no judge available: evidence is then only checked for freshness and shown back)."""
         self.judge, self.crop = judge, crop
         self.log = Path(log_dir) / 'finish_evidence.jsonl' if log_dir else None
         if self.log:
             self.log.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path = Path(state_path) if state_path else None
         self.steps_remaining = None
         self.fresh_after = 0          # revision of the observation returned by the latest act
         self.rounds = 0
@@ -107,6 +189,111 @@ class FinishEvidence:
         self.memory = StateMemory()
         self.enclosures = {}
         self.preclose_used = 0
+        self.ref_to_revision: dict[str, int] = {}
+        self.ref_to_location: dict[str, str] = {}
+        self.ref_to_xy: dict[str, list[float]] = {}
+        self.manip_history: list[dict] = []
+        self.last_hand_state: str | None = None
+        self.toggle_off_count = 0
+        self.toggle_on_count = 0
+        self.last_toggle_off_rev: int | None = None
+        self.last_toggle_on_rev: int | None = None
+        self._load()
+
+    def _load(self):
+        if not self.state_path or not self.state_path.exists():
+            return
+        try:
+            from ..agent.state_memory import StateMemory
+            state = json.loads(self.state_path.read_text())
+            if not isinstance(state, dict):
+                return
+            for key in ('steps_remaining', 'fresh_after', 'rounds', 'first_checklist', 'reminded',
+                        'preclose_used', 'last_hand_state', 'toggle_off_count', 'toggle_on_count',
+                        'last_toggle_off_rev', 'last_toggle_on_rev'):
+                if key in state:
+                    setattr(self, key, state[key])
+            if isinstance(state.get('judge_usage'), dict):
+                self.judge_usage.update(state['judge_usage'])
+            if isinstance(state.get('enclosures'), dict):
+                self.enclosures = state['enclosures']
+            if isinstance(state.get('ref_to_revision'), dict):
+                self.ref_to_revision = {str(k).lower(): int(v) for k, v in state['ref_to_revision'].items()}
+            if isinstance(state.get('ref_to_location'), dict):
+                self.ref_to_location = {str(k).lower(): str(v) for k, v in state['ref_to_location'].items()}
+            if isinstance(state.get('ref_to_xy'), dict):
+                self.ref_to_xy = {
+                    str(k).lower(): [float(v[0]), float(v[1])]
+                    for k, v in state['ref_to_xy'].items()
+                    if isinstance(v, list) and len(v) == 2
+                }
+            if isinstance(state.get('manip_history'), list):
+                self.manip_history = [m for m in state['manip_history'] if isinstance(m, dict)]
+            if isinstance(state.get('memory'), dict):
+                self.memory = StateMemory.from_dict(state['memory'])
+            if state.get('obs_heading') is not None:
+                self.memory._obs_heading = float(state['obs_heading'])
+            if isinstance(state.get('obs_stance'), list) and len(state['obs_stance']) == 2:
+                self.memory._obs_stance = [float(state['obs_stance'][0]), float(state['obs_stance'][1])]
+        except Exception:
+            pass
+
+    def _save(self):
+        if not self.state_path:
+            return
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.state_path.with_name(self.state_path.name + '.tmp')
+            payload = {
+                'steps_remaining': self.steps_remaining,
+                'fresh_after': self.fresh_after,
+                'rounds': self.rounds,
+                'first_checklist': self.first_checklist,
+                'reminded': self.reminded,
+                'judge_usage': dict(self.judge_usage),
+                'enclosures': self.enclosures,
+                'preclose_used': self.preclose_used,
+                'ref_to_revision': self.ref_to_revision,
+                'ref_to_location': self.ref_to_location,
+                'ref_to_xy': self.ref_to_xy,
+                'manip_history': self.manip_history,
+                'last_hand_state': self.last_hand_state,
+                'toggle_off_count': self.toggle_off_count,
+                'toggle_on_count': self.toggle_on_count,
+                'last_toggle_off_rev': self.last_toggle_off_rev,
+                'last_toggle_on_rev': self.last_toggle_on_rev,
+                'memory': self.memory.to_dict(),
+                'obs_heading': getattr(self.memory, '_obs_heading', None),
+                'obs_stance': getattr(self.memory, '_obs_stance', None),
+            }
+            tmp.write_text(json.dumps(payload, ensure_ascii=False))
+            tmp.replace(self.state_path)
+        except Exception:
+            pass
+
+    def _ref_revision(self, ref):
+        """Resolve an image_ref to its 0-based observation revision (exact observed map, else 1-based fallback)."""
+        if not ref:
+            return None
+        key = str(ref).lower()
+        if key in self.ref_to_revision:
+            return self.ref_to_revision[key]
+        num = _revision(ref)
+        return (num - 1) if isinstance(num, int) else None
+
+    def hand_is_empty(self) -> bool:
+        if self.last_hand_state is not None:
+            return self.last_hand_state == 'empty'
+        return self.memory.hand_holding.get('status') == 'empty'
+
+    def toggle_off_confirmed(self) -> bool:
+        if self.toggle_off_count <= 0 or self.memory.process_state.get('any_running'):
+            return False
+        if self.last_toggle_on_rev is None:
+            return True
+        if self.last_toggle_off_rev is not None and self.last_toggle_off_rev >= self.last_toggle_on_rev:
+            return True
+        return self.toggle_off_count > self.toggle_on_count
 
     def _containers(self):
         return {cid: (len(c.get('items_inside') or []), c.get('opened_at_step'), c.get('closed_at_step'))
@@ -121,6 +308,18 @@ class FinishEvidence:
         obs = result.get('observation') if isinstance(result.get('observation'), dict) else {}
         rev = obs.get('revision') if isinstance(obs.get('revision'), int) else None
         primitive = str((arguments or {}).get('primitive') or name)
+        robot = result.get('robot') if isinstance(result.get('robot'), dict) else {}
+        if robot.get('hand') in ('empty', 'holding_item'):
+            self.last_hand_state = robot['hand']
+        effect = result.get('effect') if (result.get('ok') and isinstance(result.get('effect'), dict)) else {}
+        if name == 'act' and effect.get('status') == 'completed':
+            eff_prim = str(effect.get('primitive') or primitive)
+            if eff_prim == 'toggle_off':
+                self.toggle_off_count += 1
+                self.last_toggle_off_rev = rev if rev is not None else (self.last_toggle_off_rev or 0) + 1
+            elif eff_prim == 'toggle_on':
+                self.toggle_on_count += 1
+                self.last_toggle_on_rev = rev if rev is not None else (self.last_toggle_on_rev or 0) + 1
         for cid, (n_in, opened, closed) in self._containers().items():
             b = before.get(cid, (0, None, None))
             e = self.enclosures.setdefault(cid, {'placed': [], 'closed': None, 'reopened': False})
@@ -151,6 +350,29 @@ class FinishEvidence:
         n = len(self.first_checklist or [])
         return max(RESERVE_MIN_STEPS, 2 * n)
 
+    def _required_fresh_rev(self, ref) -> int:
+        """Spatial-locality freshness floor: locomotion and distant-room actions do not stale untouched room photos."""
+        if not ref:
+            return int(self.fresh_after)
+        key = str(ref).lower()
+        ref_xy = self.ref_to_xy.get(key)
+        ref_loc = self.ref_to_location.get(key)
+        if ref_xy is None and ref_loc is None:
+            return int(self.fresh_after)
+        req = 0
+        for entry in self.manip_history:
+            m_rev = int(entry.get('rev') or 0)
+            m_xy = entry.get('xy')
+            m_loc = entry.get('loc')
+            if ref_xy is not None and isinstance(m_xy, list) and len(m_xy) == 2:
+                dx = ref_xy[0] - float(m_xy[0])
+                dy = ref_xy[1] - float(m_xy[1])
+                if (dx * dx + dy * dy) <= (_SAME_ZONE_RADIUS_M * _SAME_ZONE_RADIUS_M):
+                    req = max(req, m_rev)
+            elif m_loc == ref_loc:
+                req = max(req, m_rev)
+        return req
+
     def observe(self, name, result, arguments=None):
         """Track budget, freshness and own enclosure records; returns a one-time reminder text or None."""
         if not isinstance(result, dict):
@@ -160,14 +382,30 @@ class FinishEvidence:
         if isinstance(budget, dict) and isinstance(budget.get('steps_remaining'), int):
             self.steps_remaining = budget['steps_remaining']
         obs = result.get('observation')
-        if name == 'act' and isinstance(obs, dict) and isinstance(obs.get('revision'), int):
-            self.fresh_after = obs['revision']
-        if (not self.reminded and isinstance(self.steps_remaining, int) and self.steps_remaining > 0
-                and self.steps_remaining <= self.reserve()):
+        if isinstance(obs, dict) and isinstance(obs.get('revision'), int):
+            rev = obs['revision']
+            loc = str(self.memory.current_location or '__default__')
+            stance = getattr(self.memory, '_obs_stance', None)
+            xy = [float(stance[0]), float(stance[1])] if isinstance(stance, list) and len(stance) == 2 else None
+            for img in (obs.get('images') or []):
+                if isinstance(img, dict) and isinstance(img.get('image_ref'), str):
+                    key = img['image_ref'].lower()
+                    self.ref_to_revision[key] = rev
+                    self.ref_to_location[key] = loc
+                    if xy is not None:
+                        self.ref_to_xy[key] = xy
+            prim = str(arguments.get('primitive') or '') if isinstance(arguments, dict) else ''
+            if name == 'act' and prim not in _LOCOMOTION_PRIMITIVES:
+                self.fresh_after = rev
+                self.manip_history.append({'rev': rev, 'loc': loc, 'xy': xy})
+        note = None
+        if (name in ('act', 'look') and not self.reminded and isinstance(self.steps_remaining, int)
+                and self.steps_remaining > 0 and self.steps_remaining <= self.reserve()):
             self.reminded = True
-            return (f'{self.steps_remaining} act/look steps remain. finish(achieved) needs fresh image evidence for '
+            note = (f'{self.steps_remaining} act/look steps remain. finish(achieved) needs fresh image evidence for '
                     'each required item (see the finish rules); keep enough steps to look at them.')
-        return None
+        self._save()
+        return note
 
     def on_finish(self, arguments, fetch_image):
         """Returns (forward: bool, payload: dict, images: [(caption, jpeg)])."""
@@ -177,23 +415,48 @@ class FinishEvidence:
         if not items and self.rounds == 0:
             self.rounds += 1
             self._write({'decision': 'checklist_requested', 'steps_remaining': self.steps_remaining})
+            self._save()
             return False, {'ok': False, 'error': {'code': 'finish_evidence_required', 'action_step_used': False,
                                                   'message': REQUEST}}, []
         self.rounds += 1
         if self.first_checklist is None and items:
             self.first_checklist = [i['item'] for i in items]
-        given = {_norm(i['item']) for i in items}
-        dropped = [t for t in (self.first_checklist or []) if _norm(t) not in given]
+        new_texts = [i['item'] for i in items]
+        dropped = [t for t in (self.first_checklist or []) if not _item_covered(t, new_texts)]
         checks, images, judge_items = [], [], []
         for idx, it in enumerate(items, 1):
-            rev = _revision(it['image_ref']) if it['image_ref'] else None
+            nonvisual = _nonvisual_claim_kind(it['item'])
+            if nonvisual == 'hand_empty':
+                if self.hand_is_empty():
+                    checks.append({'index': idx, 'item': it['item'], 'image_ref': it['image_ref'], 'point': it['point'],
+                                   'status': 'confirmed', 'verified_by_public_receipt': 'hand_empty'})
+                else:
+                    checks.append({'index': idx, 'item': it['item'], 'image_ref': it['image_ref'], 'point': it['point'],
+                                   'status': 'not_confirmed',
+                                   'judge_note': 'public receipt reports hand is holding_item, not empty'})
+                continue
+            if nonvisual == 'toggle_off':
+                if self.toggle_off_confirmed():
+                    checks.append({'index': idx, 'item': it['item'], 'image_ref': it['image_ref'], 'point': it['point'],
+                                   'status': 'confirmed', 'verified_by_public_receipt': 'toggle_off'})
+                else:
+                    checks.append({'index': idx, 'item': it['item'], 'image_ref': it['image_ref'], 'point': it['point'],
+                                   'status': 'not_confirmed',
+                                   'judge_note': 'public receipts do not confirm completed toggle_off with no active process'})
+                continue
+
+            rev = self._ref_revision(it['image_ref']) if it['image_ref'] else None
             status, preclose = None, None
             if it['image_ref'] is None or it['point'] is None:
                 status = 'no_evidence'
-            elif rev is None or rev < self.fresh_after:
-                rev2 = _revision(it.get('closed_image_ref')) if it.get('closed_image_ref') else None
+            elif (it.get('closed_image_ref') is not None
+                  or rev is None
+                  or rev < self._required_fresh_rev(it['image_ref'])):
+                rev2 = self._ref_revision(it.get('closed_image_ref')) if it.get('closed_image_ref') else None
                 preclose = self.preclose_window(rev) if rev is not None else None
-                if preclose is None or rev2 is None or rev2 < self.fresh_after or it.get('closed_point') is None:
+                if (preclose is None or rev2 is None
+                        or rev2 < self._required_fresh_rev(it.get('closed_image_ref'))
+                        or it.get('closed_point') is None):
                     status, preclose = 'stale_image', None
             if status is None:
                 try:
@@ -206,7 +469,11 @@ class FinishEvidence:
                 else:
                     crops = self.crop(data, it['point']) if self.crop else []
                     crops2 = self.crop(data2, it['closed_point']) if (preclose and self.crop) else []
-                    judge_items.append((idx, it, crops))
+                    claim_item = it['item']
+                    if _TOGGLE_OFF_RE.search(_norm(claim_item)) and self.toggle_off_confirmed():
+                        claim_item = (claim_item
+                                      + ' (public action receipt confirms toggle_off; judge only what is visually observable)')
+                    judge_items.append((idx, {**it, 'item': claim_item}, crops))
                     if preclose:
                         judge_items.append((CLOSED_CLAIM_OFFSET + idx,
                                             {**it, 'item': 'the enclosure holding: ' + it['item'] + ' — is closed now'},
@@ -257,6 +524,7 @@ class FinishEvidence:
                      'fresh_after_revision': self.fresh_after, 'checks': checks, 'dropped_items': dropped,
                      'judge': judge_record, 'judge_usage_total': dict(self.judge_usage),
                      'verified_by_preclose_image_total': self.preclose_used})
+        self._save()
         if decision != 'sent_back':
             return True, {'finish_evidence': {'decision': decision}}, []
         for c in open_items:
