@@ -40,7 +40,7 @@ def publish(archive, stage, destination):
         files[file.relative_to(stage)] = stage
     for file in ("trace.js", "trace.css", "goals.js"):
         files[Path(file)] = HERE.parents[1] / "src/manipulation_agent/replay_assets"
-    for file in ("gallery.js", "gallery.css"):
+    for file in ("agent_steps.js", "gallery.js", "gallery.css"):
         files[Path(file)] = HERE / "gallery"
     files[Path("index.json")] = archive
     files[Path("index.html")] = HERE / "gallery"

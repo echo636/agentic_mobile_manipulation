@@ -122,7 +122,7 @@ python scripts/minecraft/render_player_replay.py "$MC_GAME_RUN/player-samples.js
 
 ### 按任务查看整局回放
 
-[任务总览](http://10.76.5.241:18872/tasks/?page=overview) 按工单和 Minimal、A、A+B 分组。[整局播放器](http://10.76.5.241:18872/tasks/) 的时间轴使用原始回合时钟。工具记录复用 BEHAVIOR 的展示组件，可查看原始参数、返回图像、目标笔记以及当时引用的图像选点。点击小脑事件可查看输入画面和窗口点击顺序。末尾独立裁判保留原判及计数。
+[任务总览](http://10.76.5.241:18872/tasks/?page=overview) 按工单和 Minimal、A、A+B 分组。点击回合默认逐个查看服务端记录的 `agent_step_admitted`。每个 `act` 或 `look` 步骤可对照调用前后的四向模型原图、选点、动作回执，以及这个委派期间的小脑指令与窗口点击。用左右方向键翻步，步骤选择器也提供初始观测和终局裁判。规划和笔记保留在相邻决策的工具调用中。[整局播放器](http://10.76.5.241:18872/tasks/) 的时间轴使用原始回合时钟。工具记录复用 BEHAVIOR 的展示组件，可查看原始参数、返回图像、目标笔记以及当时引用的图像选点。点击小脑事件可查看输入画面和窗口点击顺序。末尾独立裁判保留原判及计数。
 
 归档包含 `index.json` 和各回合 `runs/<id>/episode.json`、观测 JPEG。以下命令在独立目录构建播放器所需文件。连续记录回合保留原先的第一人称 MP4 和字幕，使用同一份原始采样导出四向视频。
 
@@ -133,4 +133,4 @@ python scripts/minecraft/render_player_replay.py "$MC_SAMPLES" "$MC_ASSETS" "$MC
 python scripts/minecraft/gallery_publish.py "$MC_ARCHIVE" "$MC_STAGE" "$MC_WEB/tasks"
 ```
 
-`?run=<id>&t=<秒>` 可分享指定时刻，`view=around` 选连续四向，`view=observations` 选关键帧，`panel=trace` 打开该时刻的工具记录。采集于不同操作接口的工具图像与整局视频分别保留。
+`?run=<id>&step=<编号>` 可分享指定 Agent Step，`step=final` 打开独立裁判。`?run=<id>&t=<秒>` 可分享指定视频时刻，`view=around` 选连续四向，`view=observations` 选关键帧，`panel=trace` 打开该时刻的工具记录。采集于不同操作接口的工具图像与整局视频分别保留。

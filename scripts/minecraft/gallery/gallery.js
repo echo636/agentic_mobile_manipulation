@@ -26,6 +26,7 @@ function clock() { return beyondMedia ? ep.duration : pendingTime ?? video.curre
 function urlFor(id, t, camera, section) {
   const u = new URL('./', location.href);
   u.searchParams.set('run', id);
+  if (Number.isFinite(t) && t === 0) u.searchParams.set('mode','video');
   if (Number.isFinite(t) && t > 0) u.searchParams.set('t', Number(t.toFixed(2)));
   if (camera && camera !== (rows.find(r => r.id === id)?.video ? 'front' : 'observations')) u.searchParams.set('view', camera);
   if (section === 'trace') u.searchParams.set('panel', section);
@@ -35,6 +36,12 @@ function updateLink(write=false) {
   if (!ep) return;
   const url = urlFor(ep.id, clock(), activeCamera, panel);
   $('permalink').href = url;
+  if (record?.agent_steps?.length) {
+    const at=record.agent_steps.filter(s=>s.t<=clock()+.005).pop();
+    const step=new URL(urlFor(ep.id));
+    step.searchParams.set('step',beyondMedia?'final':at?.number??0);
+    $('stepMode').href=step.href;
+  }
   if (write) history.replaceState(null, '', url);
 }
 async function json(url) {
@@ -231,9 +238,25 @@ async function main() {
   $('goal').textContent=ep.goal;
   $('verdict').textContent='独立裁判通过 · '+ep.tier+' · '+ep.id;
   document.title=ep.title+' · '+ep.id+' | Minecraft 回放';
+  const tierInfo = {Minimal:'基础视觉执行', A:'视觉执行＋目标树与记忆', 'A+B':'目标树与记忆＋任务图调度'};
+  $('tierInfo').textContent=ep.tier+' · '+tierInfo[ep.tier];
+  $('group').onchange=library; library();
+  const requestedStep=query.has('step');
+  const videoMode=!requestedStep && (query.get('mode')==='video' || ['t','panel','view'].some(k=>query.has(k)));
+  $('stepMode').href=urlFor(ep.id);
+  $('videoMode').href=urlFor(ep.id,0);
+  (videoMode?$('videoMode'):$('stepMode')).setAttribute('aria-current','page');
+  if (!videoMode) {
+    document.querySelector('.viewer').hidden=true;
+    document.querySelector('.inspector').hidden=true;
+    record=await json('runs/'+pick.id+'/trace.json');
+    $('stepView').hidden=false;
+    showAgentSteps(ep,record,query.get('step'));
+    return;
+  }
   const views=ep.video?['front','around','observations']:['observations'];
   for (const key of views) $('camera').add(new Option(cameras[key][0],key));
-  $('group').onchange=library; library(); buildEvents();
+  buildEvents();
   const start=Number(query.get('t'))||0;
   source(views.includes(query.get('view'))? query.get('view'):views[0],Math.max(0,Math.min(start,ep.duration)));
   $('camera').onchange=()=>{const t=clock(), play=!video.paused;source($('camera').value,t,play);updateLink(true);};

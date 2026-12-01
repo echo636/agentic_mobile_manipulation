@@ -4,7 +4,6 @@ import base64
 import hashlib
 import json
 import re
-from collections import defaultdict, deque
 from datetime import datetime
 from pathlib import Path
 
@@ -25,8 +24,42 @@ def dump(path, record):
     tmp.replace(path)
 
 
-def signature(name, args):
-    return name, json.dumps(args, sort_keys=True, separators=(",", ":"))
+def action_sequence(server, calls, receipts, trace, timings, motors):
+    """Bind model observations to admitted actions and to motor turns inside each call."""
+    admits = {r["request_id"]: r["step"] for r in server if r["kind"] == "agent_step_admitted"}
+    issued = {r["call_id"]: r for r in trace if r["kind"] == "tool_call"}
+    results = {r["call_id"]: r for r in trace if r["kind"] == "tool_result"}
+    time_by_call = {e["call_id"]: timings[e["step"]]["t"] for e in issued.values() if "step" in e}
+    steps, before, inventory, linked = [], [], [], set()
+    directions = {"front", "back", "left", "right"}
+    for call in calls:
+        key = call["request_id"]
+        reply = receipts[key]
+        public = reply["result"]
+        after = [im for im in results[key]["images"] if im["view"] in directions]
+        player = public.get("player", {})
+        if key in admits:
+            target = call["arguments"].get("target") or {}
+            if target.get("image_ref") and not any(im["image_ref"] == target["image_ref"] for im in before):
+                raise ValueError(f"Missing selected observation in step {admits[key]}")
+            if len(before) != 4 or len(after) != 4:
+                raise ValueError(f"Incomplete step observations for {key}")
+            start, end = [datetime.fromisoformat(rec["at"]).timestamp() for rec in (call, reply)]
+            indices = [idx for idx, (stamp, _) in motors.items() if start <= stamp <= end]
+            if linked.intersection(indices):
+                raise ValueError("A motor turn belongs to multiple agent steps")
+            linked.update(indices)
+            steps.append(dict(number=admits[key], tool=call["name"], request_id=key, t=time_by_call[key],
+                              before=before, after=after, before_inventory=inventory,
+                              after_inventory=player.get("inventory"), motor_events=indices,
+                              ok=public["ok"], error=public.get("error"), receipt=player.get("last_operation")))
+        if after:
+            before = after
+        if "inventory" in player:
+            inventory = player["inventory"]
+    if linked != set(motors) or [s["number"] for s in steps] != list(range(1, len(admits)+1)):
+        raise ValueError("Incomplete or unordered agent step sequence")
+    return steps
 
 
 def export(run, ep, output):
@@ -39,9 +72,7 @@ def export(run, ep, output):
     receipts = {r["request_id"]: r for r in server if r["kind"] == "tool_result"}
     timeline = [e for e in ep["events"] if e["group"] == "brain"]
     assert len(timeline) == len(calls)
-    awaiting = defaultdict(deque)
-    for row, event in zip(calls, timeline):
-        awaiting[signature(row["name"], row["arguments"])].append((row, event["t"]))
+    awaiting = {receipts[row["request_id"]]["id"]: (row, event["t"]) for row, event in zip(calls, timeline)}
     notes_path = run / "harness/task_notes.json"
     final_notes = read(notes_path) if notes_path.is_file() else {}
     trace, steps = [], []
@@ -54,11 +85,17 @@ def export(run, ep, output):
         blocks = result.get("content") or []
         texts = [b["text"] for b in blocks if b["type"] == "text"]
         # Calls rejected before reaching the harness have no server clock or jump link.
-        matches = awaiting[signature(name, args)]
+        try:
+            delivered = json.loads(texts[0])
+        except (IndexError, ValueError):
+            delivered = {}
+        evidence_id = delivered.get("evidence_id") if isinstance(delivered, dict) else None
         receipt = None
         common = dict(tool=name, call_id=f"model-{index}", source="模型工具接口", source_line=index+1)
-        if matches:
-            call, t = matches.popleft()
+        if evidence_id:
+            call, t = awaiting.pop(evidence_id)
+            if (name, args) != (call["name"], call["arguments"]):
+                raise ValueError(f"Conflicting tool and server evidence for {evidence_id}")
             step = len(steps)
             receipt = receipts.get(call["request_id"])
             timing = dict(index=step, tool=name, t=t)
@@ -98,7 +135,7 @@ def export(run, ep, output):
         trace.append(dict(kind="tool_result", images=images, image_count=len(images), text_blocks=texts,
                           structured_content=result.get("structured_content"), error=item.get("error"),
                           status=item.get("status"), **common))
-    if any(awaiting.values()):
+    if awaiting:
         raise ValueError(f"Unpaired server calls in {ep['id']}")
     motor = []
     for decision in records(run / "game/decisions.jsonl"):
@@ -113,8 +150,9 @@ def export(run, ep, output):
     motor.sort(key=lambda m: m[0])
     assert len(events) == len(motor)
     motor_steps = {i: m[1] for i, m in zip(events, motor)}
-    dump(root / "trace.json", dict(tool_trace=trace, steps=steps, motor=motor_steps))
-    return dict(id=ep["id"], tool_calls=len(trace)//2, server_calls=len(steps),
+    admitted = action_sequence(server, calls, receipts, trace, steps, dict(zip(events, motor)))
+    dump(root / "trace.json", dict(tool_trace=trace, steps=steps, motor=motor_steps, agent_steps=admitted))
+    return dict(id=ep["id"], tool_calls=len(trace)//2, server_calls=len(steps), agent_steps=len(admitted),
                 attachments=sum(e.get("image_count", 0) for e in trace), motor_actions=len(motor))
 
 
