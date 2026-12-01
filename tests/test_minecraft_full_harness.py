@@ -133,3 +133,11 @@ class DirectPlayerContract(unittest.TestCase):
         text = player_instructions('minimal', planning=False, memory=False, review=False, control='direct')
         self.assertIn('crosshair',text)
         self.assertNotIn('Delegate',text)
+
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        backend.current = dict(game_seconds=2, walking_seconds=0, walked=0, feedback='mouse_move completed')
+        backend.command = Mock()
+        backend.robot_clock = SimpleNamespace(last_action=None)
+        backend.execute_visual('mouse_move',None,None,player_input={'down':45})
+        backend.command.assert_called_once_with('mouse_move',right=0,down=45)

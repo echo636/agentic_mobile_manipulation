@@ -37,7 +37,7 @@ DIRECT_INPUTS = {
 }
 DIRECT_DESCRIPTION = """Send one player input yourself. Use the current revision. target is null in the
 world. In an open GUI, gui_click needs a current image_ref and normalized point. input contains only
-the parameters for its primitive: keys(keys,ticks), mouse_move(right,down) in relative degrees,
+the parameters for its primitive: keys(keys,ticks), mouse_move(right,down) in relative degrees (omit a stationary axis),
 mouse_left(ticks) holds at the crosshair, mouse_right() uses at the crosshair, hotbar(slot) selects
 1–9, gui_click(button) clicks a slot, escape() closes a window, wait(ticks) idles. Use {} for
 parameterless inputs. Each call returns the resulting view. 20 ticks is about one second."""

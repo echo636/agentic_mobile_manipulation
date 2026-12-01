@@ -242,8 +242,14 @@ class DirectMinecraftBackend(MinecraftBackend):
         if primitive == 'look':
             primitive = 'mouse_move'
             params = dict(right=-options['yaw_degrees'], down=0)
+        if primitive == 'mouse_move' and params:
+            params = {'right': 0, 'down': 0, **params}
         if primitive not in DIRECT_INPUTS or set(params) != set(DIRECT_INPUTS[primitive]):
-            raise SkillError('invalid_arguments', 'Check the required parameters for this player input.')
+            expected = ', '.join(DIRECT_INPUTS.get(primitive, ())) or 'no parameters'
+            self.last_receipt = dict(status='rejected', report=f'{primitive} expects {expected}.',
+                                     controls_sent={}, walked_blocks=0)
+            self.robot_clock.last_action = None
+            raise SkillError('player_input_rejected', self.last_receipt['report'])
         start = self.current
         params = dict(params)
         if target is not None:
