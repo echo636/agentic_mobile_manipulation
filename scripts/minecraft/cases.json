@@ -198,5 +198,27 @@
         "count": 1
       }
     ]
+  },
+  {
+    "id": "smelt_and_fetch",
+    "home": 8,
+    "instruction": "Deliver exactly 8 stone and 1 emerald to the chest immediately beside your original spawn as early as possible. The other chest holds supplies. Cobblestone smelts into stone with coal, at ten seconds per item. World time continues while you think.",
+    "jobs": [
+      {
+        "station": "furnace",
+        "x": 2,
+        "input": "cobblestone",
+        "output": "stone",
+        "count": 8,
+        "skill": "smelt"
+      },
+      {
+        "station": "supply",
+        "x": 14,
+        "output": "emerald",
+        "count": 1,
+        "skill": "fetch"
+      }
+    ]
   }
 ]

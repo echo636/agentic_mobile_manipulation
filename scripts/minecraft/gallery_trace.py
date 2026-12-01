@@ -78,7 +78,11 @@ def export(run, ep, output):
     receipts = {r["request_id"]: r for r in server if r["kind"] == "tool_result"}
     timeline = [e for e in ep["events"] if e["group"] == "brain"]
     assert len(timeline) == len(calls)
-    awaiting = {receipts[row["request_id"]]["id"]: (row, event["t"]) for row, event in zip(calls, timeline)}
+    awaiting = {receipts[row["request_id"]]["id"]: (row, event["t"]) for row, event in zip(calls, timeline)
+                if row["request_id"] in receipts}
+    interrupted = [dict(tool=row["name"],request_id=row["request_id"],at=row["at"],
+                        arguments=row["arguments"]) for row in calls if row["request_id"] not in receipts]
+    calls = [row for row in calls if row["request_id"] in receipts]
     notes_path = run / "harness/task_notes.json"
     final_notes = read(notes_path) if notes_path.is_file() else {}
     trace, steps, messages = [], [], []
@@ -161,7 +165,7 @@ def export(run, ep, output):
     assert len(events) == len(motor)
     motor_steps = {i: m[1] for i, m in zip(events, motor)}
     admitted = action_sequence(server, calls, receipts, trace, steps, dict(zip(events, motor)))
-    dump(root / "trace.json", dict(tool_trace=trace, steps=steps, motor=motor_steps, agent_steps=admitted))
+    dump(root / "trace.json", dict(tool_trace=trace, steps=steps, motor=motor_steps, agent_steps=admitted, unfinished_server_calls=interrupted))
     native_page = render(ep, trace, steps, admitted, motor_steps, messages)
     temp = root / "agent_steps.next"
     temp.write_text(native_page)

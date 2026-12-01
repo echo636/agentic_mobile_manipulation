@@ -17,6 +17,7 @@ def measure_work(log, start, end):
     """A transition at tick t describes that sampled tick, up to the next transition."""
     states = []
     deliveries = []
+    pickups = {}
     for line in log.splitlines():
         match = re.search(r'MC_WORK (\d+) ([01]) (.+)', line)
         if match:
@@ -28,6 +29,9 @@ def measure_work(log, start, end):
                     raise ValueError(f'Furnace {station} unavailable at tick {tick}')
                 furnaces[station] = (busy == '1', int(items[0]))
             states.append((int(tick), moving == '1', furnaces))
+        pickup = re.search(r'MC_FIRST_PICKUP (\d+) (\d+)', line)
+        if pickup:
+            pickups[pickup[2]] = int(pickup[1])
         match = re.search(r'MC_FIRST_DELIVERY (\d+)', line)
         if match:
             deliveries.append(int(match[1]))
@@ -37,6 +41,7 @@ def measure_work(log, start, end):
         raise ValueError('Game ticks out of order')
     busy_ticks = Counter({station: 0 for station in states[0][2]})
     simultaneous = moving_busy = 0
+    pickup_during_cooking = {}
     first_active = {}
     for index, (tick, moving, furnaces) in enumerate(states):
         next_tick = states[index+1][0] if index+1 < len(states) else end
@@ -48,6 +53,9 @@ def measure_work(log, start, end):
             first_active.setdefault(station, dict(after_start_ticks=max(tick,start)-start,
                                                  input_item_id=furnaces[station][1]))
             busy_ticks[station] += span
+        for station, when in pickups.items():
+            if tick <= when < next_tick:
+                pickup_during_cooking[station] = bool(active)
         if len(active) > 1:
             simultaneous += span
         if moving and active:
@@ -55,6 +63,8 @@ def measure_work(log, start, end):
     goal = deliveries[0] if deliveries else None
     return dict(furnace_busy_ticks=dict(busy_ticks), simultaneous_cooking_ticks=simultaneous,
                 walking_during_cooking_ticks=moving_busy, first_activity=first_active,
+                first_pickup_after_start_ticks={s:t-start for s,t in pickups.items()},
+                pickup_during_cooking=pickup_during_cooking,
                 ticks_to_first_exact_delivery=goal-start if goal is not None else None,
                 ticks_from_delivery_to_final_score=end-goal if goal is not None else None)
 
@@ -97,8 +107,9 @@ def measure(run, server_log):
                    passed=verdict['passed'],model=control['model'],source=verdict['source'],
                    elapsed_s=round(verdict['elapsed_s'],2),elapsed_ticks=verdict['elapsed_ticks'],
                    walked_blocks=round(verdict['walked'],2),final_items=verdict.get('final_items',verdict.get('delivery')),
-                   agent_steps=harness['agent_steps'],harness_action_count=harness['actions'],
+                   agent_steps=harness['agent_steps'],harness_action_count=harness.get('actions'),
                    server_tools=dict(Counter(c['name'] for c in calls.values())),
+                   tools_without_receipt=sorted(calls.keys()-{r['request_id'] for r in receipts}),
                    graph_statuses=dict(plan_status),graph_server_seconds=round(graph_seconds,3),all_server_tool_seconds=round(busy,2),
                    handoff_cadence=control['rolling_handoff_steps'],
                    handoffs=sum(c['mode']=='handoff' for c in control['rate_limit_continuations']),

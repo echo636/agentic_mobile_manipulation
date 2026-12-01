@@ -62,7 +62,7 @@ end
 
 -- Private timing evidence only. Sample on the world thread and log transitions.
 -- A lit furnace can continue burning after it finishes the last item.
-local prior_furnaces = {}
+local prior_furnaces, first_pickups = {}, {}
 local last_player_x, last_player_z, last_row, first_delivery
 local function measure_work(w)
     if not prepared or w:GetName() ~= "world" then return end
@@ -73,6 +73,13 @@ local function measure_work(w)
         moving = last_player_x ~= nil and
             (math.abs(x-last_player_x) + math.abs(z-last_player_z)) > 0.001
         last_player_x, last_player_z = x, z
+        for _,j in ipairs(case.jobs) do
+            if j.skill == "fetch" and not first_pickups[j.x] and
+                    p:GetInventory():HowManyItems(cItem(ids[j.output],1)) >= j.count then
+                first_pickups[j.x] = tick
+                LOG("MC_FIRST_PICKUP "..tick.." "..j.x)
+            end
+        end
     end)
     local row = {moving and "1" or "0"}
     for _, j in ipairs(case.jobs) do

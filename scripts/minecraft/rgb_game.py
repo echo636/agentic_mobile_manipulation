@@ -51,6 +51,7 @@ def main(args):
         instruction='Deliver one diamond to the chest immediately beside your original spawn.'
     if any(j['skill']=='smelt' for j in case['jobs']):
         instruction+=' Available recipes are cobblestone to stone and sand to glass, ten seconds per item with coal as fuel.'
+    instruction=case.get('instruction',instruction)
     cuberite_world(args.install.resolve(),world,case,measure_work=args.measure_work)
     with socket.socket() as s:
         s.bind(('127.0.0.1',0));port=s.getsockname()[1]
