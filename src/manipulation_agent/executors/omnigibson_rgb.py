@@ -1057,6 +1057,12 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
                                 opening_note['stance']='front_of_opening'
                 except Exception as exc:
                     opening_note={'status':'error','error':f'{type(exc).__name__}: {exc}'[:200]}
+            if getattr(target,'front_only',False) and (opening_note or {}).get('stance')!='front_of_opening':
+                # rc5c2 MAS_LOCAL_OPENING_STANCE: within reach and no usable front cell -> no move (rc4 behaviour)
+                if hasattr(self,'_local_record'):
+                    self._local_record(phase='opening_front_skipped',opening_front=opening_note)
+                return {'strategy':'opening_front_skipped','path_distance_m':0.0,
+                        'nav_status':'already_at_closest_approach'}
             operation=getattr(self,'_local_operation',None)
             if reach_fallback is not None and operation is not None:
                 operation.reach_m=min(self.local_limits.fallback_reach_m,reach_fallback+2*float(trav.map_resolution))

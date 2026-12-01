@@ -182,3 +182,20 @@ def test_no_toggle_field_no_change(tmp_path):
     assert r['ok'] and 'state_change' not in r['effect'] and 'message' not in r['effect']
     r = _act(_harness(tmp_path / 'b', {'toggle_state_changed': False}), 'open')  # only toggles
     assert 'state_change' not in r['effect']
+
+
+def test_local_reposition_marks_front_only_when_within_reach(monkeypatch):
+    monkeypatch.delenv('MAS_LOCAL_OPENING_STANCE', raising=False); monkeypatch.delenv('MAS_OPENING_STANCE', raising=False)
+    seen = {}
+
+    class B(_Backend):
+        steps = 0
+        def _navigate(self, target, max_steps, *, for_manipulation=False):
+            seen.update(front_only=target.front_only, local=target.local_opening_stance, fm=for_manipulation)
+            return {}
+    b = B((21.58, 24.30, 1.9), SIDE)
+    op = SimpleNamespace(reach_m=1.4, step_limit=100, start_steps=0)
+    b._local_reposition('open', object(), [21.04, 25.25, 0.8], op)          # 1.09 m: within reach
+    assert seen == {'front_only': True, 'local': True, 'fm': True}
+    b._local_reposition('open', object(), [25.0, 25.25, 0.8], op)           # far: rc1 fallback allowed
+    assert seen['front_only'] is False

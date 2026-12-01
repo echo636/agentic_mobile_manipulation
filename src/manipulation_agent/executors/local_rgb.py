@@ -70,6 +70,9 @@ class LocalRGBManipulation:
         if OS.local_enabled() and primitive in OS.LOCAL_PRIMITIVES:
             anchor.selected_object=obj
             anchor.local_opening_stance=True
+            # rc5c2: already within reach -> move only to a real front cell; no front cell (e.g. the keep-out area of
+            # an open drop-down door) -> stay put instead of falling back to the rc1 rule (T3 kiln, rc5c1 reference).
+            anchor.front_only=math.dist(self._local_pose()[:2],point[:2])<=operation.reach_m
         return self._navigate(anchor,operation.step_limit-(self.steps-operation.start_steps),
                               for_manipulation=True)
 
