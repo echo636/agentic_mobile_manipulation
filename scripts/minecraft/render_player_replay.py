@@ -1,4 +1,4 @@
-"""Render a fixed-rate first-person video from the independent, timestamped player capture."""
+"""Render a fixed-rate player video from the independent, timestamped player capture."""
 import argparse
 import gzip
 import hashlib
@@ -19,7 +19,7 @@ def window_key(window):
     return ('window', window['type'], window['start'], window['slots'], window['cursor'], widths)
 
 
-def render(samples, assets, output, fps=20):
+def render(samples, assets, output, fps=20, camera="front"):
     if output.exists():
         raise FileExistsError(output)
     pending = output.with_suffix('.partial.mp4')
@@ -62,7 +62,8 @@ def render(samples, assets, output, fps=20):
                 if window:
                     image, _ = gui(window, assets)
                 else:
-                    image, _ = scene({**world, **view}, assets, None, recorded_front=True)
+                    image, _ = scene({**world, **view}, assets, None,
+                                     recorded_front=camera == "front", player_views=camera == "around")
                 pixels = image.resize((660,450), Image.Resampling.BILINEAR).tobytes()
                 previous_key = key
                 changes += 1
@@ -88,5 +89,6 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('samples','assets','output'):
         p.add_argument(name,type=Path)
+    p.add_argument("--camera", choices=("front", "around"), default="front")
     args = p.parse_args()
-    print(json.dumps(render(args.samples,args.assets,args.output)))
+    print(json.dumps(render(args.samples,args.assets,args.output,camera=args.camera)))

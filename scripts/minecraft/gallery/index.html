@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Minecraft · 完整任务回放</title>
+<link rel="stylesheet" href="trace.css"><link rel="stylesheet" href="gallery.css">
+<script defer src="goals.js"></script><script defer src="trace.js"></script><script defer src="gallery.js"></script>
+</head>
+<body><header class="top"><div class="wide topinner"><span class="brand">Minecraft <span>/</span> 任务回放</span><nav aria-label="页面"><a id="overviewLink" href="?page=overview">任务总览</a><a id="watchLink" href="./">回放分组</a><a href="../">小脑特写 ↗</a></nav></div></header>
+<main class="wide">
+<p id="error" role="alert" hidden></p>
+<section id="overview" hidden>
+<div class="heading"><div><h1>完整任务总览</h1><p id="coverage"></p></div></div>
+<div class="card table-scroll"><table><thead><tr><th>任务 / 交付目标</th><th>Minimal</th><th>A</th><th>A+B</th></tr></thead><tbody id="taskTable"></tbody></table></div>
+<p class="muted">Minimal 提供视觉选点和动作回执。A 增加目标树、笔记和历史观测，A+B 再增加任务图调度器。表中只列出已归档的通过回合。</p>
+</section>
+<section id="watch" hidden>
+<div class="heading"><div><h1 id="name">完整任务回放</h1><p id="goal"></p></div><span class="verdict" id="verdict"></span></div>
+<div class="layout"><div class="workspace">
+<section class="card viewer">
+<div class="toolbar"><label for="camera">播放视角</label><select id="camera"></select><a id="mp4" target="_blank" rel="noopener">打开 MP4 ↗</a></div>
+<video id="player" controls playsinline preload="metadata" aria-label="完整任务视频"></video>
+<div class="transport"><label for="speed">倍速</label><select id="speed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select><label id="captionLabel" hidden><input type="checkbox" id="captions"> 大脑指令字幕</label><a id="permalink">此刻链接</a></div>
+<p class="caption" id="viewinfo"></p></section>
+<section class="card inspector"><div class="tabbar" aria-label="回放内容"><button id="eventsTab" aria-pressed="true">整局时间线</button><button id="traceTab" aria-pressed="false">完整工具记录</button></div>
+<section id="eventPanel"><div class="eventctrl"><label for="filter">事件</label><select id="filter"><option value="all">全部</option><option value="brain">大脑</option><option value="motor">小脑</option><option value="receipt">工具回执</option><option value="judge">终局裁判</option></select><div class="pager"><button id="prev" aria-label="上个事件">↑ 上一步</button><button id="next" aria-label="下个事件">↓ 下一步</button></div></div>
+<div class="eventbody"><div id="eventList" aria-label="事件列表"></div><article id="eventDetail"><div class="stamp" id="eventTime"></div><h2 id="eventName"></h2><p id="eventText"></p><p class="muted" id="eventMore"></p><div id="motorImage" hidden><div id="motorCanvas"></div><small>小脑收到的画面，数字按实际点击顺序标注。</small></div></article></div></section>
+<section id="tracePanel" hidden><p class="caption" id="traceStatus">读取工具记录…</p><div id="tool-trace-feed"></div></section>
+</section></div>
+<aside class="card library"><h2>回放分组</h2><div class="librarytop"><label for="group">任务范围</label><select id="group"><option value="all">全部工单</option><option value="continuous">有连续录像</option><option value="public">公开任务移植</option><option value="calibration">单件校准</option></select></div><div id="library"></div><p class="footnote" id="libCount"></p></aside></div>
+</section></main></body></html>

@@ -119,3 +119,18 @@ python scripts/minecraft/render_player_replay.py "$MC_GAME_RUN/player-samples.js
 ```
 
 程序也接受 gzip 压缩的采样文件，运行环境需含 NumPy、Pillow 和 ffmpeg。输出 JSON 记录首尾时间、样本数、最大采样间隔和编码时长，可按墙钟与大脑工具调用、小脑动作和独立裁判对齐。历史决策图像只能用于按时间查看关键帧。
+
+### 按任务查看整局回放
+
+[任务总览](http://10.76.5.241:18872/tasks/?page=overview) 按工单和 Minimal、A、A+B 分组。[整局播放器](http://10.76.5.241:18872/tasks/) 的时间轴使用原始回合时钟。工具记录复用 BEHAVIOR 的展示组件，可查看原始参数、返回图像、目标笔记以及当时引用的图像选点。点击小脑事件可查看输入画面和窗口点击顺序。末尾独立裁判保留原判及计数。
+
+归档包含 `index.json` 和各回合 `runs/<id>/episode.json`、观测 JPEG。以下命令在独立目录构建播放器所需文件。连续记录回合保留原先的第一人称 MP4 和字幕，使用同一份原始采样导出四向视频。
+
+```sh
+python scripts/minecraft/gallery_keyframes.py "$MC_ARCHIVE" "$MC_STAGE/media"
+python scripts/minecraft/gallery_trace.py "$MC_ARCHIVE" "$MC_STAGE" "$MC_CAPTURE_BATCH" "$MC_HARNESS_BATCH" "$MC_PUBLIC_BATCH"
+python scripts/minecraft/render_player_replay.py "$MC_SAMPLES" "$MC_ASSETS" "$MC_STAGE/media/$MC_ID-around.mp4" --camera around
+python scripts/minecraft/gallery_publish.py "$MC_ARCHIVE" "$MC_STAGE" "$MC_WEB/tasks"
+```
+
+`?run=<id>&t=<秒>` 可分享指定时刻，`view=around` 选连续四向，`view=observations` 选关键帧，`panel=trace` 打开该时刻的工具记录。采集于不同操作接口的工具图像与整局视频分别保留。
