@@ -231,6 +231,7 @@ def main(argv=None, *, allow_client=False):
         p.add_argument('--probe', action='store_true', help='Report installed CLI capabilities; does not call a model')
     p.add_argument("--minecraft-control", choices=("direct", "motor"), default="direct")
     p.add_argument("--minecraft-front", action="store_true")
+    p.add_argument("--async-planner", action="store_true", help="Run the Minecraft advisor in the background")
     p.add_argument("--planner-release", type=Path, help="Extracted, frozen independent DAG advisor release")
     p.add_argument("--environment",choices=("robot","minecraft"),default="robot")
     p.add_argument("--model", default='gpt-6.1-sol')
@@ -324,6 +325,8 @@ def main(argv=None, *, allow_client=False):
         p.error('Rate-limit resume is supported only for Codex, Claude and Agy')
     if args.permanent_route_forks < 0 or (args.permanent_route_forks and client != 'codex'):
         p.error('Permanent route forks require Codex and a nonnegative count')
+    if args.async_planner and not args.planner_release:
+        p.error("--async-planner requires --planner-release")
     if args.planner_release and not (args.environment == 'minecraft' and args.minecraft_front and
                                      args.planner_model and args.model_provider_profile == 'yyf'):
         p.error('The external DAG release requires the Minecraft front-camera arm and YYF planner')
@@ -389,14 +392,20 @@ def main(argv=None, *, allow_client=False):
         if args.planner_release:
             planner_src = (args.planner_release / 'src').resolve(strict=True)
             isolated = ['PYTHONPATH=' + str(planner_src), args.planner_python]
-            exported = subprocess.check_output(['/usr/bin/env', *isolated, '-B', '-c',
-                'import json; from manipulation_agent.agent.planning_subagent import ACTOR_INSTRUCTION, PLANNER_TOOL, UPDATE_PLAN_TOOL; print(json.dumps([ACTOR_INSTRUCTION, PLANNER_TOOL, UPDATE_PLAN_TOOL]))'],
-                cwd=args.output, text=True)
+            if args.async_planner:
+                controller = str(Path(__file__).resolve().parent / 'minecraft' / 'async_advisor.py')
+                export_args = [controller, '--catalog']
+                server_args = [controller, '--config', str(planner_path)]
+            else:
+                export_args = ['-c', 'import json; from manipulation_agent.agent.planning_subagent import ACTOR_INSTRUCTION, PLANNER_TOOL, UPDATE_PLAN_TOOL; print(json.dumps([ACTOR_INSTRUCTION, PLANNER_TOOL, UPDATE_PLAN_TOOL]))']
+                server_args = json.loads(args.mcp_args_json)
+            exported = subprocess.check_output(['/usr/bin/env', *isolated, '-B', *export_args],
+                                               cwd=args.output, text=True)
             actor_guidance, plan_tool, update_tool = json.loads(exported)
             instructions += actor_guidance
             catalog = [*catalog, plan_tool, update_tool]
             args.mcp_command = '/usr/bin/env'
-            args.mcp_args_json = json.dumps([*isolated, *json.loads(args.mcp_args_json)])
+            args.mcp_args_json = json.dumps([*isolated, *server_args])
         else:
             instructions += ACTOR_INSTRUCTION
             catalog = [*catalog, PLANNER_TOOL]
@@ -446,7 +455,7 @@ def main(argv=None, *, allow_client=False):
                         player_executor=args.minecraft_control,
                         motor_rgb_views=[] if args.minecraft_control=='direct' else ['front','back','left','right','window'])
     if planner_config is not None:
-        metadata['planning_subagent'] = planner_config
+        metadata['planning_subagent'] = {**planner_config, 'delivery': 'async' if args.async_planner else 'sync'}
     if project.client_storage is not None:
         metadata['client_storage'] = project.client_storage
     metadata['provider_recovery'] = dict(max_resumes=args.rate_limit_resumes,
