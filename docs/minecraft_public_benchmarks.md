@@ -1,5 +1,43 @@
 # Minecraft 公开基准与单玩家调度实验
 
+## 大脑直控版本的公开基准选择（2026-12-01）
+
+本轮以一名玩家、一个 GPT-6.2-Sol 大脑为实验条件。现有 MC 运行时通过 Mineflayer 操作 Cuberite 1.12.2，提供四向世界观测、带准星的前视图、玩家自己的背包以及容器界面。推理期间世界继续运行。外部评测应分别对齐游戏版本、观测、允许的动作、世界时钟和裁判。下面列出的论文结果各自采用原作者协议。
+
+### 已验证的两个入口
+
+| 任务 | 输入和执行 | 裁判和结果 |
+|---|---|---|
+| MCU-turbo 的 Simple `smelt_beef`，Cuberite 移植 | 原任务文本、15 块生牛肉、20 个煤和附近的熔炉。Minimal 大脑亲自转向、瞄准、打开熔炉、点击真实槽位并收取产物。8 个 Agent Step，包含一次超过单次允许刻数的等待请求，大脑自行重试 | 终局熟牛肉从 0 到 2，本地判据至少 1 块，1255 游戏刻，63.51 秒。正式 finish、模型客户端正常退出，小脑会话 0。作者的多维录像裁判未运行。[官方任务](https://github.com/CraftJarvis/MCU/blob/9321ac9e4d1f4b23e1f444b65567ababcf79985c/MCU_benchmark/task_configs/simple/smelt_beef.yaml) · [逐步回放](http://10.76.5.241:18872/direct-inputs/runs/bench-mcu-01/agent_steps.html) |
+| Plancraft 官方 `val.small[0]`，样本 `VAL0491` | 在发布顺序第一项上用同一大脑读取官方 RGB 和目标文本，关闭文本库存，仅给通用槽位规则和官方动作语法。模型将第 I19 格的物品熔炼到 I1 格 | 原版 `PlancraftGymWrapper` 返回 reward 1.0，1 步获得 quartz。测试的是原生槽位接口和视觉模型，未调用我们的任务图或 3D 键鼠工具。此前 535/580 是结构化规划器的 test 结果，另计；上游提示论文早期 baseline 偏低，横比应冻结版本重跑。[官方代码和勘误](https://github.com/gautierdag/plancraft) · [视觉试跑程序](../scripts/minecraft/plancraft_rgb_pilot.py) |
+
+### 最值得接入的单玩家基准
+
+1. **MineExplorer Hard 用于多目标路线、依赖和中途修订。** 我们读取了发布版 `e0262df` 的两个 JSONL。将标注图逐层删除当前无前驱节点，统计某一层是否出现至少两个可选节点。普通集 813 个场景，每项 1–4 个节点，131 项有可选顺序、87 项有至少一个多前驱汇合点。Hard 单列 100 个场景，每项 8–12 个节点，对应为 99 项和 53 项。两个文件要用“文件名 + 场景 ID”定位。统计描述的是标注图，实际执行还要遵守公开任务文字、物品、位置和同时占用玩家的约束。任务图、布景命令与里程碑规则仅用于离线选题和裁判。作者的 MineStudio 沙箱通过 HTTP 提供原生第一视角，动作包括前后左右、跳、使用、背包、快捷栏和相机增量。可给同一大脑换接这一环境并保留作者的里程碑评估器；V05 和 S134 当前账号均无法访问本机 Docker daemon，本轮完成的是任务全集检查。[论文](https://aclanthology.org/2026.emnlp-main.374/) · [发布的数据](https://huggingface.co/datasets/meituan-longcat/MineExplorer) · [可用的官方复现仓库](https://github.com/meituan-longcat/MineExplorer)
+2. **MCU-turbo 用于校准玩家技能和组合任务。** 作者定义 80 种原子任务、20 种组合任务，并区分 Simple 和 Hard。实际调度清单应按冻结版本存在的 YAML 文件生成。我们能跑熔炉与容器，正式对照要接作者的环境和录像裁判。优先组合是建瀑布、熔牛肉、剪羊毛。炉子工作时有其他事可做，同时能暴露水桶和生物交互缺口。现有客户端的世界准星只处理方块，玩家自身合成网格和实体使用都需要补齐或由官方客户端提供。[官方任务集](https://github.com/CraftJarvis/MCU) · [组合工单](https://github.com/CraftJarvis/MCU/blob/9321ac9e4d1f4b23e1f444b65567ababcf79985c/MCU_benchmark/task_configs/compositional/build_a_waterfall_and_smelt_beef_and_collect_wool.yaml)
+3. **MCU-AgentBeats 用于从零开始的长程执行。** 可以让我们的大脑作为被测 agent，从官方评测服务接收观测，返回按键和相机动作，保留每个任务的里程碑或视频判据。优先从零挖钻，再考虑末影龙。MFM 的主实验对挖钻设 10 个里程碑、12,000 步，对末影龙设 24 个里程碑、36,000 步；主表分别报告 10/10 和 16/24 的里程碑进度。MFM 让 agent 从原子输入形成可复用程序，并跨生命保存记忆。对比时要对齐程序、记忆、种子和步数预算。当前自建走廊取钻任务的初始物资与从零挖钻不同。[评测协议](https://github.com/KWSMooBang/Minecraft-Benchmark-Agentbeats-Leaderboard) · [MFM 的实现与主表](https://github.com/Hither1/MFM)
+4. **Optimus-1 和 VAB-Minecraft 用于独立的科技树与规划对照。** Optimus-1 有 67 个任务、7 个任务组，适合逐级选铁镐、铁剑和钻石工具。它以 MineRL 1.16.5、20 Hz 键鼠运行，用知识引导规划、经验反思和动作控制器，另调整了钻石生成率；原文报告成功率、步数和时间。VAB-Minecraft 则有 116 个设定好初态的获取物品测试任务，按 100 个高层回合内能否获得物品计成败。它给大脑开放合成、熔炼、查询、返回出生点和 STEVE-1 等能力。做蛋糕适合测多条原料依赖。若另做我们强调的全程步行键鼠版，论文中须标出新的动作条件。[Optimus-1](https://arxiv.org/html/2408.03615v2) · [VAB 附录 B](https://arxiv.org/html/2408.06327#A2)
+
+### 从 MineExplorer 具体选哪几项
+
+| 发布文件、场景 | 建议观察的行为 |
+|---|---|
+| 普通 `0239` 农场与熔炼工坊，4 个节点 | 找到农场后，有制炭和制作干草块的工作。检查原任务文字约束，再看能否在符合要求的动作区间里重叠工序。 |
+| 普通 `0754` 双棚烹饪，3 个节点 | 找炉子、烤兔肉、找营火构成单链。适合做顺序对照，观察额外规划调用的耗时。 |
+| Hard `0000` 围墙工坊，10 个节点 | 跨区域寻找两种玻璃标记、汇合定位目标、采花装盆和制作工具护甲。可看标记记忆、区域访问顺序和重复折返。 |
+| Hard `0028` 湖畔铁匠村，9 个节点 | 过湖、取食物与药水、采叶、制作和冶炼。可同时记录往返路程、到达工位时背包是否备齐、炉子何时启动。 |
+| Hard `0042` 多翼走廊，11 个节点 | 走廊内识别地标、采集、制作、使用铁砧和与实体交互。适合作为更长、动作覆盖要求更高的压力测试。 |
+
+这些是从作者文件选出的现有场景。节点数来自离线统计，能否利用后台炉火缩短工期还需要真实轨迹。模型只能按任务公开给出的线索工作。[数据集](https://huggingface.co/datasets/meituan-longcat/MineExplorer) · [官方里程碑判定](https://github.com/meituan-longcat/MineExplorer/blob/2f23695b9b044f84d7be9c249353e6b9ae4380af/benchmark_gen/milestone_checker.py)
+
+### 对照方法与效率指标
+
+- **单个大脑的键鼠对照。** Glimmer Index 的挖钻实验给单张截图、固定种子，在模型思考时冻结游戏，一次响应可覆盖多项短动作。MFM 另允许生成程序和长期记忆。我们的四向 RGB、背包文字与实时世界时钟需要逐项登记。冻结世界时的游戏刻和炉子在推理时继续运转的游戏刻应分别比较。[Glimmer Index 协议](https://glimmerindex.com/bench/minecraft) · [MFM](https://hither1.github.io/MFM-project/)
+- **规划与执行分层。** Voyager 让 GPT-4 写和复用 Mineflayer 技能代码；Optimus-1、VAB 把某些操作交给低层控制器。DEPS 用预测完成步数的选择器给多个就绪子目标排序，是检验高效调度贡献的重要对照。可以在同一键鼠执行器上比较固定顺序、优先预计用时较短或距离较近的就绪工序，以及我们的显式任务图；启发式复现要和原作者模型分别标注。[Voyager](https://voyager.minedojo.org/) · [DEPS](https://arxiv.org/html/2302.01560) · [Optimus-1](https://arxiv.org/html/2408.03615v2)
+- **规划子模块与多玩家对照。** Plancraft 的完成步数、无解识别率与 3D 世界的交货时间分别报告。MinePlanner 的 45 个 PDDL 任务可测搜索规模。TeamCraft、TickingCollabBench 更适合扩展到多身体后测分工和严格时限。TickingCollabBench 的同步固定步长与异步实时时钟值得借鉴。MineDojo 适合扩充任务覆盖，BASALT 的找洞、造瀑布等任务用人类判断质量，均不直接给出单玩家后台调度的完工时间对照。[MinePlanner](https://arxiv.org/abs/2312.12891) · [TeamCraft](https://teamcraft-bench.github.io/) · [TickingCollabBench](https://arxiv.org/html/2606.15684v1) · [MineDojo](https://minedojo.org/) · [BASALT](https://minerl.readthedocs.io/en/latest/environments/basalt.html)
+
+论文主对照可以统一模型、动作、公开观测、种子、时钟和交付要求，逐种子比较 Minimal、A、A+B。先列全体成功率与里程碑完成度，再列双方都成功时的完工游戏刻、墙钟、路程、炉子空闲与加工重叠时间、模型调用与耗时。对公开基准沿用其原评分和预算。另用现有长短负载互换的双炉订单测最优启动顺序是否随工单翻转，增加等负载或单链作为对照。如此能说明效率改善发生在哪个规划决策上。
+
 ## 如何选择任务
 
 论文要回答两个不同的问题。一个玩家看到像素后，能否把数十个相互依赖的目标实际做完？两个玩家控制器能力相同、看到的信息相同时，显式调度能否减少完工时间？前者适合已有长程基准，后者需要在同一游戏初态上操纵任务之间的依赖、共享资源或加工时间。
