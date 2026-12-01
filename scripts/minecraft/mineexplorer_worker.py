@@ -29,6 +29,8 @@ class Game:
         self.closed = False
         self.steps = self.revision = 0
         self.completed = {}
+        self.coverage = set()
+        self.mapped_location_stats = False
         self.env.reset()
         noop = self.action([], [0.,0.])
         for _ in range(20):
@@ -36,8 +38,9 @@ class Game:
         if not self.info.get('player_pos'):
             self.step(noop)
         self.checker.reset(self.info)
+        available = self.scoreable()
         self.baseline = {m['milestone_id'] for m in self.checker.check(self.info)
-                         if m.get('completed') and not m.get('no_milestone')}
+                         if m.get('completed') and m['milestone_id'] in available and not m.get('no_milestone')}
         self.checker.reset(self.info)
         self.trackable = {m['milestone_id'] for m in self.checker._milestones if m.get('rules')}
         if not self.trackable:
@@ -48,9 +51,31 @@ class Game:
 
     def step(self, action):
         obs, _, terminated, truncated, info = self.env.step(action)
+        # The image's MineRL handler may use xpos/ypos/zpos. The released rules
+        # expect x/y/z and yaw; only translate fields the engine actually provided.
+        loc = info.get('location_stats', {})
+        if not info.get('player_pos') and all(k in loc for k in ('xpos','ypos','zpos','yaw')):
+            info = {**info, 'player_pos':{k:float(loc[k+'pos']) for k in ('x','y','z')}}
+            info['player_pos']['yaw'] = float(loc['yaw'])
+            self.mapped_location_stats = True
         self.info = info
         self.frame = get_frame(obs,info)
         self.done = terminated or truncated
+
+    def scoreable(self):
+        keys = {'inventory_has':'inventory','position_inside_box':'player_pos','position_near_with_facing':'player_pos'}
+        result = set()
+        for milestone in self.checker._milestones:
+            required = set()
+            for rule in milestone.get('rules', []):
+                kind = rule['type']
+                if kind.startswith('count_in_box_'):
+                    required.add('voxels' if rule['params']['kind']=='block' else 'mobs')
+                else:
+                    required.add(keys.get(kind, kind))
+            if required and required <= self.info.keys():
+                result.add(milestone['milestone_id'])
+        return result
 
     @staticmethod
     def action(keys, camera):
@@ -68,7 +93,8 @@ class Game:
 
     def save(self,status):
         record=dict(status=status,case=self.output.name,pid=os.getpid(),host=os.uname().nodename,steps=self.steps,
-                    admitted_calls=self.revision,trackable=sorted(self.trackable),completed=self.completed,
+                    admitted_calls=self.revision,missing_evidence=sorted(self.trackable-self.coverage),
+                    mapped_location_stats=self.mapped_location_stats,trackable=sorted(self.trackable),completed=self.completed,
                     presatisfied=sorted(self.baseline),engine_info_keys=sorted(self.info),elapsed_s=time.time()-self.started)
         path=self.output/'validation.json'
         stage=path.with_suffix('.tmp')
@@ -80,7 +106,9 @@ class Game:
         if cmd=='initialize':return self.last
         if cmd=='finish':
             self.closed=True
-            self.save('passed' if self.trackable <= self.completed.keys() else 'failed')
+            passed = self.trackable <= self.completed.keys()
+            status = 'passed' if passed else 'blocked' if self.trackable - self.coverage else 'failed'
+            self.save(status)
             return dict(ok=True,closed=True)
         if cmd!='act' or self.last['terminal'] or msg['revision']!=self.revision:
             return dict(ok=False,revision=self.revision,error='Stale or terminal input')
@@ -92,9 +120,11 @@ class Game:
             action=self.action(msg['keys'],msg['camera'] if i==0 else [0.,0.])
             self.step(self.checker.augment_action_with_queries(action,self.info))
             self.steps+=1
+            available = self.scoreable()
+            self.coverage.update(available)
             for m in self.checker.check(self.info):
                 mid=m['milestone_id']
-                if m.get('completed') and mid not in self.baseline and mid in self.trackable:
+                if m.get('completed') and mid not in self.baseline and mid in available and mid in self.trackable:
                     self.completed.setdefault(mid,self.steps)
             if self.done:break
         self.revision+=1
