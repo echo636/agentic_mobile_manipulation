@@ -20,7 +20,7 @@
   runs.onchange=()=>location.assign(url(runs.value));
   jump.add(new Option('选择步骤',''));
   for(const s of data.steps)jump.add(new Option(s.index+' · '+(s.arguments?.primitive||s.tool),s.index));
-  const movie=el('a','整局录像 ↗');movie.href='../../?run='+encodeURIComponent(data.run_id)+'&mode=video';
+  const movie=el('a','整局录像 ↗');movie.href=data.minecraft_video || '../../?run='+encodeURIComponent(data.run_id)+'&mode=video';
   nav.append(movie);document.querySelector('.app-header').append(nav);
 
   const inspect=id=>{

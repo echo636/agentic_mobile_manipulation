@@ -60,9 +60,12 @@ function cameraBox(name){
 function observation(){const s=step()||(['final','evaluation'].includes(phase)?D.steps.at(-1):null);return s?.[$('input-side').value]}
 function paintCameras(){
  const obs=observation();
+ const windowFrame=mode==='input' && obs?.images?.find(im=>im.view==='window');
+ if(windowFrame && primary!=='front')setPrimary('front');
+ tiles.get('front').tile.querySelector('figcaption').textContent=windowFrame?'玩家界面':names.front;
  for(const name of views){
   if(mode==='input'&&name!=='spectator'){
-   const item=obs?.images?.find(im=>im.view===name);
+   const item=name==='front' && windowFrame ? windowFrame : obs?.images?.find(im=>im.view===name);
    if(!item?.file){blank(name,obs?'此视角未归档':'此时尚未收到 RGB');continue}
    let image=imageCache.get(item.file);
    if(!image){image=new Image();image.onload=paintCameras;image.onerror=()=>{image.dataset.failed='true';paintCameras()};image.src=item.file;imageCache.set(item.file,image);if(imageCache.size>64)imageCache.delete(imageCache.keys().next().value)}

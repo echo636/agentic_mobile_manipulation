@@ -57,10 +57,10 @@ def render(episode, trace, timings, admitted, motor, messages):
     data = dict(run_id=episode["id"], config={"task":episode["title"]+" · "+episode["tier"]+" · "+episode["id"]},
                 model="gpt-6.2-sol", instruction=episode["raw_instruction"], steps=steps,
                 model_transcript=transcript, has_public_trace=True, model_final_messages=[],
-                evaluation_offline_only={"task_success":True,"result":episode["result"]}, video=None,
-                rgb_only=True, discrete_camera_review=True)
+                evaluation_offline_only={"task_success":episode.get("passed", True),"result":episode["result"]}, video=None,
+                minecraft_video=episode.get("replay_video"), rgb_only=True, discrete_camera_review=True)
     embedded = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
-    return (render_replay_shell(embedded, title=data["config"]["task"], back_url="../../?page=overview")
+    return (render_replay_shell(embedded, title=data["config"]["task"], back_url=episode.get("overview", "../../?page=overview"))
             .replace("BEHAVIOR · EPISODE REPLAY", "MINECRAFT · EPISODE REPLAY", 1)
             .replace("ROBOT VIEW", "PLAYER VIEW", 1).replace("<h2>机器人视角</h2>", "<h2>玩家视角</h2>", 1)
             .replace("</body>", '<script src="../../episode_tools.js"></script></body>'))

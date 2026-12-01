@@ -38,13 +38,17 @@ def action_sequence(server, calls, receipts, trace, timings, motors):
         key = call["request_id"]
         reply = receipts[key]
         public = reply["result"]
-        after = [im for im in results[key]["images"] if im["view"] in directions]
+        expected = {im["image_ref"] for im in (public.get("observation") or {}).get("images", [])}
+        after = [im for im in results[key]["images"] if im["image_ref"] in expected]
         player = public.get("player", {})
         if key in admits:
             target = call["arguments"].get("target") or {}
             if target.get("image_ref") and not any(im["image_ref"] == target["image_ref"] for im in before):
                 raise ValueError(f"Missing selected observation in step {admits[key]}")
-            if len(before) != 4 or len(after) != 4:
+            def complete(images):
+                labels = [im["view"] for im in images]
+                return labels == ["window"] or (len(labels) == 4 and set(labels) == directions)
+            if not complete(before) or not complete(after):
                 raise ValueError(f"Incomplete step observations for {key}")
             start, end = [datetime.fromisoformat(rec["at"]).timestamp() for rec in (call, reply)]
             indices = [idx for idx, (stamp, _) in motors.items() if start <= stamp <= end]
@@ -142,7 +146,9 @@ def export(run, ep, output):
     if awaiting:
         raise ValueError(f"Unpaired server calls in {ep['id']}")
     motor = []
-    for decision in records(run / "game/decisions.jsonl"):
+    decisions = run / "game/decisions.jsonl"
+    direct = read(run / "harness/run.json")["config"].get("player_executor") == "direct"
+    for decision in (() if direct else records(decisions)):
         if not decision.get("command"):
             continue
         ref = decision["image_ref"] + ".jpg"
