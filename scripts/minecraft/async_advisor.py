@@ -228,7 +228,9 @@ async def serve(config):
         await session.initialize()
         specs = list((await session.list_tools()).tools)
         act = next(t for t in specs if t.name=='act')
-        capabilities = act.description+'\nAvailable actions: '+', '.join(act.inputSchema['properties']['primitive']['enum'])
+        primitive = act.inputSchema['properties']['primitive']
+        values = primitive['enum'] if 'enum' in primitive else [primitive['const']]
+        capabilities = act.description+'\nAvailable actions: '+', '.join(values)
         advice = BackgroundAdvice(config, capabilities)
         lock = asyncio.Lock()
 
