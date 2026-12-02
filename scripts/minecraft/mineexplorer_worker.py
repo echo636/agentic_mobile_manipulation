@@ -25,6 +25,7 @@ class Game:
     def __init__(self, metadata, output, seed=0):
         self.output = output
         self.seed = seed
+        self.previous_keys = set()
         self.checker = MilestoneChecker.from_metadata(str(metadata))
         scene = json.loads(metadata.read_text())
         self.goal = scene['task_text']
@@ -117,9 +118,15 @@ class Game:
         stage.write_text(json.dumps(record,indent=2))
         stage.replace(path)
 
+    def feedback(self, frame):
+        return dict(frame, input_modes=['hold','tap'],
+                    game_ticks=dict(elapsed=self.steps, remaining=LIMIT-self.steps, limit=LIMIT))
+
     def call(self, msg):
         cmd=msg['kind']
-        if cmd=='initialize':return self.last
+        feedback = msg.get('input_feedback') is True
+        if cmd=='initialize':
+            return self.feedback(self.last) if feedback else self.last
         if cmd=='finish':
             self.closed=True
             passed = self.trackable <= self.completed.keys()
@@ -131,11 +138,23 @@ class Game:
         count=msg['ticks']
         if type(count)!=int or not 1 <= count <= 100:
             raise ValueError('Choose 1 to 100 simulation ticks per player input')
-        # Keep keys held. One mouse movement sets a delta only on the first native step.
-        for i in range(min(count,LIMIT-self.steps)):
-            action=self.action(msg['keys'],msg['camera'] if i==0 else [0.,0.])
+        held = msg['keys']
+        taps = msg.get('tap_keys', [])
+        if not isinstance(taps, list) or set(taps).intersection(held):
+            raise ValueError('Use distinct held keys and tap keys.')
+        self.action([*held, *taps], msg['camera'])  # validate before advancing the game
+        # A fresh press needs a preceding release only if the button is already down.
+        press_tick = int(bool(self.previous_keys.intersection(taps)))
+        native_ticks = min(count, LIMIT-self.steps)
+        if taps and native_ticks < press_tick + 2:
+            raise ValueError(f'A full press and release requires {press_tick + 2} available ticks.')
+        start_step = self.steps
+        for i in range(native_ticks):
+            keys = [*held, *taps] if taps and i == press_tick else held
+            action = self.action(keys, msg['camera'] if i == 0 else [0.,0.])
             self.step(self.checker.augment_action_with_queries(action,self.info))
             self.steps+=1
+            self.previous_keys = set(keys)
             available = self.scoreable()
             self.coverage.update(available)
             for m in self.checker.check(self.info):
@@ -151,6 +170,12 @@ class Game:
                                   inventory=self.info.get('inventory'), position=self.info.get('player_pos')),
                              default=lambda v: v.item()),file=log)
         self.save('running')
+        if feedback:
+            applied = self.steps - start_step
+            receipt = dict(requested_ticks=count, applied_ticks=applied)
+            if taps:
+                receipt.update(tap_keys=taps, pressed=applied > press_tick, released=applied > press_tick+1)
+            return dict(self.feedback(self.last), input_receipt=receipt)
         return self.last
 
 

@@ -19,10 +19,18 @@ inventory. Observe the resulting GUI and move the cursor with camera inputs. You
 Finish when you have visual evidence of completion, or after explaining a persistent obstacle."""
 
 
-def server(address=None, root=None):
+INPUT_FEEDBACK = """Consecutive holds keep a button down. For a single click or key tap, use tap_keys.
+game_ticks reports elapsed and remaining native steps. Choose a duration until you next need to see the screen."""
+
+
+def server(address=None, root=None, *, input_feedback=False):
     app=FastMCP('mineexplorer-player',log_level='WARNING')
 
+    input_modes = set()
+
     def request(body):
+        if input_feedback:
+            body['input_feedback'] = True
         with socket.create_connection(('127.0.0.1',address),timeout=180) as conn:
             conn.sendall((json.dumps(body)+'\n').encode())
             response=json.loads(conn.makefile('rb').readline(8*1024*1024))
@@ -32,6 +40,8 @@ def server(address=None, root=None):
         encoded=body.pop('image',None)
         if encoded is None:return [types.TextContent(type='text',text=json.dumps(body))]
         blob=base64.b64decode(encoded,validate=True)
+        input_modes.clear()
+        input_modes.update(body.get('input_modes', []))
         rev=body['revision']
         (root/f'{rev:04}.jpg').write_bytes(blob)
         sha=hashlib.sha256(blob).hexdigest()
@@ -46,11 +56,25 @@ def server(address=None, root=None):
         """Observe the current screen and public objective without advancing the environment."""
         return present(request(dict(kind='initialize')))
 
-    @app.tool()
     def act(intent: str, revision: int, primitive: Literal['player_input'], keys: list[str], camera: list[float], ticks: int):
         """Hold any of forward, back, left, right, jump, sprint, sneak, attack, use, drop, inventory, ESC,
         pickItem, swapHands, hotbar.1 through hotbar.9, or no keys. Camera is [pitch,yaw]. Use 1-100 ticks."""
         return present(request(dict(kind='act',intent=intent,revision=revision,keys=keys,camera=camera,ticks=ticks)))
+
+    if input_feedback:
+        @app.tool(name='act', description=act.__doc__ + """
+        Optional tap_keys presses and releases those buttons once within ticks. Allow 2 ticks, or 3 if previously
+        held. Put modifiers in keys to hold them throughout the tap. Attack is left click and use is right click.""")
+        def act_with_taps(intent: str, revision: int, primitive: Literal['player_input'], keys: list[str],
+                          camera: list[float], ticks: int, tap_keys: list[str] | None = None):
+            if not tap_keys:
+                return act(intent, revision, primitive, keys, camera, ticks)
+            if 'tap' not in input_modes:
+                return present(dict(ok=False, error='Tap unavailable. Initialize to read the worker controls.'))
+            return present(request(dict(kind='act', intent=intent, revision=revision, keys=keys, camera=camera,
+                                        ticks=ticks, tap_keys=tap_keys)))
+    else:
+        app.tool()(act)
 
     @app.tool()
     def look(revision:int):
@@ -76,12 +100,13 @@ def server(address=None, root=None):
         return present(request(dict(kind='finish',reason=reason)))
     return app
 
-def catalog():
-    return [t.model_dump() for t in asyncio.run(server().list_tools())]
+def catalog(input_feedback=False):
+    return [t.model_dump() for t in asyncio.run(server(input_feedback=input_feedback).list_tools())]
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--port',required=True,type=int)
     parser.add_argument('--output',required=True,type=Path)
+    parser.add_argument('--input-feedback', action='store_true')
     args=parser.parse_args()
-    server(args.port,args.output).run()
+    server(args.port,args.output,input_feedback=args.input_feedback).run()

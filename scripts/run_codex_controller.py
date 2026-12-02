@@ -231,6 +231,8 @@ def main(argv=None, *, allow_client=False):
         p.add_argument('--probe', action='store_true', help='Report installed CLI capabilities; does not call a model')
     p.add_argument("--minecraft-control", choices=("direct", "motor"), default="direct")
     p.add_argument("--mineexplorer", action="store_true", help="Use the MineExplorer raw player interface")
+    p.add_argument("--mineexplorer-input-feedback", action="store_true",
+                   help="Enable MineExplorer press/release inputs and the native episode clock")
     p.add_argument("--plancraft", action="store_true", help="Use the published crafting GUI and its native actions")
     p.add_argument("--minecraft-front", action="store_true")
     p.add_argument("--actor-solver", action="store_true",
@@ -333,6 +335,8 @@ def main(argv=None, *, allow_client=False):
         p.error('Rate-limit resume is supported only for Codex, Claude and Agy')
     if args.permanent_route_forks < 0 or (args.permanent_route_forks and client != 'codex'):
         p.error('Permanent route forks require Codex and a nonnegative count')
+    if args.mineexplorer_input_feedback and not args.mineexplorer:
+        p.error('--mineexplorer-input-feedback requires --mineexplorer')
     if args.plancraft and args.mineexplorer:
         p.error('Select one benchmark environment')
     if (args.plancraft or args.mineexplorer) and (args.environment != 'minecraft' or not args.minecraft_front):
@@ -377,8 +381,10 @@ def main(argv=None, *, allow_client=False):
                          astra_control_scope=args.astra_control_scope)
     if args.mineexplorer:
         from manipulation_agent.tools import mineexplorer
-        catalog = mineexplorer.catalog()
+        catalog = mineexplorer.catalog(input_feedback=args.mineexplorer_input_feedback)
         instructions = mineexplorer.INSTRUCTIONS
+        if args.mineexplorer_input_feedback:
+            instructions += '\n' + mineexplorer.INPUT_FEEDBACK
     elif args.plancraft:
         from manipulation_agent.tools import plancraft
         catalog = plancraft.catalog()
@@ -390,6 +396,10 @@ def main(argv=None, *, allow_client=False):
         instructions = player_instructions(args.agent_profile, planning=args.planning_mode=='task_graph',
             memory=args.state_memory=='on', review=args.rgb_reference_review, control=args.minecraft_control, front_only=args.minecraft_front)
     raw_mcp_args = json.loads(args.mcp_args_json)
+    if (args.mineexplorer_input_feedback and isinstance(raw_mcp_args, list)
+            and 'manipulation_agent.tools.mineexplorer' in raw_mcp_args and '--input-feedback' not in raw_mcp_args):
+        raw_mcp_args.append('--input-feedback')
+        args.mcp_args_json = json.dumps(raw_mcp_args)
     if isinstance(raw_mcp_args, list) and (
         'manipulation_agent.mcp_server' in raw_mcp_args
         or any(str(item).endswith('mcp_server.py') for item in raw_mcp_args)
@@ -502,6 +512,8 @@ def main(argv=None, *, allow_client=False):
                         motor_rgb_views=[] if args.minecraft_control=='direct' else ['front','back','left','right','window'])
     if args.actor_solver:
         metadata['actor_solver'] = dict(tool='solve_schedule', graph_author='actor', execution='local_cpu')
+    if args.mineexplorer:
+        metadata['mineexplorer_input_feedback'] = args.mineexplorer_input_feedback
     if planner_config is not None:
         metadata['planning_subagent'] = {**planner_config, 'delivery': 'async' if args.async_planner else 'sync'}
     if project.client_storage is not None:

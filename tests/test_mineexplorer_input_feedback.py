@@ -1,0 +1,146 @@
+"""Native input edge semantics and the observation boundary, without a Minecraft process."""
+import asyncio
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import types
+from unittest.mock import Mock
+
+import pytest
+
+
+@pytest.fixture
+def game(monkeypatch, tmp_path):
+    for module, names in [('mc_server', ['MinecraftSim', 'CommandsCallback', 'get_frame']),
+                          ('benchmark_gen.milestone_checker', ['MilestoneChecker'])]:
+        stub = types.ModuleType(module)
+        for name in names:
+            setattr(stub, name, Mock())
+        monkeypatch.setitem(sys.modules, module, stub)
+    path = Path(__file__).resolve().parents[1] / 'scripts/minecraft/mineexplorer_worker.py'
+    spec = importlib.util.spec_from_file_location('test_worker', path)
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    g = worker.Game.__new__(worker.Game)
+    g.steps = g.revision = 0
+    g.output = tmp_path
+    g.previous_keys = set()
+    g.info = dict(inventory={'PRIVATE': 1})
+    g.completed, g.coverage = {}, set()
+    g.done = False
+    g.checker = Mock()
+    g.checker.augment_action_with_queries.side_effect = lambda a, info: a
+    g.checker.check.return_value = []
+    g.scoreable = set
+    g.step = Mock()
+    g.capture = lambda: dict(ok=True, revision=g.revision, terminal=g.done or g.steps == worker.LIMIT)
+    g.last = g.capture()
+    g.save = Mock()
+    return g
+
+
+def act(game, ticks, held=(), taps=(), feedback=True, camera=(0, 0)):
+    return game.call(dict(kind='act', keys=list(held), tap_keys=list(taps), camera=list(camera),
+                          revision=game.revision, ticks=ticks, input_feedback=feedback))
+
+
+def test_edge_and_modifier_across_calls(game):
+    act(game, 2, held=['use'], feedback=False)
+    assert [c.args[0]['use'] for c in game.step.call_args_list] == [1, 1]
+    game.step.reset_mock()
+    with pytest.raises(ValueError, match='3 available ticks'):
+        act(game, 2, taps=['use'])
+    with pytest.raises(ValueError, match='distinct'):
+        act(game, 3, held=['use'], taps=['use'])
+    assert game.step.call_count == 0 and game.revision == 1
+    reply = act(game, 3, held=['sneak'], taps=['use'], camera=[2, 5])
+    actions = [c.args[0] for c in game.step.call_args_list]
+    assert [a['use'] for a in actions] == [0, 1, 0]
+    assert [a['sneak'] for a in actions] == [1, 1, 1]
+    assert [a['camera'] for a in actions] == [[2, 5], [0, 0], [0, 0]]
+    assert reply['game_ticks'] == dict(elapsed=5, remaining=1795, limit=1800)
+    assert reply['input_receipt']['released']
+    assert 'PRIVATE' not in json.dumps(reply)
+    game.step.reset_mock()
+    act(game, 2, taps=['use'])
+    assert [c.args[0]['use'] for c in game.step.call_args_list] == [1, 0]
+
+
+def test_truncation_read_only_observation_and_terminal(game):
+    game.steps = 1799
+    with pytest.raises(ValueError, match='2 available ticks'):
+        act(game, 3, taps=['inventory'])
+    assert 'game_ticks' not in game.call(dict(kind='initialize'))
+    assert game.call(dict(kind='initialize', input_feedback=True))['game_ticks']['remaining'] == 1
+    assert game.step.call_count == 0
+    reply = act(game, 8, held=['forward'])
+    assert reply['terminal'] and reply['input_receipt'] == dict(requested_ticks=8, applied_ticks=1)
+    assert not act(game, 1)['ok']
+
+
+def test_early_environment_termination(game):
+    game.step.side_effect = lambda action: setattr(game, 'done', True)
+    reply = act(game, 3, taps=['use'])
+    assert reply['input_receipt'] == dict(requested_ticks=3, applied_ticks=1, tap_keys=['use'],
+                                          pressed=True, released=False)
+
+
+def test_mode_is_opt_in():
+    from manipulation_agent.tools.mineexplorer import server
+    for enabled in (False, True):
+        catalog = asyncio.run(server(input_feedback=enabled).list_tools())
+        act_spec = next(t for t in catalog if t.name == 'act')
+        assert ('tap_keys' in act_spec.inputSchema['properties']) == enabled
+
+
+def test_stdio_to_native_worker(game, tmp_path):
+    import base64
+    import io
+    import os
+    import socketserver
+    from threading import Thread
+    from PIL import Image
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    buf = io.BytesIO()
+    Image.new('RGB', (8, 8)).save(buf, 'JPEG')
+    jpeg = base64.b64encode(buf.getvalue()).decode()
+    game.capture = lambda: dict(ok=True, revision=game.revision, terminal=False, task='test', image=jpeg)
+    game.last = game.capture()
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            result = game.call(json.loads(self.rfile.readline()))
+            self.wfile.write((json.dumps(result) + '\n').encode())
+
+    async def exercise(port):
+        src = str(Path(__file__).resolve().parents[1] / 'src')
+        cmd = StdioServerParameters(command=sys.executable, args=['-B','-m','manipulation_agent.tools.mineexplorer',
+            '--output',str(tmp_path),'--port',str(port),'--input-feedback'], env={**os.environ,'PYTHONPATH':src})
+        async with stdio_client(cmd) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+            init = await session.call_tool('initialize', {})
+            assert json.loads(init.content[0].text)['game_ticks']['remaining'] == 1800
+            assert init.content[1].data == jpeg
+            params = dict(intent='interact', revision=0, primitive='player_input', keys=['use'], camera=[0,0], ticks=2)
+            await session.call_tool('act', params)
+            params.update(revision=1, keys=[], tap_keys=['use'], ticks=3)
+            result = await session.call_tool('act', params)
+            receipt = json.loads(result.content[0].text)
+            assert receipt['input_receipt']['released'] and receipt['game_ticks']['elapsed'] == 5
+            assert result.content[1].data == jpeg
+            assert 'PRIVATE' not in result.content[0].text
+            stale = await session.call_tool('act', params)
+            assert not json.loads(stale.content[0].text)['ok']
+
+    with socketserver.TCPServer(('127.0.0.1', 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            asyncio.run(exercise(server.server_address[1]))
+        finally:
+            server.shutdown()
+            thread.join()
+    assert [c.args[0]['use'] for c in game.step.call_args_list] == [1,1,0,1,0]
