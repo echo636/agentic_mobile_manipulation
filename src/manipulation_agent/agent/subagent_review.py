@@ -77,7 +77,7 @@ class AccessReview:
             write_json(self.state, {'revision': revision, 'cycling': cycling})
         return new_cycle
 
-    def advise(self, body, *, evidence=None, earlier_images=(), guidance=REVIEW_GUIDANCE, event='access_review'):
+    def advise(self, body, *, evidence=None, earlier_images=(), guidance=REVIEW_GUIDANCE, event='access_review', schema=REVIEW_SCHEMA):
         planner = self.planner
         revision = body['observation']['revision']
         hand = (body.get('hand') or {}).get('state')
@@ -103,7 +103,7 @@ class AccessReview:
         payload = {'model': planner.model, 'reasoning': {'effort': planner.effort}, 'store': False,
                    'instructions': guidance, 'input': [{'role': 'user', 'content': content}],
                    'text': {'format': {'type': 'json_schema', 'name': 'observation_advice',
-                                       'strict': True, 'schema': REVIEW_SCHEMA}}}
+                                       'strict': True, 'schema': schema}}}
         call_id = str(uuid.uuid4())
         ref = {'call_id': call_id, 'revision': revision, 'evidence_id': body['evidence_id']}
         planner.events.append({**ref, 'at': now(), 'kind': event + '_request', 'context': context,
@@ -114,9 +114,12 @@ class AccessReview:
             answer = json.loads(''.join(p.get('text', '') for m in response.get('output', [])
                 if m.get('type') == 'message' for p in m.get('content', [])
                 if p.get('type') == 'output_text'))
-            if (not isinstance(answer, dict) or set(answer) != set(FIELDS)
+            if (not isinstance(answer, dict) or set(answer) != set(schema['required'])
                     or not all(isinstance(answer[k], str) and answer[k].strip() for k in FIELDS)):
                 raise ValueError('Invalid observation advice')
+            if 'route_method' in answer and answer['route_method'] is not None:
+                if not isinstance(answer['route_method'], str) or not answer['route_method'].strip():
+                    raise ValueError('Invalid route method')
         except (ValueError, TypeError, KeyError, RuntimeError, OSError) as exc:
             planner.events.append({**ref, 'at': now(), 'kind': event + '_error',
                                    'latency_seconds': time.monotonic() - started,

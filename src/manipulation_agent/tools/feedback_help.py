@@ -1,7 +1,7 @@
 """Tool discovery for the strict RGB feedback proxy."""
 
 
-def feedback_tool_description(tool):
+def feedback_tool_description(tool, *, controller_feedback=False):
     """Describe the observations delivered by this proxy for the upstream motor."""
     description = tool.description or ''
     if tool.name != 'act':
@@ -20,4 +20,7 @@ def feedback_tool_description(tool):
                                         'One call may leave contents behind. Inspect the source and destination '
                                         'in the RGB to determine what moved.')
     lines.append('The request_processed receipt acknowledges the command. Verify its physical effect in the returned images.')
+    if controller_feedback:
+        lines.append('When the manipulation controller reports dispatch, the receipt says whether it started the operation. '
+                     'A not_executed operation may still have involved a base approach.')
     return '\n'.join(lines)

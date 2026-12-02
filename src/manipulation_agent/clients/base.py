@@ -11,20 +11,16 @@ import tempfile
 import time
 from typing import Callable
 
-from dataclasses import replace
 from .types import ClientCapability, ClientRunResult, PreparedProject
-from .events import completed_robot_action_event, parse_events, successful_finish_event
+from .events import parse_events, successful_finish_event
 
 
 def run_process(project: PreparedProject, output: Path, timeout: float | None,
                 on_start: Callable[[int], None] | None = None, *,
-                event_client: str = 'codex', finish_exit_grace: float = 5.0,
-                max_robot_calls: int = 0) -> ClientRunResult:
+                event_client: str = 'codex', finish_exit_grace: float = 5.0) -> ClientRunResult:
     started = time.monotonic()
     timed_out = False
     finish_at = finish_monotonic = None
-    handoff_at = None
-    robot_calls_seen = 0
     cleanup_reason = None
     kwargs = {"start_new_session": True, "text": True}
     if project.cwd is not None:
@@ -47,23 +43,24 @@ def run_process(project: PreparedProject, output: Path, timeout: float | None,
                     process.wait(timeout=0.1)
                 except subprocess.TimeoutExpired:
                     pass
-                if finish_at is None:
+                if event_client == 'codex' and finish_at is None:
                     while True:
                         offset = stream.tell()
                         line = stream.readline()
                         if not line or not line.endswith(b'\n'):
                             stream.seek(offset)
                             break
-                        if max_robot_calls > 0 and (b'"act"' in line or b'"look"' in line):
+                        if b'"update_plan"' in line and b'work_boundary_transfer' in line:
+                            from ..agent.work_handoff import transferred_work_event
                             try:
-                                is_robot = completed_robot_action_event(json.loads(line))
+                                transfer = transferred_work_event(json.loads(line))
                             except (ValueError, UnicodeError):
-                                is_robot = False
-                            if is_robot:
-                                robot_calls_seen += 1
-                                if robot_calls_seen >= max_robot_calls:
-                                    handoff_at = time.time()
-                        if b'closed' not in line:
+                                transfer = False
+                            if transfer:
+                                finished = time.time()
+                                cleanup_reason = 'dag_work_handoff'
+                                break
+                        if b'"finish"' not in line or b'"mcp_tool_call"' not in line:
                             continue
                         try:
                             receipt = successful_finish_event(json.loads(line))
@@ -72,18 +69,16 @@ def run_process(project: PreparedProject, output: Path, timeout: float | None,
                         if receipt:
                             finish_at, finish_monotonic = time.time(), time.monotonic()
                             break
+                if cleanup_reason == 'dag_work_handoff':
+                    break
                 if process.poll() is not None:
-                    finished = finish_at or handoff_at or time.time()
+                    finished = finish_at or time.time()
                     break
                 if finish_monotonic is not None:
                     if time.monotonic() - finish_monotonic >= finish_exit_grace:
                         finished = finish_at
                         cleanup_reason = 'client_linger_after_successful_finish'
                         break
-                elif handoff_at is not None:
-                    finished = handoff_at
-                    cleanup_reason = 'rolling_handoff_step_limit'
-                    break
                 elif timeout is not None and time.monotonic() - started >= timeout:
                     finished = time.time()
                     timed_out = True
@@ -111,28 +106,14 @@ class ClientAdapter:
     required_flags: tuple[str, ...] = ()
     help_args: tuple[str, ...] = ("--help",)
 
-    def resolve_executable(self) -> str | None:
-        executable = shutil.which(self.name)
-        if executable:
-            return executable
-        for fallback in getattr(self, "fallback_paths", ()):
-            path = Path(fallback).expanduser()
-            if path.is_file() and os.access(path, os.X_OK):
-                return str(path)
-        return None
-
     def probe(self) -> ClientCapability:
-        executable = self.resolve_executable()
+        executable = shutil.which(self.name)
         if executable is None:
             return ClientCapability(self.name, "unavailable", reason="Executable is not installed on PATH")
         try:
-            version = subprocess.check_output(
-                [executable, "--version"], text=True, stderr=subprocess.STDOUT, timeout=10
-            ).strip()
+            version = subprocess.check_output([self.name, "--version"], text=True, stderr=subprocess.DEVNULL, timeout=10).strip()
             if self.required_flags:
-                help_text = subprocess.check_output(
-                    [executable, *self.help_args], text=True, stderr=subprocess.STDOUT, timeout=10
-                )
+                help_text = subprocess.check_output([self.name, *self.help_args], text=True, stderr=subprocess.DEVNULL, timeout=10)
                 missing = [flag for flag in self.required_flags if flag not in help_text]
                 if missing:
                     return ClientCapability(self.name, "unsupported", version, executable,
@@ -145,13 +126,8 @@ class ClientAdapter:
     def prepare_project(self, config, instructions: str, tool_names: list[str]) -> PreparedProject:
         raise NotImplementedError
 
-    def prepare_handoff(self, project: PreparedProject, prompt: str) -> PreparedProject:
-        """Start a fresh client session against the same live MCP episode with a handoff prompt."""
-        return replace(project, stdin=prompt)
-
-    def run(self, project, output, timeout, on_start=None, *, max_robot_calls: int = 0):
-        return run_process(project, output, timeout, on_start, event_client=self.name,
-                           max_robot_calls=max_robot_calls)
+    def run(self, project, output, timeout, on_start=None):
+        return run_process(project, output, timeout, on_start, event_client=self.name)
 
     def parse(self, path: Path):
         return parse_events(path, self.name)

@@ -7,7 +7,7 @@ For each period of unattended work, link a start node, a later inspection node, 
 """
 
 ACTOR_INSTRUCTION = """
-The advisor's revisits link estimated inspection times to independent work in your DAG. The elapsed time shown is measured from your report that the start node was complete. Inspect current evidence at a revisit, compare with the starting observation when needed, and keep unresolved work pending. You choose when to work, return, stop or revise.
+The advisor's revisits link estimated inspection times to independent work in your DAG. The elapsed time shown is measured from your report that the start node was complete. Inspect current evidence at a revisit, compare with the starting observation when needed, and keep unresolved work pending. Choose when to do independent work, revisit or stop the ongoing process, or revise the plan.
 """
 
 _time = {'type': ['number', 'null'], 'minimum': 0}
@@ -21,11 +21,11 @@ _SCHEMA = {'type': 'array', 'items': {'type': 'object', 'properties': _fields,
 
 
 HANDOFF_PLANNING = """
-For a revisit with independent work, put the exact name of the listed robot primitive whose request could start the unattended interval in handoff_after_request. Choose a bounded during node that would still be useful and safe if that request had no effect. Give the observable cue for returning, or a provisional first inspection time if you have a basis. Leave handoff_after_request null when leaving requires positive evidence first. Model the physical prerequisites of during separately from the order in which you recommend doing it.
+When independent work is safe even if a start request had no effect, make the start node cover observable setup and issuing the request. Put confirmation of activation and the eventual process outcome in the check node. Name the exact listed primitive in handoff_after_request. Choose useful independent work that fits the interval and a cue or provisional time for returning. At an inconclusive check, specify a feasible next action and what new evidence another inspection could provide. If leaving really requires confirmed operation, keep confirmation in the start node and set handoff_after_request to null. Use physical prerequisites for DAG edges.
 """
 
 HANDOFF_EXECUTION = """
-A request_handoff records your own request and the advisor's next opportunity. If the outcome is unclear, you can save the current work as partial and select the suggested ready node with update_plan. Keep the outstanding outcome for the indicated return. The displayed clock measures time since the request. You choose whether to stay, leave or return based on the cameras and the task.
+A request_handoff records your command. When the start node calls for setup and issuing the command, you can report that milestone with what you observed and leave verification to its check node. If setup itself is uncertain, keep it partial. Use the cameras and the request times to choose between an informative check and independent ready work.
 """
 
 SELECTION_GUIDANCE = """
@@ -63,9 +63,8 @@ def install(plan, previous):
     previous = previous or {}
     old_work = _work_descriptions(previous)
     new_work = _work_descriptions(plan)
-    attempts = {(r['start'], r['check']): r
+    attempts = {(r['start'], r['check'], r.get('handoff_after_request')): r['handoff_request']
                 for r in previous.get('revisits', []) if r.get('handoff_request')}
-    previously_completed = previous.get('execution', {}).get('completed', {})
     checked = set()
     usable = []
     for row in plan.get('revisits', []):
@@ -78,26 +77,9 @@ def install(plan, previous):
             cleaned['handoff_after_request'] = None
         # A receipt comes only from robot feedback. Preserve it across an equivalent replan.
         cleaned.pop('handoff_request', None)
-        cleaned.pop('recheck', None)
-        prior = attempts.get((start, check))
-        if prior and 'recheck' in prior:
-            # After the intervening work is done the advisor can omit its launch command.
-            # The actor's outstanding inspection still belongs to the original request.
-            primitive = row.get('handoff_after_request')
-            compatible = (primitive == prior['handoff_request']['primitive'] or
-                          (primitive is None and cleaned['during'] is None))
-            if not compatible or (start in previously_completed and start in nodes):
-                prior = None
-        elif prior and row.get('handoff_after_request') != prior.get('handoff_after_request'):
-            prior = None
+        prior = attempts.get((start, check, row.get('handoff_after_request')))
         if prior and all(old_work.get(key) and old_work[key] == new_work.get(key) for key in (start, check)):
-            cleaned['handoff_request'] = prior['handoff_request']
-            if 'recheck' in prior:
-                cue = prior['recheck']
-                milestone = cue.get('after_work')
-                cleaned['recheck'] = ({'due': True} if milestone and
-                                      (milestone not in nodes or old_work.get(milestone) != new_work.get(milestone)
-                                       or plan.get('execution', {}).get('active') != milestone) else dict(cue))
+            cleaned['handoff_request'] = prior
         for name in ('first_check_s', 'completion_earliest_s', 'completion_latest_s'):
             if not _reading(row[name]):
                 cleaned[name] = None
@@ -162,6 +144,46 @@ def _ancestors(node_id, parents):
     return found
 
 
+def _handoff_commands(plan, row, revision):
+    """Recover the latest matching and opposing public requests made under this work."""
+    first = row['handoff_request']
+    start = first['primitive']
+    opposite = {'toggle_on': 'toggle_off', 'toggle_off': 'toggle_on',
+                'open': 'close', 'close': 'open'}.get(start)
+    if not opposite or type(first.get('revision')) is not int:
+        return {'request': first}
+    starts = [first]
+    opposing = None
+    for group in ('pending_control_requests', 'actor_control_observations'):
+        for receipt in plan.get(group, ()):
+            op = receipt.get('primitive')
+            step = receipt.get('receipt_revision')
+            if (op not in (start, opposite) or receipt.get('selected_work') not in (row['start'], row['check'])
+                    or type(step) is not int or step <= first['revision']
+                    or (type(revision) is int and step > revision)):
+                continue
+            stamp = {'primitive': op, 'revision': step, 'reply_robot_s': receipt.get('reply_robot_s')}
+            if op == start:
+                starts.append(stamp)
+            elif opposing is None or step > opposing['revision']:
+                opposing = stamp
+    starts.sort(key=lambda stamp: stamp['revision'])
+    last = starts[-1]
+    result = {'request': last}
+    if last is not first:
+        result['first_request'] = first
+    if opposing:
+        result['opposing_request'] = opposing
+    first_in_series = next((r for r in starts if opposing is None or r['revision'] > opposing['revision']), None)
+    if first_in_series and first_in_series['revision'] != last['revision']:
+        result['repeated_request_since_revision'] = first_in_series['revision']
+        result['series_first_reply_robot_s'] = first_in_series.get('reply_robot_s')
+    if len(result) > 1:
+        result['clock_basis'] = ('Times come from your control requests on this work. Repeating a request can '
+                                 'leave a running process unchanged. Use the images to judge which control each reached.')
+    return result
+
+
 def handoff_context(plan, clock, revision=None):
     """Expose a ready alternative and keep the outstanding return visible across work switches."""
     nodes = {n['id']: n for n in plan.get('nodes', ())}
@@ -176,7 +198,7 @@ def handoff_context(plan, clock, revision=None):
             continue
         start = r['start']
         resume = nodes[start] if start in nodes else nodes[r['check']]
-        offer = {'start': start, 'request': anchor, 'outstanding_check': r['check'],
+        offer = {'start': start, **_handoff_commands(plan, r, revision), 'outstanding_check': r['check'],
                  'look_for': r['inspection_evidence']}
         note = execution.get('partial', {}).get(start) if start in nodes else None
         if (active == start and note and note.get('remaining') and type(revision) is int
@@ -193,13 +215,22 @@ def handoff_context(plan, clock, revision=None):
             }
         else:
             offer.update(return_to=resume['id'], return_ready=not resume['after'])
-        since = anchor.get('reply_robot_s')
+        request = offer['request']
+        since = request.get('reply_robot_s')
         if _reading(clock) and _reading(since) and clock >= since:
             elapsed = round(clock - since, 1)
             offer['seconds_since_request_reply'] = elapsed
             estimate = r.get('first_check_s')
-            if _reading(estimate):
-                offer['estimated_seconds_until_first_look'] = round(estimate - elapsed, 1)
+            opposing = offer.get('opposing_request')
+            if _reading(estimate) and (opposing is None or opposing['revision'] < request['revision']):
+                offset = round(estimate - elapsed, 1)
+                if 'repeated_request_since_revision' not in offer:
+                    offer['estimated_seconds_until_first_look'] = offset
+                else:
+                    early = offer['series_first_reply_robot_s']
+                    if _reading(early) and early <= since:
+                        offer['estimated_first_look_offset_range_s'] = [round(early + estimate - clock, 1), offset]
+                        offer['clock_basis'] += ' The inspection offsets are relative to now, from the first and latest request in this series.'
         during = nodes.get(r['during'])
         if active in (start, r['check'], None):
             if during and not during['after']:
@@ -302,7 +333,7 @@ def advance(plan, done, edited, clock, revision):
         if (row.get('handoff_request') and row['check'] in nodes & edited
                 and row['start'] not in edited):
             historical.append({'start': row['start'], 'edited_check': row['check'],
-                               'request': row['handoff_request'],
+                               **_handoff_commands(plan, row, revision),
                                'original_first_check_s': row['first_check_s'],
                                'original_completion_range_s': [row['completion_earliest_s'], row['completion_latest_s']],
                                'original_inspection_evidence': row['inspection_evidence']})
@@ -326,19 +357,6 @@ At a work handoff, inspection_return identifies an inspection you left unfinishe
 """
 
 
-def inspection_return(plan, pending, checks, mode, *, inline_motor):
-    proposed = plan['execution']['active']
-    check = pending['check']
-    # An inline selection already accompanies a specific motor command.
-    if mode == 'select' and proposed is not None and proposed not in checks and not inline_motor:
-        plan['execution']['active'] = check
-        plan['execution']['selection_source'] = 'deferred_inspection'
-        plan['next'] = [check]
-    return {'inspection_return': {**pending, 'actor_proposed': proposed,
-            'selected': plan['execution']['active'],
-            'basis': 'You left this inspection pending and reported the intervening work complete.'}}
-
-
 def return_after_work(current, plan, done, edited, ready, mode, *, inline_motor=False):
     """Offer a deferred inspection when the actor finishes the work it switched to."""
     previous = current.get('execution', {}).get('active')
@@ -350,7 +368,16 @@ def return_after_work(current, plan, done, edited, ready, mode, *, inline_motor=
     if (pending and previous == pending['after_work'] and previous not in edited
             and checks.get(pending['check']) == pending['start']):
         if previous in done:
-            return inspection_return(plan, pending, checks, mode, inline_motor=inline_motor)
+            check = pending['check']
+            # Preserve a pause, another ready inspection, and the selection that
+            # accompanies an explicit motor command. A separate update costs no motion.
+            if mode == 'select' and proposed is not None and proposed not in checks and not inline_motor:
+                plan['execution']['active'] = check
+                plan['execution']['selection_source'] = 'deferred_inspection'
+                plan['next'] = [check]
+            return {'inspection_return': {**pending, 'actor_proposed': proposed,
+                    'selected': plan['execution']['active'],
+                    'basis': 'You left this inspection pending and reported the intervening work complete.'}}
         if proposed == previous:
             plan['deferred_inspection'] = pending
 

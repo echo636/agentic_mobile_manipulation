@@ -41,6 +41,12 @@ def read_cached(path):
 
 def capture(planner, arguments, result, before):
     """The pre-action image and point are public. Processing a request does not verify placement."""
+    if getattr(planner, 'work_place_recall', None) == 'approach':
+        try:
+            from . import approach_memory
+            approach_memory.capture(planner, arguments, json.loads(result.content[0].text), before)
+        except (OSError, ValueError) as exc:
+            logging.getLogger(__name__).warning('Earlier approach could not be saved: %s', type(exc).__name__)
     primitive = arguments.get('primitive')
     revision = arguments.get('revision')
     plan = planner.plan or {}
@@ -117,6 +123,15 @@ def grasp_context(planner, arguments, result, mode):
     from mcp import types
     from ..evidence_server import txt
 
+    if mode == 'approach':
+        if arguments.get('primitive') == 'navigate_to':
+            try:
+                from . import approach_memory
+                return approach_memory.recall(planner, arguments, json.loads(result.content[0].text))
+            except (OSError, ValueError) as exc:
+                logging.getLogger(__name__).warning('Earlier approach unavailable: %s', type(exc).__name__)
+                return []
+        mode = 'photo'
     if arguments.get('primitive') != 'grasp' or type(arguments.get('revision')) is not int:
         return []
     body = json.loads(result.content[0].text)

@@ -15,6 +15,7 @@ import tempfile
 from mcp import types
 from PIL import Image
 
+from .agent.navigation_progress import panorama, public_progress, update_progress
 from .tools.feedback_help import feedback_tool_description
 from .agent.action_evidence import EvidenceMemory, INSPECT_TOOL, digest, sample, valid_point
 from .agent.placement_history import PHOTO_LABEL, PlacementHistory
@@ -57,7 +58,7 @@ def public_hand(raw):
     return value if value in ('holding', 'empty') else 'unavailable'
 
 
-def public_result(name, args, raw):
+def public_result(name, args, raw, *, controller_feedback=False):
     if name == 'act' or name == 'look':
         code = (raw.get('error') or {}).get('code')
         if code in PROTOCOL_ERRORS:
@@ -65,9 +66,30 @@ def public_result(name, args, raw):
             if name == 'look' and code == 'invalid_arguments':
                 message = 'Use the current revision and a yaw_degrees value from -90 to +90.'
             return {'ok': False, 'error': {'code': code, 'message': message}}
-        return {'ok': True, 'effect': {'primitive': args.get('primitive', name),
-            'status': 'request_processed', 'verification': 'inspect_returned_rgb'},
-            'hand': {'state': public_hand(raw)}}
+        if name == 'act' and args.get('primitive') == 'wipe':
+            motor = raw.get('effect') or {}
+            effect = {'primitive': 'wipe', 'verification': 'inspect_returned_rgb'}
+            if raw.get('ok') is True and motor.get('primitive') == 'wipe' and motor.get('wipe_command') == 'executed':
+                effect.update(status='completed', message='The controller executed the wipe command.')
+                return {'ok': True, 'effect': effect, 'hand': {'state': public_hand(raw)}}
+            if raw.get('ok') is False:
+                command = raw.get('manipulation_command') or {}
+                if command.get('source') == 'manipulation_controller' and command.get('dispatched') is False:
+                    effect.update(status='not_executed', message='The controller did not start the wipe command.')
+                else:
+                    effect.update(status='not_completed', message='The controller did not complete the wipe command.')
+                return {'ok': False, 'effect': effect, 'hand': {'state': public_hand(raw)}}
+        effect = {'primitive': args.get('primitive', name), 'status': 'request_processed',
+                  'verification': 'inspect_returned_rgb'}
+        command = raw.get('manipulation_command')
+        if (controller_feedback and name == 'act' and args.get('target') is not None
+                and effect['primitive'] != 'navigate_to' and isinstance(command, dict)
+                and command.get('source') == 'manipulation_controller'):
+            if command.get('dispatched') is False:
+                effect.update(status='not_executed', message='The controller did not start the requested manipulation.')
+            elif command.get('dispatched') is True:
+                effect['message'] = 'The controller started the requested manipulation.'
+        return {'ok': True, 'effect': effect, 'hand': {'state': public_hand(raw)}}
     if name == 'initialize':
         if raw.get('initialized') is not True:
             return {'ok': False, 'error': {'code': 'initialize_failed'}}
@@ -86,14 +108,16 @@ def public_result(name, args, raw):
 def attachments(raw, parts):
     obs = raw['observation']
     frames = [{k: f[k] for k in FRAME_KEYS} for f in obs['images']]
-    if (obs.get('observation_mode') != 'rgb_only' or len(frames) != 4 or
-            {f['view'] for f in frames} != VIEWS or len({f['image_ref'] for f in frames}) != 4):
+    if (obs.get('observation_mode') != 'rgb_only' or len(frames) != len(VIEWS) or
+            {f['view'] for f in frames} != VIEWS or len({f['image_ref'] for f in frames}) != len(VIEWS)):
         raise ValueError('Invalid current RGB packet')
     schema = {'observation_mode': 'rgb_only', 'revision': obs['revision'], 'images': frames}
     reference = raw.get('reference_image')
     metadata = list(frames)
     if reference:
         reference = {'revision': reference['revision'], 'image': {k: reference['image'][k] for k in FRAME_KEYS}}
+        if reference['image']['view'] not in VIEWS:
+            raise ValueError('Historical image is outside the robot camera rig')
         metadata.append(reference['image'])
     images = [p for p in parts if p.type == 'image']
     if len(images) != len(metadata):
@@ -107,7 +131,7 @@ def attachments(raw, parts):
             if im.size != (f['width'], f['height']) or Image.MIME[im.format] != f['mime_type']:
                 raise ValueError('RGB dimensions or format mismatch')
         verified.append({**f, 'data': p.data})
-    return schema, verified[:4], reference, verified[4:]
+    return schema, verified[:len(frames)], reference, verified[len(frames):]
 
 
 def public_images(frames, historical=()):
@@ -128,8 +152,8 @@ def planner_parts(result):
     body = json.loads(first.text)
     expected = []
     evidence = body.get('visual_evidence')
-    if evidence:
-        expected.append((PANEL_LABEL, 'image/png', evidence['sha256'], json.dumps(evidence, ensure_ascii=False)))
+    if evidence and 'sha256' in evidence:
+        expected.append((PANEL_LABEL, evidence.get('mime_type', 'image/png'), evidence['sha256'], json.dumps(evidence, ensure_ascii=False)))
     for row in body.get('placement_history_photos', ()):
         for key in ('marked_sha256', 'panorama_sha256'):
             expected.append((PHOTO_LABEL, 'image/jpeg', row[key], ''))
@@ -149,13 +173,25 @@ def planner_parts(result):
     return result.model_copy(update={'content': result.content[:split]}), extra
 
 
+from .agent.revisit_memory import RevisitMemory
+
+
 class Feedback:
-    def __init__(self, mode, path=None, *, reopen_reference=False, placement_history=False,
-                 retain_release_selections=False, earlier_close_views=False, immediate_access_views=False):
+    def __init__(self, mode, path=None, *, revisit_memory=False, automatic_visual_history=False, jpeg_selection_images=False, reopen_reference=False, placement_history=False,
+                 retain_release_selections=False, earlier_close_views=False, immediate_access_views=False, navigation_progress=False, compare_route_observations=False):
         if mode not in ('sensor_only', 'evidence'):
             raise ValueError('Unknown action feedback mode')
+        self.navigation_progress = navigation_progress and mode == "evidence"
+        self.nav_state = None
         self.enabled = mode == 'evidence'
-        self.reopen_reference = self.enabled and reopen_reference
+        self.visits = RevisitMemory() if self.enabled and revisit_memory else None
+        self.observed_route = None
+        if self.enabled and compare_route_observations:
+            from .agent.observed_route import ObservedRoute
+            self.observed_route = ObservedRoute()
+        self.automatic_visual_history = self.enabled and automatic_visual_history
+        self.jpeg_selection_images = jpeg_selection_images
+        self.reopen_reference = self.automatic_visual_history and reopen_reference
         self.last_close = None
         self.last_comparison = None
         self.path = Path(path) if path else None
@@ -175,7 +211,13 @@ class Feedback:
         self.memory = EvidenceMemory(**self.memory_options)
         if self.path and self.path.exists():
             state = json.loads(self.path.read_text())
+            if self.navigation_progress:
+                self.nav_state = state.get('navigation_progress')
             self.observation = state['observation']
+            if self.observed_route is not None:
+                self.observed_route.state = state.get('observed_route', {})
+            if self.visits is not None:
+                self.visits = RevisitMemory(state.get('revisit_memory'))
             self.elapsed_robot_seconds = elapsed_seconds(state.get('elapsed_robot_seconds'))
             self.current = {f['image_ref']: f for f in state['current']}
             self.memory = EvidenceMemory(state['memory'], **self.memory_options)
@@ -195,6 +237,12 @@ class Feedback:
             with os.fdopen(fd, 'w') as out:
                 state = dict(observation=self.observation, current=list(self.current.values()),
                              memory=self.memory.state(), elapsed_robot_seconds=self.elapsed_robot_seconds)
+                if self.observed_route is not None and self.observed_route.state:
+                    state['observed_route'] = self.observed_route.state
+                if self.nav_state:
+                    state['navigation_progress'] = self.nav_state
+                if self.visits is not None:
+                    state['revisit_memory'] = self.visits.records
                 if self.last_close:
                     state['last_close'] = self.last_close
                 if self.last_comparison:
@@ -218,15 +266,27 @@ class Feedback:
                                        'image': {k: frame[k] for k in FRAME_KEYS}}
             body['reference_context'] = ('Earlier camera image before your close request. A similar region changed '
                 'in reverse. Compare the subject in both views before reporting a change.')
+        progress = public_progress(self.nav_state)
+        if progress and body.get('ok') and body.get('observation') == self.observation:
+            if 'effect' in body:
+                body['effect']['visual_navigation_progress'] = progress
+            else:
+                body['visual_navigation_progress'] = progress
         parts = public_images(list(self.current.values()), history)
-        if self.enabled:
-            info, data = self.memory.panel(self.current, inspection)
-            if data:
+        if inspection is not None and self.enabled:
+            # A deliberate zoom shows only the selected location. Keep earlier
+            # selections as public references on ordinary replies.
+            memory = EvidenceMemory() if inspection and not self.automatic_visual_history else self.memory
+            info, data = memory.panel(self.current, inspection,
+                                      draw_image=self.automatic_visual_history or inspection is not None,
+                                      jpeg=self.jpeg_selection_images)
+            if info:
                 body['visual_evidence'] = info
+            if data:
                 parts.extend((txt(PANEL_LABEL + 'Left: source view. Middle: selected patch. Right: current full view from that camera.'),
-                              types.ImageContent(type='image', mimeType='image/png',
+                              types.ImageContent(type='image', mimeType=info.get('mime_type', 'image/png'),
                               data=base64.b64encode(data).decode('ascii'), _meta={'codex/imageDetail': 'original'})))
-        if self.placements is not None and placement_revision is not None:
+        if self.automatic_visual_history and self.placements is not None and placement_revision is not None:
             rows, photos = self.placements.images(placement_revision)
             if rows:
                 body['placement_history_photos'] = rows
@@ -253,6 +313,11 @@ class Feedback:
                            inspection=crop, placement_revision=args['revision'])
 
     def clear_observation(self):
+        if self.observed_route is not None:
+            self.observed_route.reset()
+        if self.visits is not None:
+            self.visits = RevisitMemory()
+        self.nav_state = None
         self.current = {}
         self.observation = None
         self.elapsed_robot_seconds = None
@@ -275,7 +340,7 @@ class Feedback:
                 return self.invalidate()
             return reply({'ok': False, 'error': {'code': 'upstream_unavailable'}}, error=True)
         raw = json.loads(first.text)
-        body = public_result(name, args, raw)
+        body = public_result(name, args, raw, controller_feedback=self.enabled)
         # Legacy motors can attach their pre-action image on interruption, including a
         # nominally successful motor return that raced with a request to finish.
         stopped = (raw.get('error') or {}).get('code') in {'episode_cancelled', 'episode_timeout', 'episode_closed'}
@@ -298,31 +363,57 @@ class Feedback:
             return self.render({'ok': False, 'error': {'code': 'stale_observation'}, 'observation': self.observation})
         current_receipt = receipt_id(name, args, obs)
         hand = public_hand(raw)
+        if self.visits is not None and obs != self.observation:
+            if name == 'act' and prev is not None and args.get('revision') == prev and rev == prev + 1 and body['ok']:
+                note = self.visits.update(args, body['effect'], self.current, current, prev)
+                if note:
+                    body['visual_history'] = note
+            elif name != 'look' or prev is None or rev != prev + 1:
+                self.visits = RevisitMemory()
+        if self.observed_route is not None and obs != self.observation:
+            if name == 'act' and prev is not None and prev == args.get('revision') == rev - 1 and body['ok']:
+                note = self.observed_route.update(args, self.current, current, prev)
+                if note:
+                    body.setdefault('visual_history', {})['repeated_navigation'] = note
+            else:
+                self.observed_route.reset()
         if obs != self.observation:
             self.last_comparison = None
             self.placement_grasp_receipt = None
             if rev == prev:
+                self.nav_state = None
                 self.last_close = None
                 if self.placements is not None:
                     self.placements = PlacementHistory(self.path)
         if rev != prev:
             if (name in ('act', 'look') and self.enabled and prev is not None and
                     args.get('revision') == prev and rev == prev + 1 and body['ok']):
-                self.memory.action(args.get('primitive', name), args.get('target'), self.current, current, prev, hand)
-                if self.placements is not None:
+                if self.navigation_progress:
+                    op = args.get('primitive', name)
+                    if op == 'navigate_to' or self.nav_state and op in ('look', 'open', 'close'):
+                        selected = self.current.get((args.get('target') or {}).get('image_ref'), {})
+                        self.nav_state = update_progress(self.nav_state, op, selected.get('view'),
+                            panorama(self.current.values()), panorama(current), rev)
+                    else:
+                        self.nav_state = None
+                dispatched = body['effect']['status'] != 'not_executed'
+                primitive = args.get('primitive', name) if dispatched else None
+                target = args.get('target') if dispatched else None
+                if dispatched and self.placements is not None:
                     try:
                         self.placements.record(args.get('primitive'), args.get('target'), self.current, current, prev)
                     except OSError:
                         logging.getLogger(__name__).warning('Earlier placement photos could not be stored')
                     if args.get('primitive') == 'grasp':
                         self.placement_grasp_receipt = current_receipt
-                if self.reopen_reference:
+                if dispatched and self.reopen_reference:
                     from .agent.reopen_reference import access_reference
                     self.last_close, prior = access_reference(self.last_close, args.get('primitive'),
                         args.get('target'), self.current, current, prev)
                     if prior:
                         self.last_comparison = {'revision': prior['revision'], 'frame': prior['frame']}
             else:
+                self.nav_state = None
                 self.memory = EvidenceMemory(**self.memory_options)
                 self.last_close = None
                 if self.placements is not None:
@@ -333,7 +424,8 @@ class Feedback:
         if obs != self.observation:
             self.elapsed_robot_seconds = None
         elapsed = elapsed_seconds(raw.get('elapsed_robot_seconds'))
-        if elapsed is not None and body['ok']:
+        if elapsed is not None and (body['ok'] or
+                                    (name == 'act' and args.get('primitive') == 'wipe' and rev != prev)):
             self.elapsed_robot_seconds = elapsed
         self.current = {f['image_ref']: f for f in current}
         self.observation = obs
@@ -381,11 +473,15 @@ async def create_server(session, config):
         async with lock:
             with state.with_suffix('.lock').open('a') as lock_file:
                 await asyncio.to_thread(fcntl.flock, lock_file, fcntl.LOCK_EX)
-                yield Feedback(config['mode'], state, reopen_reference=config.get('reopen_reference', False),
+                yield Feedback(config['mode'], state, revisit_memory=config.get('revisit_memory', False), automatic_visual_history=config.get('automatic_visual_history', False),
+                               jpeg_selection_images=config.get('jpeg_selection_images', False),
+                               reopen_reference=config.get('reopen_reference', False),
                                placement_history=config.get('placement_history', False),
                                retain_release_selections=config.get('retain_release_selections', False),
                                earlier_close_views=config.get('earlier_close_views', False),
-                               immediate_access_views=config.get('immediate_access_views', False))
+                               immediate_access_views=config.get('immediate_access_views', False),
+                               navigation_progress=config.get('navigation_progress', False),
+                               compare_route_observations=config.get('compare_route_observations', False))
 
     def wrap(name):
         async def invoke(**args):
@@ -416,7 +512,7 @@ async def create_server(session, config):
                     return feedback.invalidate()
         return invoke
     return FastMCP('robot-rgb-feedback', log_level='WARNING', tools=[
-        Tool(name=t.name, description=feedback_tool_description(t), parameters=t.inputSchema,
+        Tool(name=t.name, description=feedback_tool_description(t, controller_feedback=config['mode'] == 'evidence'), parameters=t.inputSchema,
              fn=wrap(t.name), is_async=True, fn_metadata=FuncMetadata(arg_model=Arguments),
              annotations=t.annotations, meta=t.meta) for t in catalog])
 

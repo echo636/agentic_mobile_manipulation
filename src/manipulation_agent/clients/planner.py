@@ -37,7 +37,8 @@ class CodexPlannerRequest:
                     image.write_bytes(base64.b64decode(encoded))
                     images.append(image)
                     options += ['--image', str(image)]
-            project = replace(project, argv=[*project.argv[:-1], *options, '-'], stdin=text)
+            # --image accepts multiple paths; terminate options before the stdin prompt.
+            project = replace(project, argv=[*project.argv[:-1], *options, '--', '-'], stdin=text)
             run = adapter.run(project, output, None)
             events = adapter.parse(output / 'model_events.jsonl').raw_events
             usage = next((event.get('usage') for event in reversed(events)

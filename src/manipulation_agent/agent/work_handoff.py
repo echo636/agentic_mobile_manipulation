@@ -52,3 +52,102 @@ def select_for_action(planner, arguments, handoff, motor_validator):
                 'error': {'code': 'work_update_rejected', 'message': result['error']}}
     return {'ok': False, 'motor_dispatched': False, 'plan_version': version,
             'error': {'code': 'work_update_rejected', 'message': error}}
+
+
+BOUNDARY_INSTRUCTION = """
+At a work boundary, choose the next ready item in update_plan and record uncertain outcomes on their original node in partial. The progress field is optional. If initialize returns a saved_work_handoff, you are taking over the same running robot. Use the saved DAG, recent receipts and current camera views to choose and start feasible work. A whole-task obstacle can still be reported with finish.
+"""
+
+
+def boundary_tool(spec):
+    schema = spec['inputSchema']
+    fields = dict(schema['properties'])
+    fields['active'] = {**fields['active'], 'description': 'Next ready node, or null to leave the selection to the next work turn.'}
+    fields['progress'] = {**fields['progress'], 'description': 'Optional observation or reason for a graph edit.'}
+    return {**spec, 'inputSchema': {**schema, 'properties': fields,
+            'required': [k for k in schema['required'] if k != 'progress']}}
+
+
+class WorkTurn:
+    """Move control at an unassigned boundary. The scene and the saved plan belong to the episode."""
+
+    def __init__(self, planner, *, handoff_partial_work=False):
+        from pathlib import Path
+        import json
+
+        self.planner = planner
+        self.handoff_partial_work = handoff_partial_work
+        self.path = Path(planner.output) / 'work_turn.json'
+        self.saved = json.loads(self.path.read_text()) if self.path.is_file() else {}
+        self.transferred = False
+
+    def transfer(self, result, previous_active, partial=()):
+        from ..records import write_json
+
+        revision = (self.planner.observation or {}).get('revision')
+        if (not result.get('ok') or not previous_active or type(revision) is not int
+                or self.saved.get('revision') == revision):
+            return result
+        selected = result.get('active')
+        ready_handoff = result.get('ready_work_handoff')
+        if getattr(self.planner, 'continue_ready_work', False):
+            # Keep the acting thread when the actor has made a choice or only verification remains.
+            if not ready_handoff or selected != ready_handoff['id']:
+                return result
+        elif selected is None:
+            if not any(node != previous_active for node in result.get('ready', ())):
+                return result
+        elif (not self.handoff_partial_work or selected == previous_active
+              or not any(note['id'] == previous_active for note in partial)):
+            return result
+        self.saved = {'revision': revision, 'version': result['version'],
+                      'previous_active': previous_active, 'recent_actions': list(self.planner.feedback),
+                      'feedback_count': self.planner.feedback_count, 'action_seconds': self.planner.action_seconds}
+        if ready_handoff:
+            self.saved['selected_ready_work'] = ready_handoff
+        write_json(self.path, self.saved)
+        self.transferred = True
+        return {**result, 'work_boundary_transfer': True}
+
+    def receive(self, body):
+        plan = self.planner.plan or {}
+        if (not self.saved or self.saved.get('version') != plan.get('version')
+                or self.saved['revision'] != (body.get('observation') or {}).get('revision')):
+            return None
+        self.planner.feedback.clear()
+        self.planner.feedback.extend(self.saved['recent_actions'])
+        self.planner.feedback_count = self.saved['feedback_count']
+        self.planner.action_seconds = self.saved['action_seconds']
+        instruction = 'Choose and start a feasible ready item using this DAG and the current views.'
+        if self.handoff_partial_work or self.saved.get('selected_ready_work'):
+            active = plan.get('execution', {}).get('active')
+            if active:
+                work = next(node['work'] for node in plan['nodes'] if node['id'] == active)
+                instruction = f'Your next work is already selected: {work} Use the current views to take its first action. Replan if observations change the method.'
+            else:
+                instruction = 'The saved DAG is current. Choose a feasible ready item and start it using the current views.'
+        return {'saved_work_handoff': {'plan': plan, 'previous_active': self.saved['previous_active'],
+                'recent_actions': self.saved['recent_actions'], 'instruction': instruction}}
+
+
+def transferred_work_event(event):
+    """Only a completed planner-issued transfer is an actor turn boundary."""
+    import json
+    if not isinstance(event, dict) or event.get('type') != 'item.completed':
+        return False
+    item = event.get('item') or {}
+    if (item.get('type'), item.get('server'), item.get('tool')) != ('mcp_tool_call', 'manipulation', 'update_plan'):
+        return False
+    result = item.get('result') or {}
+    if item.get('error') or result.get('isError'):
+        return False
+    for part in result.get('content') or ():
+        if part.get('type') != 'text':
+            continue
+        try:
+            body = json.loads(part['text'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if isinstance(body, dict) and body.get('ok') is True and body.get('work_boundary_transfer') is True:
+            return True
+    return False

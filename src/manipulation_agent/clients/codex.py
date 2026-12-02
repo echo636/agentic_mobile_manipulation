@@ -1,4 +1,4 @@
-"""Codex command preparation, preserving the existing evaluated CLI configuration."""
+"""Codex client with episode-specific robot instructions and direct MCP tools."""
 import json
 import os
 from pathlib import Path
@@ -15,43 +15,14 @@ from .base import ClientAdapter
 from .types import PreparedProject
 from ..runtime.deadline import tool_wait_seconds
 
-# codex_context="minimal": remove Codex-owned prompt blocks and native tools, verified
-# against the request body of codex-cli 0.166.0. The org-managed SessionStart hook in
-# /etc/codex/requirements.toml is policy and remains, as do the three MCP resource tools.
-MINIMAL_CONTEXT_ARGS = [
-    "-c", "include_permissions_instructions=false", "-c", "include_environment_context=false",
-    "-c", "include_collaboration_mode_instructions=false", "-c", "skills.include_instructions=false",
-    "-c", "tools.experimental_request_user_input.enabled=false",
-    "--disable", "sleep_tool", "--disable", "code_mode_host", "--disable", "goals"]
-# Catalog metadata that adds the Codex base prompt, code-mode exec, multi-agent tools,
-# apply_patch, tool_search deferral and a duplicated responses-lite prompt.
-MINIMAL_CATALOG_OVERRIDES = {"apply_patch_tool_type": None, "use_responses_lite": False,
-                             "supports_search_tool": False, "experimental_supported_tools": []}
-MINIMAL_CATALOG_REMOVED = ("tool_mode", "multi_agent_version", "multi_agent_reasoning_effort", "model_messages")
-UNLISTED_MODEL_TEMPLATE = "gpt-6-luna"
 
-
-def bundled_model_catalog():
-    output = subprocess.run(["codex", "debug", "models", "--bundled"], capture_output=True, text=True,
-                            check=True, timeout=60).stdout
-    return json.loads(output)
-
-
-def minimal_model_catalog(catalog, model, instructions):
-    """Keep each model's limits; make the experiment policy the only base instructions."""
-    models = catalog["models"]
-    for entry in models:
-        for key in MINIMAL_CATALOG_REMOVED:
-            entry.pop(key, None)
-        entry.update(MINIMAL_CATALOG_OVERRIDES, base_instructions=instructions)
-    source = "bundled"
-    if not any(entry["slug"] == model for entry in models):
-        template = next((entry for entry in models if entry["slug"] == UNLISTED_MODEL_TEMPLATE), None)
-        if template is None:
-            raise ValueError("Bundled Codex catalog lacks the template for unlisted models")
-        models.append({**template, "slug": model, "display_name": model})
-        source = "cloned_from:" + UNLISTED_MODEL_TEMPLATE
-    return catalog, source
+def _model_catalog():
+    # Read this CLI version's catalog without a provider refresh or personal cache.
+    command = ['codex', 'debug', 'models', '--bundled']
+    try:
+        return json.loads(subprocess.check_output(command, text=True, timeout=30))
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError('Could not read Codex model catalog: ' + type(exc).__name__) from None
 
 
 class CodexAdapter(ClientAdapter):
@@ -109,24 +80,16 @@ class CodexAdapter(ClientAdapter):
                    "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
                    "-c", "project_doc_max_bytes=0", "-c", 'model_reasoning_summary="auto"',
                    "-c", "mcp_optional_startup_grace_ms=0",
-                   # Keep RGB delivery in Codex's native MCP handler, even when
-                   # the model catalog selects code_mode_only. Model-authored
-                   # JS can drop images before forwarding the tool result.
-                   "-c", 'features.code_mode.direct_only_tool_namespaces=["mcp__manipulation"]']
-        if config.codex_context == "minimal":
-            catalog, model_entry = minimal_model_catalog(bundled_model_catalog(), config.model, instructions)
-            catalog_path = (config.output / "codex_model_catalog.json").resolve()
-            catalog_path.write_text(json.dumps(catalog, ensure_ascii=False))
-            (config.output / "codex_context.json").write_text(json.dumps({
-                "mode": "minimal", "model_catalog": str(catalog_path), "model_entry": model_entry,
-                "removed_catalog_fields": list(MINIMAL_CATALOG_REMOVED),
-                "catalog_overrides": MINIMAL_CATALOG_OVERRIDES, "codex_args": MINIMAL_CONTEXT_ARGS,
-                "retained": ["org-managed SessionStart hook instructions (/etc/codex)",
-                             "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"],
-            }, indent=2) + "\n")
-            command += [*MINIMAL_CONTEXT_ARGS, "-c", "model_catalog_json=" + json.dumps(str(catalog_path))]
-        else:
-            command += ["-c", "developer_instructions=" + json.dumps(instructions)]
+                   # Preserve Codex native instructions; append the robot policy.
+                   "-c", 'developer_instructions=' + json.dumps(instructions),
+                   # Robot skills are supplied by MCP, not the user's CLI catalog.
+                   "-c", 'skills.include_instructions=false',
+                   "-c", 'skills.bundled.enabled=false',
+                   "-c", 'features.skip_host_skill_discovery=true',
+                   "-c", 'agents.enabled=false',
+                   "-c", 'tools.experimental_request_user_input.enabled=false',
+                   "-c", 'features.code_mode.enabled=false',
+                   "-c", 'features.code_mode_only=false']
         if config.reasoning_effort is not None:
             command += ['-c', 'model_reasoning_effort=' + json.dumps(config.reasoning_effort)]
         if config.model_provider_profile is not None:
@@ -142,6 +105,18 @@ class CodexAdapter(ClientAdapter):
             provider = dict(provider)
             provider.setdefault('requires_openai_auth', False)
             env_key = provider.get('env_key')
+            if profile == 'task_chatgpt':
+                # Both the actor and the independent planner enter through this adapter.
+                expected_home = Path.home() / '.local/share/mas-task-chatgpt'
+                own_relay = os.environ.get('MAS_TASK_RESPONSE_RELAY')
+                if (root != expected_home or env_key is not None or provider['requires_openai_auth'] is not True
+                        or provider['base_url'] != 'https://chatgpt.com/backend-api/codex'
+                        or provider['wire_api'] != 'responses' or not own_relay
+                        or not re.fullmatch(r'http://127\.0\.0\.1:1841[1-69]', own_relay)
+                        or config.model_provider_gateway != own_relay):
+                    raise ValueError('Expected the dedicated task account and its official Responses relay')
+                command += ['-c', 'forced_login_method="chatgpt"', '-c', 'cli_auth_credentials_store="file"',
+                            '--disable', 'enable_request_compression']
             if env_key is not None:
                 if not isinstance(env_key, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', env_key):
                     raise ValueError('Invalid provider credential environment name')
@@ -179,6 +154,18 @@ class CodexAdapter(ClientAdapter):
                     if type(provider[key]) is not int or provider[key] < 0:
                         raise ValueError('Provider retry and timeout options must be nonnegative integers')
                     command += ['-c', f'model_providers.{profile}.{key}=' + str(provider[key])]
+        catalog = _model_catalog()
+        selected = next((dict(model) for model in catalog['models'] if model['slug'] == config.model), None)
+        if selected is None:
+            raise ValueError('Requested model is absent from the Codex catalog: ' + config.model)
+        # Model metadata can enable Code Mode even when its feature flag is off.
+        # Keep the real model's reasoning, image and context settings unchanged.
+        selected.update(tool_mode='direct', supports_search_tool=False,
+                        apply_patch_tool_type=None, experimental_supported_tools=[])
+        catalog_path = (config.output / 'model_catalog.json').resolve()
+        catalog_path.write_text(json.dumps({**catalog, 'models': [selected]}, ensure_ascii=False) + '\n',
+                                encoding='utf-8')
+        command += ['-c', 'model_catalog_json=' + json.dumps(str(catalog_path))]
         native_sessions = None
         storage = None
         prefix = []
@@ -208,22 +195,17 @@ class CodexAdapter(ClientAdapter):
             storage = {"sessions": str(native_sessions), "sqlite": str(state),
                        "auth_copied": False, "home_changed": False}
         for feature in ("shell_tool", "unified_exec", "plugins", "apps", "hooks", "view_image", "multi_agent",
-                        "browser_use", "computer_use", "image_generation"):
+                        "browser_use", "computer_use", "image_generation", "goals", "sleep_tool",
+                        "skill_search", "skill_mcp_dependency_install", "memories"):
             command += ["--disable", feature]
         if tool_names:
             server = {"command": config.mcp_command, "args": config.mcp_args, "enabled_tools": tool_names,
                       "startup_timeout_sec": 60, "required": True,
                       "tool_timeout_sec": tool_wait_seconds(config.timeout), "default_tools_approval_mode": "approve"}
-            if config.mcp_tool_exposure == "direct":
-                # Code-mode-only model metadata otherwise hides MCP tools behind a model-written exec
-                # script, which can stringify image blocks into truncated text.
-                server["omit_tools_from"] = ["code_mode"]
             if config.mcp_env_vars:
                 server['env_vars'] = list(config.mcp_env_vars)
             for key, value in server.items():
                 command += ["-c", f"mcp_servers.manipulation.{key}=" + json.dumps(value)]
-            if pythonpath := os.environ.get('PYTHONPATH'):
-                command += ["-c", 'mcp_servers.manipulation.env.PYTHONPATH=' + json.dumps(pythonpath)]
         command += ["-"]
         return PreparedProject(command, None, config.prompt, native_sessions=native_sessions,
                                client_storage=storage, mcp_prefix=prefix)

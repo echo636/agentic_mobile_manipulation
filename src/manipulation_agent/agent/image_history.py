@@ -17,9 +17,7 @@ class ImageHistory:
         if not frames:
             return
         content = []
-        for index, (frame, label) in enumerate(labeled_rgb_images(observation, reference_image)):
-            if index < len(frames):
-                label = f"Robot RGB: {frame['view']} / {frame['image_ref']}"
+        for frame, label in labeled_rgb_images(observation, reference_image):
             data, mime = read_image(frame['image_ref'])
             if mime != frame['mime_type'] or hashlib.sha256(data).hexdigest() != frame['sha256']:
                 raise RuntimeError('RGB attachment does not match its recorded observation')

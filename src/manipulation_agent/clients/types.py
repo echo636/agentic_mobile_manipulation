@@ -43,12 +43,10 @@ class ClientConfig:
     reasoning_effort: str | None = None
     model_provider_profile: str | None = None
     model_provider_gateway: str | None = None
-    mcp_tool_exposure: str = "client_default"
-    codex_context: str = "client_default"
     mcp_env_vars: tuple[str, ...] = ()
 
     def __post_init__(self):
-        if self.client not in {"codex", "opencode", "kimi", "claude", "agy"}:
+        if self.client not in {"codex", "opencode", "kimi"}:
             raise ValueError(f"Unsupported client: {self.client}")
         if self.timeout is not None and self.timeout <= 0:
             raise ValueError("timeout must be positive")
@@ -58,20 +56,10 @@ class ClientConfig:
             raise ValueError("model and mcp_command must be nonempty")
         if self.reasoning_effort is not None and self.reasoning_effort not in {'low','medium','high','xhigh','max','ultra'}:
             raise ValueError('Unsupported reasoning effort')
-        if self.reasoning_effort is not None and self.client not in {'codex', 'claude', 'agy'}:
-            raise ValueError('Reasoning effort overrides are supported only for Codex, Claude and Agy')
-        if self.client != 'codex' and self.model_provider_profile is not None:
-            raise ValueError('Model provider overrides are supported only for Codex')
+        if self.client != 'codex' and (self.reasoning_effort is not None or self.model_provider_profile is not None):
+            raise ValueError('Model provider and reasoning effort overrides are supported only for Codex')
         if self.model_provider_gateway is not None and (self.client != 'codex' or not self.model_provider_profile):
             raise ValueError('A provider gateway requires an explicit Codex provider profile')
-        if self.mcp_tool_exposure not in {'client_default', 'direct'}:
-            raise ValueError('Unsupported MCP tool exposure')
-        if self.mcp_tool_exposure != 'client_default' and self.client != 'codex':
-            raise ValueError('Direct MCP tool exposure is supported only for Codex')
-        if self.codex_context not in {'client_default', 'minimal'}:
-            raise ValueError('Unsupported Codex context')
-        if self.codex_context != 'client_default' and self.client != 'codex':
-            raise ValueError('Minimal Codex context is supported only for Codex')
 
     @property
     def prompt(self) -> str:

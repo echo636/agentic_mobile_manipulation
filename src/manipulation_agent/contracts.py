@@ -54,6 +54,16 @@ STRING = {"type": "string"}
 INT = {"type": "integer", "minimum": 0}
 NULL_STRING = {"type": ["string", "null"]}
 
+FINISH_INSTRUCTION = (
+    "Use finish with achieved after verifying the requested objects, quantities, locations and states. "
+    "If a step is blocked or its result is uncertain, try a feasible recovery or continue independent unfinished work. "
+    "Use blocked only when an observed obstacle leaves no feasible way to advance any remaining work. "
+    "Describe the obstacle and why it prevents further progress. "
+    "Use aborted only if the user explicitly stops the task or the runtime reports an interruption that prevents further action. "
+    "Treat a time or action limit as reached only when the runtime reports it. "
+    "Wait for closed=true before your final message."
+)
+
 
 def tool_specs() -> list[dict]:
     """The model, MCP proxy and local client share one catalog."""
@@ -87,8 +97,7 @@ def validate(value, schema: dict, path: str = "arguments") -> None:
             return
         kind = next(k for k in kind if k != "null")
     valid = {"object": isinstance(value, dict), "array": isinstance(value, list),
-             "string": isinstance(value, str), "boolean": type(value) is bool,
-             "integer": type(value) is int,
+             "string": isinstance(value, str), "integer": type(value) is int,
              "number": type(value) in (int, float) and math.isfinite(value)}.get(kind, False)
     if not valid:
         raise SkillError("invalid_arguments", f"{path} must be {kind}")
@@ -96,14 +105,12 @@ def validate(value, schema: dict, path: str = "arguments") -> None:
         raise SkillError("invalid_arguments", f"{path} is not an allowed value")
     if kind == "object":
         props = schema["properties"]
-        required = set(schema.get("required", props))
-        missing = sorted(required - set(value))
-        extra = sorted(set(value) - set(props)) if schema.get("additionalProperties") is False else []
+        missing = set(schema.get("required", props)) - value.keys()
+        extra = value.keys() - props.keys()
         if missing or extra:
-            raise SkillError("invalid_arguments", f"{path} needs required {sorted(required)} (allowed: {sorted(props)})")
+            raise SkillError("invalid_arguments", f"{path} missing {sorted(missing)}, unexpected {sorted(extra)}")
         for k, v in value.items():
-            if k in props:
-                validate(v, props[k], f"{path}.{k}")
+            validate(v, props[k], f"{path}.{k}")
     elif kind == "array":
         if len(value) < schema.get("minItems", 0):
             raise SkillError("invalid_arguments", f"{path} is too short")

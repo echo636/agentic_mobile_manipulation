@@ -34,3 +34,26 @@ def context(plan, *, request_handoff=False):
         return {}
     when = 'after_current_if_completed' if active else 'ready_now'
     return {'advisor_continuation': {when: candidate['id']}}
+
+
+def choose_ready_work(plan, previous_active):
+    """Choose other ready work after an actor parks its current node."""
+    execution = plan['execution']
+    pending = set(execution.get('partial', ())) | {previous_active}
+    for row in plan.get('revisits', ()):
+        if row.get('handoff_request') or row['start'] in plan.get('reported_revisit_starts', {}):
+            pending.update((row['start'], row['check']))
+    available = {n['id']: n for n in plan['nodes'] if not n['after'] and n['id'] not in pending}
+    if not available:
+        return None
+    ranked = next((key for key in plan.get('advisor_segment', ()) if key in available), None)
+    node = available[ranked] if ranked is not None else next(iter(available.values()))
+    return {'id': node['id'], 'work': node['work'], 'from': previous_active,
+            'order': 'advisor_segment' if ranked is not None else 'remaining_graph'}
+
+
+COLD_OPENING = 'After initialize, use plan_task for a remaining-work DAG, then update_plan to select the work you will execute.'
+HANDOFF_OPENING = ('On the first initialize of a new episode, use plan_task to obtain the DAG and update_plan to select work. '
+                   'If initialize returns saved_work_handoff, you already have the running DAG. '
+                   'When it has an active node, use the current view and its saved observations to take the next feasible action. '
+                   'Consult the advisor again if new observations require a different method.')

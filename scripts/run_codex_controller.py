@@ -15,21 +15,14 @@ import sys
 import itertools
 import re
 import tomllib
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
-_SRC_ROOT = str(Path(__file__).resolve().parents[1] / 'src')
-if _SRC_ROOT not in sys.path:
-    sys.path.insert(0, _SRC_ROOT)
-
-from manipulation_agent.task_objective import with_scoring_objective
 from manipulation_agent.clients import ClientConfig, get_adapter
 from manipulation_agent.clients.events import write_derived_events
 
 from manipulation_agent.tools import tool_specs
-from manipulation_agent.tools.intent import PROTOCOL as INTENT_PROTOCOL, LEGACY_PROTOCOL
 from manipulation_agent.agent.vision_policy import system_prompt
-from manipulation_agent.agent.state_memory import StateMemory
-from manipulation_agent.agent.planning_subagent import ACTOR_INSTRUCTION, PLANNER_TOOL
+from manipulation_agent.agent.planning_subagent import ACTOR_INSTRUCTION, PLANNER_TOOL, UPDATE_PLAN_TOOL, READ_PLAN_TOOL
 from manipulation_agent.records import now, write_json, source_version
 from manipulation_agent.reporting.model_trace import export_summaries
 from manipulation_agent.transport.mcp_preflight import check_server
@@ -49,136 +42,12 @@ def rate_limit_error(events):
     return (bool(re.search(r'\b(?:429 Too Many Requests|(?:status|HTTP) (?:429|500|502|503|504)\b)', message))
             or 'API_KEY_CONCURRENCY_QUEUE_' in message
             or 'selected model is at capacity' in message.lower()
-            or 'overloaded' in message.lower()
-            or 'rate limit' in message.lower()
-            or 'resource_exhausted' in message.lower()
             or 'stream disconnected before completion' in message)
-
-
-# Harness option (--unfinished-turn-nudges, default 0 = off): a turn that completed normally without an accepted
-# finish is continued in the same thread with a neutral reminder. Counterpart of tools/finish_guard.py: after a
-# deferred finish the model may simply end its turn, which exits the client and leaves the episode open.
-NUDGE_PROMPT = ('The episode is still open: your previous turn ended without an accepted finish call, and the '
-                'simulator is waiting for your next tool call. Continue the instruction from the current state with '
-                'tool calls. Call finish only when the whole instruction is done, or when an obstacle persists after '
-                'materially different attempts.')
-
-
-def _receipt_dicts_in_event(event):
-    item = (event.get('item') or {}) if isinstance(event, dict) else {}
-    res = item.get('result') if isinstance(item.get('result'), dict) else {}
-    out = []
-    for block in (res.get('content') or []):
-        if isinstance(block, dict) and block.get('type') == 'text' and isinstance(block.get('text'), str):
-            try:
-                val = json.loads(block['text'])
-                if isinstance(val, dict):
-                    out.append(val)
-            except ValueError:
-                pass
-    return out
-
-
-def segment_robot_calls(events):
-    """Completed step-charging act/look MCP calls in one client segment."""
-    count = 0
-    for event in events:
-        if (event.get('type') != 'item.completed'
-                or (event.get('item') or {}).get('type') != 'mcp_tool_call'
-                or (event.get('item') or {}).get('tool') not in {'act', 'look'}):
-            continue
-        receipts = _receipt_dicts_in_event(event)
-        if any((r.get('error') or {}).get('action_step_used') is False for r in receipts if isinstance(r.get('error'), dict)):
-            continue
-        count += 1
-    return count
-
-
-def saw_rolling_handoff_checkpoint(events):
-    for event in events:
-        if event.get('type') != 'item.completed':
-            continue
-        for r in _receipt_dicts_in_event(event):
-            if (r.get('rolling_handoff') or {}).get('due') is True:
-                return True
-            if isinstance(r.get('error'), dict) and r['error'].get('code') == 'rolling_handoff_checkpoint':
-                return True
-    return False
-
-
-HANDOFF_NOTE_MAX_CHARS = 4000
-
-
-def last_agent_message(events):
-    """The segment's final model-written text, as it appeared in the public transcript."""
-    for event in reversed(events):
-        item = event.get('item') if isinstance(event, dict) else None
-        if (event.get('type') == 'item.completed' and isinstance(item, dict)
-                and item.get('type') == 'agent_message' and str(item.get('text') or '').strip()):
-            return str(item['text']).strip()[:HANDOFF_NOTE_MAX_CHARS]
-    return None
-
-
-def latest_steps_remaining(events):
-    for event in reversed(events):
-        if event.get('type') != 'item.completed':
-            continue
-        for r in _receipt_dicts_in_event(event):
-            budget = r.get('execution_budget')
-            if isinstance(budget, dict) and isinstance(budget.get('steps_remaining'), int):
-                return budget['steps_remaining']
-    return None
-
-
-def rolling_handoff_due(events, *, returncode, finish_received, timed_out, rolling_handoff_steps,
-                        cleanup_reason=None, handoffs=0, max_handoffs=40):
-    """True when the segment reached its rolling step window without finishing the episode."""
-    if rolling_handoff_steps <= 0 or finish_received or timed_out or handoffs >= max_handoffs:
-        return False
-    if cleanup_reason == 'rolling_handoff_step_limit':
-        return True
-    return returncode == 0 and (
-        segment_robot_calls(events) >= rolling_handoff_steps
-        or saw_rolling_handoff_checkpoint(events)
-    )
-
-
-def turn_completed_without_error(events):
-    terminal = next((event for event in reversed(events)
-                     if event.get('type') in {'error', 'turn.failed', 'turn.completed'}), None)
-    return terminal is not None and terminal.get('type') == 'turn.completed'
-
-
-def unfinished_turn_nudge(events, *, returncode, finish_received, timed_out, nudges, max_nudges):
-    """True when a normally completed turn left the episode open and a reminder is still allowed.
-
-    `nudges` counts consecutive reminders whose resumed segment made no act/look call.
-    """
-    return (max_nudges > 0 and returncode == 0 and not finish_received and not timed_out
-            and nudges < max_nudges and turn_completed_without_error(events))
 
 
 def codex_thread_id(events):
     return next((event.get('thread_id') for event in events
                  if event.get('type') == 'thread.started' and event.get('thread_id')), None)
-
-
-def session_thread_id(events, client: str):
-    if client == 'codex':
-        return codex_thread_id(events)
-    if client == 'claude':
-        return next((event.get('session_id') for event in events
-                     if isinstance(event, dict) and event.get('session_id')), None)
-    if client == 'agy':
-        for event in events:
-            if not isinstance(event, dict):
-                continue
-            if event.get('conversation_id'):
-                return event['conversation_id']
-            su = event.get('step_update') or event.get('result') or {}
-            if isinstance(su, dict) and su.get('conversation_id'):
-                return su['conversation_id']
-    return None
 
 
 def provider_recovery_mode(events, *, resumes, forks, max_resumes, max_forks):
@@ -248,7 +117,7 @@ def main(argv=None, *, allow_client=False):
     probing = allow_client and '--probe' in argv
     p = argparse.ArgumentParser()
     if allow_client:
-        p.add_argument('--client', choices=['codex', 'opencode', 'kimi', 'claude', 'agy'], default='codex')
+        p.add_argument('--client', choices=['codex', 'opencode', 'kimi'], default='codex')
         p.add_argument('--probe', action='store_true', help='Report installed CLI capabilities; does not call a model')
     p.add_argument("--model", default='gpt-6.1-sol')
     p.add_argument("--instruction", required=not probing)
@@ -264,48 +133,194 @@ def main(argv=None, *, allow_client=False):
     p.add_argument('--isolate-client-storage', action='store_true',
                    help='Use per-run native sessions and logs without changing HOME, CODEX_HOME or authentication')
     p.add_argument('--rgb-reference-review', action='store_true', help='Enable the episode RGB comparison tool parameter.')
-    p.add_argument('--agent-profile', choices=['minimal','basic-skills','goal-tree','skills','skills_inline','workflow'], default='skills')
+    p.add_argument('--agent-profile', choices=['minimal','basic-skills','goal-tree','skills','workflow'], default='skills')
     p.add_argument('--goal-skill',choices=['hierarchical','tree','none'],default='hierarchical')
-    p.add_argument('--scheduling-mode', choices=['none','text','program'], default='none',
-                   help='Harness option: strategy supplementation mode (default none)')
-    p.add_argument('--state-memory', choices=['off','on'], default='off',
-                   help='Harness option: enable structured public state memory prompt and handoff tracking (default off)')
-    p.add_argument('--rolling-handoff-steps', type=int, default=0,
-                   help='Harness option: roll over to a fresh client session with state_memory handoff summary every N act/look steps (0 disables)')
-    p.add_argument('--planning-mode', choices=['off','task_graph'], default='off',
-                   help='Harness option: general precondition and cost-aware task graph planner (default off)')
-    p.add_argument('--handoff-progress-note', choices=['off','on'], default='off',
-                   help='Harness option: at each rolling checkpoint ask the session for a factual handoff note and '
-                        'pass it to the next session (default off)')
-    p.add_argument('--autonomy-instruction', choices=['off','on'], default='off',
-                   help='Harness option: append the autonomous-episode operating instruction to the system prompt')
-    p.add_argument('--require-tool-intent',action='store_true',
-                   help='Match the simulator public_tool_intent_v1 tool schemas and prompt')
     p.add_argument('--reasoning-effort', choices=['low','medium','high','xhigh','max','ultra'])
     p.add_argument('--model-provider-profile', help='Use only this provider from the existing Codex config')
     p.add_argument('--model-provider-gateway', help='Optional loopback request queue for this provider')
-    p.add_argument('--mcp-tool-exposure', choices=['client_default', 'direct'], default='client_default',
-                   help='Codex only: direct exposes MCP tools as model functions instead of code-mode exec')
-    p.add_argument('--codex-context', choices=['client_default', 'minimal'], default='client_default',
-                   help='Codex only: minimal removes Codex base prompt, skills, environment and native tools')
     p.add_argument('--planner-model', help='Optional independent visual planning model; basic-skills profile only')
+    p.add_argument('--actor-dag', action='store_true', help='Main actor authors its DAG using the actor-dag skill; no planning model or optimizer')
     p.add_argument('--planner-reasoning-effort', default='xhigh', choices=['low','medium','high','xhigh','max','ultra'])
     p.add_argument('--planner-python', default=sys.executable, help='Controller-side interpreter with the MCP extra')
     p.add_argument('--rate-limit-resumes', '--provider-error-resumes', type=int, default=None,
                    help='Same-session transient provider recovery count; -1 is unbounded (default for unbounded Codex episodes)')
     p.add_argument('--resume-backoff-seconds', type=int, default=90)
-    p.add_argument('--unfinished-turn-nudges', type=int, default=0,
-                   help='Harness option, Codex only: continue a normally completed turn that left the episode open; '
-                        'the value bounds consecutive reminders that produce no act/look call (0 disables)')
     p.add_argument('--permanent-route-forks', type=int, default=0,
                    help='Opt-in native-history forks for an unavailable sticky route; retains the same live robot episode')
+    p.add_argument('--retain-release-selections', action='store_true',
+                   help='Retain the pickup and release selection photos when hand occupancy is unmeasured')
+    p.add_argument('--earlier-close-views', action='store_true',
+                   help='Compare before and after photos from an earlier close during repeated access requests')
+    p.add_argument('--immediate-access-views', action='store_true',
+                   help='Compare the selected camera before and after each open or close request')
+    p.add_argument('--navigation-route-repair', action='store_true', help='Allow the navigation advisor to revise the approach of the selected work')
+    p.add_argument('--navigation-recovery-advisor', action='store_true', help='Ask the DAG advisor for a different viewpoint after repeated similar navigation views')
+    p.add_argument('--navigation-progress', action='store_true', help='Report repeated navigation with similar surrounding RGB')
+    p.add_argument('--automatic-visual-history', action='store_true',
+                   help='Attach selection panels and enabled history photos to ordinary replies')
     p.add_argument('--action-feedback', choices=['off', 'sensor_only', 'evidence'], default='off',
                    help='Select the RGB feedback contract for a minimal/basic-skills episode')
+    p.add_argument('--subagent-review', action='store_true',
+                   help='Use time-aware DAG guidance and consult on RGB-confirmed recurrent access')
+    p.add_argument('--plan-observable-progress', action='store_true',
+                   help='Ask the planner to preserve visual evidence of progress across repeated operations')
+    p.add_argument('--plan-process-window', action='store_true',
+                   help='Ask the planner to distinguish an inspection from expected process completion')
+    p.add_argument('--continue-ready-work', action='store_true',
+                   help='At an unassigned documented boundary, hand the next ready item to a fresh actor on the same robot')
+    p.add_argument('--plan-trip-handoffs', action='store_true',
+                   help='Carry the advisor’s outbound and onward route choices to work selection')
+    p.add_argument('--work-target-history', action='store_true',
+                   help='Supply the first target and return views of a repeated operation during DAG consultation')
+    p.add_argument('--plan-transfer-cost', action='store_true',
+                   help='Ask the planner to compare handling and travel across feasible move orders')
+    p.add_argument('--work-checkpoints', action='store_true',
+                   help='Keep partial work and its evidence in the subagent DAG')
+    p.add_argument('--work-evidence-review', action='store_true',
+                   help='Allow an actor-requested second reading of a work-completion claim')
+    p.add_argument('--active-work-reminder', action='store_true',
+                   help='Include the selected DAG node description in action replies')
+    p.add_argument('--retain-work-dependencies', action='store_true',
+                   help='Restore prerequisites of remaining work when earlier work is reopened')
+    p.add_argument('--handoff-partial-work', action='store_true',
+                   help='Resume the already selected work in a fresh actor thread when deferring unfinished work')
+    p.add_argument('--work-boundary-handoff', action=argparse.BooleanOptionalAction, default=None,
+                   help='Separate deferring a DAG item from ending the episode (default on for the planning subagent)')
+    p.add_argument('--inline-work-update', action='store_true',
+                   help='Allow an actor-selected DAG handoff inside a single motor call')
+    p.add_argument('--return-inspection', choices=('offer', 'select'),
+                   help='Offer or select a deferred inspection when its intervening work is completed')
+    p.add_argument('--select-launch', action='store_true',
+                   help='Select a ready background-start prerequisite from the advisor opening segment')
+    p.add_argument('--prioritize-launch', action='store_true',
+                   help='Move the first ready launch prerequisite in the advisor opening segment to the front')
+    p.add_argument('--show-launch-options', action='store_true',
+                   help='Show ready prerequisites of background starts in the first advisor plan')
+    p.add_argument('--control-placement-photos', action='store_true',
+                   help='Give the advisor the latest observed release photos during a control review')
+    p.add_argument('--review-control-sequences', action='store_true',
+                   help='Also review longer control sequences when alternative DAG work is ready')
+    p.add_argument('--review-repeated-controls', action='store_true',
+                   help='Request advice after repeated state-setting commands in similar robot images')
+    p.add_argument('--review-edited-work', action='store_true',
+                   help='Ask the original advisor about a changed work description at its first action observation')
+    p.add_argument('--track-control-requests', action='store_true',
+                   help='Keep unresolved public control receipts across changes of work')
+    p.add_argument('--pending-start-clock', action='store_true',
+                   help='Show the times of control attempts during unfinished DAG start work')
+    p.add_argument('--revisit-command-clock', action='store_true',
+                   help='Show recent public motor request and reply times during a selected DAG inspection')
+    p.add_argument('--start-work-clock', action='store_true',
+                   help='Retain the public action timestamps preceding a reported DAG start')
+    p.add_argument('--work-place-recall', choices=('index', 'photo', 'review', 'approach'),
+                   help='Recall a prior placement selection, or ask the advisor to compare its photo to current views')
+    p.add_argument('--dispatch-advice', choices=('start', 'pause', 'start-select', 'prerequisite'),
+                   help='Consult at the selected work boundary, including a prerequisite removed by an edit')
+    p.add_argument('--review-reopened-work', action='store_true',
+                   help='Ask the advisor to compare delivered photos during an active DAG inspection')
+    p.add_argument('--navigation-review-history', action='store_true',
+                   help='Consult after recurrent four-view observations during the same navigation work')
+    p.add_argument('--navigation-review', action='store_true',
+                   help='Request observation advice after repeated navigation to visually similar views')
+    p.add_argument('--revisit-close-photo', choices=('photo', 'review', 'review-followup'),
+                   help='Recall the earlier close-request camera at a scheduled inspection, optionally with an advisor opinion')
+    p.add_argument('--advisor-continuation', action='store_true',
+                   help="Keep the advisor's proposed next work available after actor selections")
+    p.add_argument('--select-request-handoff', action='store_true',
+                   help='Select the independent ready work named by the advisor after its matching request')
+    p.add_argument('--request-handoff', action='store_true',
+                   help='Keep an independent work option and return cue after an unconfirmed process request')
+    p.add_argument('--work-revisits', action='store_true',
+                   help='Keep advisor-estimated revisit windows and independent work visible to the actor')
+    p.add_argument('--placement-history', nargs='?', const='on-demand', choices=('on-demand', 'after-grasp'),
+                   help='Recall earlier placement photos on inspection, optionally also after grasp requests')
+    p.add_argument('--reopen-reference', action='store_true',
+                   help='Compare an earlier camera frame when an opening visibly reverses a close')
+    p.add_argument('--compare-route-observations', action='store_true', help='Compare earlier departures and arrivals using public robot RGB.')
+    p.add_argument('--revisit-memory', action='store_true', help='Recall public requests at similar RGB viewpoints')
     args = p.parse_args(argv)
+    client = getattr(args, 'client', 'codex')
+    subagent_dag = bool(args.planner_model and not args.actor_dag)
+    if args.work_boundary_handoff is None:
+        args.work_boundary_handoff = subagent_dag and client == 'codex'
+    if args.handoff_partial_work and not args.work_boundary_handoff:
+        p.error('--handoff-partial-work requires --work-boundary-handoff')
+    if args.work_boundary_handoff:
+        if not subagent_dag or client != 'codex':
+            p.error('--work-boundary-handoff requires the Codex actor and the planning subagent')
+        args.work_checkpoints = True
+    if args.advisor_continuation and not args.planner_model:
+        p.error('--advisor-continuation requires --planner-model')
+    if args.select_request_handoff or args.revisit_close_photo:
+        args.request_handoff = True
+    if args.request_handoff:
+        args.work_revisits = args.work_checkpoints = True
+    if args.placement_history and args.action_feedback != 'evidence':
+        p.error('--placement-history requires RGB evidence feedback')
+    if args.return_inspection and not args.work_revisits:
+        p.error('--return-inspection requires --work-revisits')
+    if args.select_launch and not args.work_revisits:
+        p.error('--select-launch requires --work-revisits')
+    if args.prioritize_launch and not (args.show_launch_options or args.select_launch):
+        p.error('--prioritize-launch requires --show-launch-options')
+    if args.show_launch_options and not args.work_revisits:
+        p.error('--show-launch-options requires --work-revisits')
+    if args.control_placement_photos and not args.review_repeated_controls:
+        p.error('--control-placement-photos requires --review-repeated-controls')
+    if args.review_control_sequences and not args.review_repeated_controls:
+        p.error('--review-control-sequences requires --review-repeated-controls')
+    if args.review_repeated_controls and not (args.planner_model and args.action_feedback == 'evidence'):
+        p.error('--review-repeated-controls requires a planning subagent and RGB evidence feedback')
+    if args.review_edited_work and not (args.planner_model and args.action_feedback == 'evidence'):
+        p.error('--review-edited-work requires a planning subagent and RGB evidence feedback')
+    if args.track_control_requests and not (args.planner_model and args.action_feedback == 'evidence'):
+        p.error('--track-control-requests requires a planning subagent and RGB evidence feedback')
+    if args.pending_start_clock and not args.work_revisits:
+        p.error('--pending-start-clock requires --work-revisits')
+    if args.revisit_command_clock and not args.work_revisits:
+        p.error('--revisit-command-clock requires --work-revisits')
+    if args.start_work_clock and not args.work_revisits:
+        p.error('--start-work-clock requires --work-revisits')
+    if args.work_place_recall and not (args.planner_model and args.rgb_reference_review and args.action_feedback == 'evidence'):
+        p.error('--work-place-recall requires the planning subagent, RGB history and evidence feedback')
+    if args.dispatch_advice and (not args.planner_model or args.action_feedback != 'evidence'):
+        p.error('--dispatch-advice requires a planning subagent and RGB evidence feedback')
+    if args.dispatch_advice in ('start', 'start-select') and not args.work_revisits:
+        p.error('--dispatch-advice start and start-select require --work-revisits')
+    if args.review_reopened_work and not (args.reopen_reference and args.work_revisits):
+        p.error('--review-reopened-work requires --reopen-reference and --work-revisits')
+    if (args.navigation_review or args.navigation_review_history) and (not args.planner_model or args.action_feedback != 'evidence'):
+        p.error('--navigation-review requires a planning subagent and RGB evidence feedback')
+    if args.reopen_reference and (not args.planner_model or not args.rgb_reference_review or args.action_feedback != 'evidence'):
+        p.error('--reopen-reference requires an original planning subagent, RGB history and evidence feedback')
+    if args.work_revisits and not args.planner_model:
+        p.error('--work-revisits requires --planner-model')
+    if args.inline_work_update and not args.planner_model:
+        p.error('--inline-work-update requires --planner-model')
+    if args.retain_work_dependencies and not args.planner_model:
+        p.error('--retain-work-dependencies requires --planner-model')
+    if args.active_work_reminder and not args.planner_model:
+        p.error('--active-work-reminder requires --planner-model')
+    if args.work_evidence_review and (not args.planner_model or args.action_feedback != 'evidence'):
+        p.error('--work-evidence-review requires --planner-model and --action-feedback evidence')
+    if args.work_checkpoints and not args.planner_model:
+        p.error('--work-checkpoints requires --planner-model')
+    if not args.planner_model and any((args.plan_observable_progress, args.plan_process_window,
+                                       args.plan_transfer_cost, args.plan_trip_handoffs, args.continue_ready_work)):
+        p.error('Planner guidance requires --planner-model')
+    if args.subagent_review and (not args.planner_model or args.action_feedback != 'evidence'):
+        p.error('--subagent-review requires --planner-model and --action-feedback evidence')
+    if args.navigation_route_repair and not args.navigation_recovery_advisor:
+        p.error('--navigation-route-repair requires --navigation-recovery-advisor')
+    if args.navigation_recovery_advisor and (not args.navigation_progress or not args.planner_model or args.navigation_review or args.navigation_review_history):
+        p.error('--navigation-recovery-advisor requires navigation progress and a DAG advisor, and replaces the older navigation review')
+    if args.navigation_progress and args.action_feedback != 'evidence':
+        p.error('--navigation-progress requires evidence feedback')
     feedback_mode = args.action_feedback
+    if (args.retain_release_selections or args.earlier_close_views or args.immediate_access_views) and feedback_mode != 'evidence':
+        p.error('Interaction history requires RGB evidence feedback')
     if feedback_mode != 'off' and args.agent_profile not in ('minimal', 'basic-skills'):
         p.error('--action-feedback requires minimal or basic-skills')
-    client = getattr(args, 'client', 'codex')
     if client == 'codex' and args.reasoning_effort is None:args.reasoning_effort='low'
     adapter = get_adapter(client)
     if probing:
@@ -315,55 +330,38 @@ def main(argv=None, *, allow_client=False):
     deadline=(EpisodeDeadline() if args.execution_clock_command_json is not None else
               EpisodeDeadline(args.deadline_unix) if args.deadline_unix is not None else EpisodeDeadline.from_env())
     if args.timeout<0:p.error('--timeout must be nonnegative')
-    if args.rolling_handoff_steps < 0:
-        p.error('--rolling-handoff-steps must be nonnegative')
     if args.timeout==0:args.timeout=None
     if args.rate_limit_resumes is None:
-        args.rate_limit_resumes = -1 if client in {'codex', 'claude', 'agy'} and args.timeout is None else 0
+        args.rate_limit_resumes = -1 if client == 'codex' and args.timeout is None else 0
     if args.rate_limit_resumes < -1 or args.resume_backoff_seconds < 1:
         p.error('Provider resume count must be -1 or nonnegative and backoff positive')
-    if args.rate_limit_resumes and client not in {'codex', 'claude', 'agy'}:
-        p.error('Rate-limit resume is supported only for Codex, Claude and Agy')
+    if args.rate_limit_resumes and client != 'codex':
+        p.error('Rate-limit resume is supported only for Codex')
     if args.permanent_route_forks < 0 or (args.permanent_route_forks and client != 'codex'):
         p.error('Permanent route forks require Codex and a nonnegative count')
     if args.planner_model and (args.agent_profile != 'basic-skills' or not args.model_provider_profile
                               or not args.model_provider_gateway):
         p.error('The planning subagent requires basic-skills and an explicit provider/gateway')
-    # Benchmark side (all tiers): the scoring objective travels with the task text,
-    # including rolling-handoff prompts that restate args.instruction.
-    args.instruction = with_scoring_objective(args.instruction)
+    if args.actor_dag and (args.agent_profile != 'basic-skills' or args.planner_model):
+        p.error('--actor-dag requires basic-skills without --planner-model')
     args.output.mkdir(parents=True, exist_ok=False)
     shutil.copytree(Path(__file__).resolve().parents[1] / "src", args.output / "source_snapshot",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    instructions = system_prompt(args.agent_profile, rgb_reference_review=args.rgb_reference_review, goal_skill=args.goal_skill,
-                                 require_tool_intent=args.require_tool_intent,
-                                 autonomy=args.autonomy_instruction == 'on',
-                                 scheduling_mode=args.scheduling_mode,
-                                 state_memory=args.state_memory == 'on',
-                                 planning_mode=args.planning_mode)
-    catalog = tool_specs(args.agent_profile, rgb_reference_review=args.rgb_reference_review, require_intent=args.require_tool_intent,
-                         scheduling_mode=args.scheduling_mode,
-                         planning_mode=args.planning_mode)
-    raw_mcp_args = json.loads(args.mcp_args_json)
-    if isinstance(raw_mcp_args, list) and (
-        'manipulation_agent.mcp_server' in raw_mcp_args
-        or any(str(item).endswith('mcp_server.py') for item in raw_mcp_args)
-    ):
-        if args.state_memory == 'on' and '--state-memory' not in raw_mcp_args:
-            raw_mcp_args = [*raw_mcp_args, '--state-memory', 'on']
-        if args.rolling_handoff_steps > 0 and '--rolling-handoff-steps' not in raw_mcp_args:
-            raw_mcp_args = [*raw_mcp_args, '--rolling-handoff-steps', str(args.rolling_handoff_steps)]
-        if args.planning_mode == 'task_graph' and '--planning-mode' not in raw_mcp_args:
-            raw_mcp_args = [*raw_mcp_args, '--planning-mode', 'task_graph']
-        if args.handoff_progress_note == 'on' and '--handoff-progress-note' not in raw_mcp_args:
-            raw_mcp_args = [*raw_mcp_args, '--handoff-progress-note', 'on']
-        args.mcp_args_json = json.dumps(raw_mcp_args)
+    instructions = system_prompt(args.agent_profile, rgb_reference_review=args.rgb_reference_review, goal_skill=args.goal_skill)
+    catalog = tool_specs(args.agent_profile, rgb_reference_review=args.rgb_reference_review)
     planner_config = None
     mcp_env_vars = ()
     if feedback_mode != 'off':
         from manipulation_agent.agent.action_evidence import INSPECT_TOOL, SENSOR_INSTRUCTION, EVIDENCE_INSTRUCTION
         feedback_path = (args.output / 'feedback_config.json').resolve()
-        write_json(feedback_path, dict(mode=feedback_mode, state=str(args.output.resolve() / 'feedback_state.json'),
+        write_json(feedback_path, dict(mode=feedback_mode, compare_route_observations=args.compare_route_observations, revisit_memory=args.revisit_memory, automatic_visual_history=args.automatic_visual_history,
+                                       jpeg_selection_images=args.model_provider_profile == 'yyf',
+                                       navigation_progress=args.navigation_progress, reopen_reference=args.reopen_reference,
+                                       placement_history=args.placement_history,
+                                       state=str(args.output.resolve() / 'feedback_state.json'),
+                                       retain_release_selections=args.retain_release_selections,
+                                       earlier_close_views=args.earlier_close_views,
+                                       immediate_access_views=args.immediate_access_views,
                                        upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json)))
         args.mcp_command = args.planner_python
         args.mcp_args_json = json.dumps(['-m', 'manipulation_agent.evidence_server', '--config', str(feedback_path)])
@@ -372,12 +370,48 @@ def main(argv=None, *, allow_client=False):
         if feedback_mode == 'evidence':
             catalog = [*catalog, INSPECT_TOOL]
             instructions += EVIDENCE_INSTRUCTION
-    if args.planner_model:
-        provider_path = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))) / 'config.toml'
-        provider = tomllib.loads(provider_path.read_text())['model_providers'][args.model_provider_profile]
+            if args.placement_history and args.automatic_visual_history:
+                from manipulation_agent.agent.placement_history import HELP, GRASP_HELP
+                instructions += '\n' + HELP + '\n'
+                if args.placement_history == 'after-grasp':
+                    instructions += GRASP_HELP + '\n'
+    if args.planner_model or args.actor_dag:
         # Codex filters MCP subprocess environments. Forward names, never write credential values.
-        mcp_env_vars = ('PYTHONPATH', 'CODEX_HOME', 'MAS_CLIENT_STATE_ROOT', 'no_proxy', 'NO_PROXY', provider['env_key'])
+        mcp_env_vars = ('PYTHONPATH', 'CODEX_HOME', 'MAS_CLIENT_STATE_ROOT', 'no_proxy', 'NO_PROXY')
+        if args.planner_model:
+            provider_path = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))) / 'config.toml'
+            provider = tomllib.loads(provider_path.read_text())['model_providers'][args.model_provider_profile]
+            if provider.get('env_key'):
+                mcp_env_vars += (provider['env_key'],)
+            if args.model_provider_profile == 'task_chatgpt':
+                mcp_env_vars += ('MAS_TASK_RESPONSE_RELAY', 'http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY')
+        place_recall = args.work_place_recall
+        if place_recall and not args.automatic_visual_history:
+            place_recall = 'index'
         planner_config = dict(model=args.planner_model, effort=args.planner_reasoning_effort,
+            actor_authored=args.actor_dag, subagent_review=args.subagent_review,
+            work_checkpoints=args.work_checkpoints, work_evidence_review=args.work_evidence_review,
+            work_boundary_handoff=args.work_boundary_handoff, handoff_partial_work=args.handoff_partial_work,
+            active_work_reminder=args.active_work_reminder, retain_work_dependencies=args.retain_work_dependencies,
+            inline_work_update=args.inline_work_update, work_revisits=args.work_revisits,
+            navigation_recovery_advisor=args.navigation_recovery_advisor,
+            navigation_route_repair=args.navigation_route_repair,
+            navigation_review=args.navigation_review or args.navigation_review_history,
+            navigation_review_history=args.navigation_review_history, review_reopened_work=args.review_reopened_work,
+            dispatch_advice=args.dispatch_advice, work_place_recall=place_recall,
+            work_target_history=args.work_target_history,
+            start_work_clock=args.start_work_clock, revisit_command_clock=args.revisit_command_clock,
+            pending_start_clock=args.pending_start_clock, track_control_requests=args.track_control_requests,
+            show_launch_options=args.show_launch_options or args.select_launch, prioritize_launch=args.prioritize_launch,
+            select_launch=args.select_launch, return_inspection=args.return_inspection,
+            control_placement_photos=args.control_placement_photos, review_control_sequences=args.review_control_sequences,
+            review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
+            request_handoff=args.request_handoff, select_request_handoff=args.select_request_handoff,
+            advisor_continuation=args.advisor_continuation,
+            revisit_close_photo=args.revisit_close_photo if args.automatic_visual_history else None,
+            plan_observable_progress=args.plan_observable_progress,
+            plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+            plan_trip_handoffs=args.plan_trip_handoffs, continue_ready_work=args.continue_ready_work,
             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
             upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json),
             output=str((args.output / 'planner').resolve()))
@@ -385,13 +419,79 @@ def main(argv=None, *, allow_client=False):
         write_json(planner_path, planner_config)
         args.mcp_command = args.planner_python
         args.mcp_args_json = json.dumps(['-m', 'manipulation_agent.planner_server', '--config', str(planner_path)])
-        instructions += ACTOR_INSTRUCTION
-        catalog = [*catalog, PLANNER_TOOL]
+        if args.actor_dag:
+            skill = Path(__file__).resolve().parents[1] / 'skills/actor-dag/SKILL.md'
+            shutil.copyfile(skill, args.output / 'actor_dag_skill.md')
+            instructions += '\n\n' + skill.read_text().split('---', 2)[-1].strip() + '\n'
+            catalog = [*catalog, READ_PLAN_TOOL, UPDATE_PLAN_TOOL]
+        else:
+            actor_instruction = ACTOR_INSTRUCTION
+            if args.continue_ready_work:
+                from manipulation_agent.agent.advisor_segment import COLD_OPENING, HANDOFF_OPENING
+                actor_instruction = actor_instruction.replace(COLD_OPENING, HANDOFF_OPENING, 1)
+            if args.dispatch_advice:
+                from manipulation_agent.agent.dispatch_advice import ACTOR_GUIDANCE as DISPATCH_GUIDANCE
+                instructions += actor_instruction.replace('These updates do not call the planner.', DISPATCH_GUIDANCE)
+            else:
+                instructions += actor_instruction
+            if args.continue_ready_work:
+                instructions += ("\nWhen you save an unfinished check or complete your current work and leave active empty, "
+                                 "ready_work_handoff can assign other independent work to a new turn on the same robot. "
+                                 "Use the current cameras for its first action, or select another node if the scene calls for it.\n")
+            if args.plan_trip_handoffs:
+                from manipulation_agent.agent.trip_handoff import ACTING
+                instructions += ACTING
+            if args.advisor_continuation:
+                instructions += ("\nOn work and action replies, advisor_continuation recalls the advisor's next "
+                                 "suggestion. Choose your next work using the current observations.\n")
+            if args.work_revisits:
+                from manipulation_agent.agent import work_revisits
+                instructions += work_revisits.ACTOR_INSTRUCTION
+                if args.request_handoff:
+                    instructions += work_revisits.HANDOFF_EXECUTION
+                    if args.select_request_handoff:
+                        instructions += work_revisits.SELECTION_GUIDANCE
+                if args.return_inspection:
+                    instructions += work_revisits.RETURN_GUIDANCE
+            if args.inline_work_update:
+                from manipulation_agent.agent import work_handoff
+                instructions += (work_handoff.CHECKPOINT_INSTRUCTION if args.work_checkpoints else work_handoff.ACTOR_INSTRUCTION)
+                catalog = [{**spec, 'inputSchema': work_handoff.motor_schema(spec['inputSchema'], work_checkpoints=args.work_checkpoints)}
+                           if spec['name'] in ('act', 'look') else spec for spec in catalog]
+            if args.subagent_review:
+                from manipulation_agent.agent.subagent_review import ACTOR_GUIDANCE
+                instructions += ACTOR_GUIDANCE
+            if args.work_checkpoints:
+                from manipulation_agent.agent import work_checkpoints
+                instructions += work_checkpoints.ACTOR_INSTRUCTION
+                catalog = [*catalog, PLANNER_TOOL, READ_PLAN_TOOL, work_checkpoints.update_tool(UPDATE_PLAN_TOOL)]
+            else:
+                catalog = [*catalog, PLANNER_TOOL, UPDATE_PLAN_TOOL]
+            if args.track_control_requests:
+                from manipulation_agent.agent import control_requests
+                instructions += control_requests.GUIDANCE
+                if not any(spec['name'] == 'read_plan' for spec in catalog):
+                    catalog.append(READ_PLAN_TOOL)
+                catalog = [control_requests.update_tool(spec) for spec in catalog]
+            if args.work_evidence_review:
+                from manipulation_agent.agent import work_evidence
+                instructions += work_evidence.ACTOR_GUIDANCE
+                catalog.append(work_evidence.REVIEW_TOOL)
+    if args.dispatch_advice:
+        from manipulation_agent.agent.dispatch_advice import describe_tool
+        catalog = [describe_tool(s) for s in catalog]
+    if args.work_boundary_handoff:
+        from manipulation_agent.agent.work_handoff import BOUNDARY_INSTRUCTION, boundary_tool
+        if args.handoff_partial_work:
+            instructions = instructions.replace('After initialize, use plan_task for a remaining-work DAG',
+                                                'On a new episode with no saved DAG, use plan_task for a remaining-work DAG')
+        instructions += BOUNDARY_INSTRUCTION
+        catalog = [boundary_tool(spec) if spec['name'] == 'update_plan' else spec for spec in catalog]
     config = ClientConfig(client, args.model, args.instruction, args.mcp_command,
                           json.loads(args.mcp_args_json), args.output, args.timeout,
                           args.agent_profile, args.isolate_client_storage,
                           args.reasoning_effort, args.model_provider_profile, args.model_provider_gateway,
-                          args.mcp_tool_exposure, args.codex_context, mcp_env_vars=mcp_env_vars)
+                          mcp_env_vars=mcp_env_vars)
     capability = adapter.probe()
     if capability.status != 'available':
         write_json(args.output / 'controller.json', {
@@ -420,27 +520,17 @@ def main(argv=None, *, allow_client=False):
                 "episode_deadline_unix":deadline.unix,"requested_timeout_seconds":args.timeout,
                 "agent_profile": args.agent_profile, "goal_skill": args.goal_skill,
                 "rgb_reference_review": args.rgb_reference_review,
-                "require_tool_intent": args.require_tool_intent, "mcp_tool_exposure": args.mcp_tool_exposure,
-                "codex_context": args.codex_context,
-                "tool_intent_protocol": INTENT_PROTOCOL if args.require_tool_intent else LEGACY_PROTOCOL,
                 "host": os.uname().nodename, "controller": client + "_cli", "command": command,
                 "instruction": args.instruction, "source": source_version(),
                 "client_version": capability.version, "client_capability": asdict(capability)}
     if planner_config is not None:
-        metadata['planning_subagent'] = planner_config
+        metadata['actor_dag' if args.actor_dag else 'planning_subagent'] = planner_config
     if project.client_storage is not None:
         metadata['client_storage'] = project.client_storage
     metadata['provider_recovery'] = dict(max_resumes=args.rate_limit_resumes,
         max_permanent_route_forks=args.permanent_route_forks,
         backoff_seconds=args.resume_backoff_seconds, gateway=args.model_provider_gateway,
         scope='Same live MCP episode; transient same-thread resumes and explicitly enabled native-history route forks')
-    metadata['unfinished_turn_nudges'] = args.unfinished_turn_nudges
-    metadata['autonomy_instruction'] = args.autonomy_instruction
-    metadata['scheduling_mode'] = args.scheduling_mode
-    metadata['state_memory'] = args.state_memory
-    metadata['rolling_handoff_steps'] = args.rolling_handoff_steps
-    metadata['planning_mode'] = args.planning_mode
-    metadata['handoff_progress_note'] = args.handoff_progress_note
     write_json(args.output / "controller.json", metadata)
     def expired_before_policy(stage):
         metadata.update(status='failed',timeout=True,termination_reason='episode_deadline_exceeded',
@@ -489,85 +579,70 @@ def main(argv=None, *, allow_client=False):
         metadata['pid'] = pid
         write_json(args.output / 'controller.json', metadata)
     policy_started_monotonic=time.monotonic()
-    hard_robot_cap = (args.rolling_handoff_steps + 2) if args.rolling_handoff_steps > 0 else 0
-    episode_memory = (StateMemory(output_dir=args.output)
-                      if (args.state_memory == 'on' or args.rolling_handoff_steps > 0) else None)
-    process = adapter.run(project, args.output, deadline.remaining(args.timeout), on_start,
-                          max_robot_calls=hard_robot_cap)
+    process = adapter.run(project, args.output, deadline.remaining(args.timeout), on_start)
     raw_events=args.output/'model_events.jsonl'
-    first_parsed=adapter.parse(raw_events)
-    thread_id=session_thread_id(first_parsed.raw_events, client)
-    segment_events=first_parsed.compat
-    if episode_memory is not None:
-        episode_memory.ingest_compat_events(segment_events, namespace='segment0')
+    first_events=adapter.parse(raw_events).raw_events
+    thread_id=codex_thread_id(first_events) if client == 'codex' else None
+    segment_events=first_events
     continuations=[]
-    resume_count = fork_count = nudge_count = handoff_count = 0
+    resume_count = fork_count = 0
     for attempt in itertools.count(1):
         remaining=(None if metadata['effective_timeout_seconds'] is None else
                    metadata['effective_timeout_seconds']-(time.monotonic()-policy_started_monotonic))
         mode = provider_recovery_mode(segment_events, resumes=resume_count, forks=fork_count,
             max_resumes=args.rate_limit_resumes, max_forks=args.permanent_route_forks)
-        if mode is None and client in {'codex', 'claude', 'agy'} and rolling_handoff_due(
-                segment_events, returncode=process.returncode, finish_received=process.finish_received,
-                timed_out=process.timed_out, rolling_handoff_steps=args.rolling_handoff_steps,
-                cleanup_reason=process.cleanup_reason, handoffs=handoff_count):
-            mode = 'handoff'
-        if mode is None and client in {'codex', 'claude', 'agy'} and unfinished_turn_nudge(
-                segment_events, returncode=process.returncode, finish_received=process.finish_received,
-                timed_out=process.timed_out, nudges=nudge_count, max_nudges=args.unfinished_turn_nudges):
-            mode = 'nudge'
-        backoff = 0 if mode in {'nudge', 'handoff'} else args.resume_backoff_seconds
-        if ((process.returncode == 0 and mode not in {'nudge', 'handoff'}) or process.finish_received or process.timed_out or
-                (not thread_id and mode != 'handoff') or mode is None or
-                (remaining is not None and remaining <= backoff+30)):
+        handoff = args.work_boundary_handoff and process.cleanup_reason == 'dag_work_handoff'
+        if process.finish_received or process.timed_out or not thread_id:
             break
-        metadata['provider_recovery'].update(state='waiting', next_attempt=attempt, next_mode=mode)
-        write_json(args.output/'controller.json',metadata)
-        time.sleep(backoff)
+        if handoff:
+            mode = 'work_handoff'
+        elif (process.returncode == 0 or mode is None or
+              (remaining is not None and remaining <= args.resume_backoff_seconds+30)):
+            break
+        else:
+            metadata['provider_recovery'].update(state='waiting', next_attempt=attempt, next_mode=mode)
+            write_json(args.output/'controller.json',metadata)
+            time.sleep(args.resume_backoff_seconds)
         remaining=(None if metadata['effective_timeout_seconds'] is None else
                    metadata['effective_timeout_seconds']-(time.monotonic()-policy_started_monotonic))
-        if remaining is not None and remaining <= 30:
+        if remaining is not None and remaining <= (0 if handoff else 30):
             break
         segment_dir=args.output/'continuations'/str(attempt)
         segment_dir.mkdir(parents=True,exist_ok=False)
-        if mode == 'handoff':
-            mem_for_handoff = episode_memory or StateMemory()
-            resume_prompt = mem_for_handoff.build_handoff_context(
-                args.instruction,
-                segment_index=handoff_count + 1,
-                steps_remaining=latest_steps_remaining(segment_events),
-                planning_mode=args.planning_mode,
-                progress_note=(last_agent_message(segment_events)
-                               if args.handoff_progress_note == 'on' else None),
-            )
-            resume_project = adapter.prepare_handoff(project, resume_prompt)
+        resume_prompt=('Continue the same robot task in the same simulator episode. '
+                       'A model service error interrupted the previous turn. '
+                       'Use the prior conversation and current RGB tool feedback; continue choosing '
+                       'actions yourself, then call finish. Do not restart the task or claim success '
+                       'without visual evidence.')
+        if mode == 'fork':
+            resume_prompt += (' A previous tool response may have been lost. Do not replay any pending call. '
+                              'First call initialize to read the current RGB; '
+                              'initialize does not reset or advance the scene. Then continue from that observation.')
+        if handoff:
+            # The native thread is new, but its MCP robot and outstanding DAG are the same.
+            resume_project = replace(project, stdin=(
+                "Continue the running robot episode after a work handoff. "
+                "Initialize returns the current cameras, saved work and outstanding observations. "
+                "Resume the selected work, or choose a feasible ready item if the selection is open.\n\n"
+                + project.stdin
+            ))
         else:
-            resume_prompt=NUDGE_PROMPT if mode == 'nudge' else (
-                           'Continue the same robot task in the same simulator episode. '
-                           'A model service error interrupted the previous turn. '
-                           'Use the prior conversation and current RGB tool feedback; continue choosing '
-                           'actions yourself, then call finish. Do not restart the task or claim success '
-                           'without visual evidence.')
-            if mode == 'fork':
-                resume_prompt += (' A previous tool response may have been lost. Do not replay any pending call. '
-                                  'First call initialize to read the current RGB and your task notes; '
-                                  'initialize does not reset or advance the scene. Then continue from that observation.')
             resume_project=(adapter.prepare_fork(project,thread_id,resume_prompt) if mode == 'fork'
                             else adapter.prepare_resume(project,thread_id,resume_prompt))
-        resumed=adapter.run(resume_project,segment_dir,remaining,on_start,max_robot_calls=hard_robot_cap)
+        resumed=adapter.run(resume_project,segment_dir,remaining,on_start)
         segment_path=segment_dir/'model_events.jsonl'
-        seg_parsed=adapter.parse(segment_path)
-        segment_events=seg_parsed.compat
-        if episode_memory is not None:
-            episode_memory.ingest_compat_events(segment_events, namespace=f'segment{attempt}')
+        segment_events=adapter.parse(segment_path).raw_events
         with raw_events.open('ab') as combined,segment_path.open('rb') as segment:
             combined.write(segment.read())
-        continued_thread = session_thread_id(seg_parsed.raw_events, client)
+        continued_thread = codex_thread_id(segment_events)
         continuations.append({'attempt':attempt,'mode':mode,'parent_thread_id':thread_id,
                               'thread_id':continued_thread or thread_id,
                               'returncode':resumed.returncode,'timed_out':resumed.timed_out,
                               'raw_events':str(segment_path.relative_to(args.output))})
-        metadata['provider_recovery'].update(state='resumed', attempts=continuations)
+        if handoff:
+            metadata.setdefault('work_handoffs', []).append(continuations[-1])
+        else:
+            metadata['provider_recovery'].update(state='resumed', attempts=[x for x in continuations if x['mode'] != 'work_handoff'])
         write_json(args.output/'controller.json',metadata)
         process.returncode=resumed.returncode
         process.timed_out=process.timed_out or resumed.timed_out
@@ -575,23 +650,23 @@ def main(argv=None, *, allow_client=False):
         process.finish_received=resumed.finish_received
         process.cleanup_reason=resumed.cleanup_reason
         process.duration_seconds=time.monotonic()-policy_started_monotonic
-        if mode == 'fork':
+        if handoff:
+            if not continued_thread or continued_thread == thread_id:
+                metadata['work_handoff_error'] = 'Fresh actor thread did not start'
+                break
+            thread_id = continued_thread
+        elif mode == 'fork':
             fork_count += 1
             if not continued_thread or continued_thread == thread_id:
                 metadata['provider_recovery']['state']='fork_identity_unconfirmed'
                 write_json(args.output/'controller.json',metadata)
                 break
             thread_id = continued_thread
-        elif mode == 'handoff':
-            handoff_count += 1
-            if continued_thread:
-                thread_id = continued_thread
-        elif mode == 'nudge':
-            nudge_count = 0 if segment_robot_calls(segment_events) else nudge_count + 1
         else:
             resume_count += 1
-    if continuations:
-        metadata['rate_limit_continuations']=continuations
+    recovery_attempts = [x for x in continuations if x['mode'] != 'work_handoff']
+    if recovery_attempts:
+        metadata['rate_limit_continuations']=recovery_attempts
     policy_finished_at = process.policy_finished_at_unix
     if process.timed_out:
         metadata['timeout'] = True

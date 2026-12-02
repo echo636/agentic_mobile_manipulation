@@ -1,7 +1,6 @@
 """RGB-only model boundary, workflow tools, bounded actions and private evaluation."""
 import copy
 import json
-import os
 import threading
 import time
 from dataclasses import asdict
@@ -12,77 +11,18 @@ from ..observations.boundary import public_observation, public_execution_error
 from ..records import write_json
 from ..agent.skill_runtime import SkillLibrary
 from ..tools import REGISTRY, tool_specs
-from ..tools.intent import validate_intent, PROTOCOL as INTENT_PROTOCOL, LEGACY_PROTOCOL
 from .tool_context import ToolContext
 from ..observations.surround import SurroundJobs
 from .closure import EpisodeClosure
 from ..agent.task_notes import TaskNotes, model_planning_reply
-from ..agent.schedule_planner import PublicScheduleLedger
-from ..agent.state_memory import StateMemory
-from ..agent.task_graph_planner import TaskGraphSession
-
-# Pre-execution validation / non-mutating refusal codes that never touch physics or render a new capture.
-NO_WORLD_CHANGE_CODES = frozenset({
-    'stale_observation', 'stale_image_ref', 'invalid_target', 'invalid_arguments',
-    'unknown_tool', 'unknown_skill_resource', 'invalid_schedule_input', 'invalid_task_graph_input',
-})
-
-ACTION_FEEDBACK_HINTS = {
-    'no_removable_material': (
-        ' Check the Click echo crop and returned RGB: your pixel may have landed on the adjacent floor, wall, '
-        'or countertop just outside the dirty surface edge rather than on the intended object itself.'
-    ),
-    'fixed_object': (
-        ' Check two common causes in RGB and Click echo: (1) if the intended item is inside a closed cabinet, '
-        'appliance, drawer, or glass door, your ray hit the closed door panel — call act(primitive="open") on '
-        'that door/container while your hand is empty first; (2) if you tried to move far away or clicked beside '
-        'a movable item, use act(primitive="navigate_to") to walk to distant areas/doorways, or reselect the '
-        'interior body of the movable item itself.'
-    ),
-    'pre_condition_error': (
-        ' Verify three prerequisites in RGB: (1) hand state matches the action (open/close and unheld switches '
-        'require robot.hand == "empty"; cut/clean/treat require holding the proper tool); (2) for open/close, '
-        'click the operable door panel or drawer front rather than the fixed outer frame, countertop, or an '
-        'already-open door panel — if a swung-open door blocks your view of the interior shelves, call '
-        'act(primitive="navigate_to") onto floor space past/facing the open cavity and inspect all 4 views; '
-        '(3) for distant rooms, walk closer with navigate_to before operating.'
-    ),
-    'unsupported_relation': (
-        ' Check the receiving object type and action primitive: place_inside requires an open container/compartment; '
-        'place_on_top requires a flat upward support surface; attach requires a compatible mounting peg/socket/fixture.'
-    ),
-    'cut_target_unsupported': (
-        ' Check Click echo: your pixel likely hit the cutting board or countertop under/beside the food/workpiece '
-        'rather than the uncut item itself, or the item is already sliced.'
-    ),
-    'hand_occupied': (
-        ' open/close and unheld switches require robot.hand == "empty". Stage the held item on a nearby clear '
-        'surface first, perform open/close/toggle, then re-grasp.'
-    ),
-    'container_closed': (
-        ' If your hand is occupied, stage the held item on a nearby surface first so your hand is empty, '
-        'open the container, then pick the item back up and place_inside.'
-    ),
-}
 
 class VisionHarness:
     def __init__(self, backend, recorder, budget=Budget(), *, profile='skills', rgb_reference_review=False, agent_step_limit=None,
-                 goal_skill='hierarchical', unbounded_episode=False, require_tool_intent=False,
-                 scheduling_mode='none', planning_mode='off', auxiliary_feedback=False, state_memory=False):
+                 goal_skill='hierarchical', unbounded_episode=False):
         if profile == 'basic-skills': goal_skill = 'none'
         if profile == 'goal-tree': goal_skill = 'tree'
         if goal_skill not in {'hierarchical','tree','none'}: raise ValueError('Unknown goal skill mode')
-        if scheduling_mode not in {'none', 'text', 'program'}: raise ValueError('Unknown scheduling mode')
-        if planning_mode not in {'off', 'task_graph'}: raise ValueError('Unknown planning mode')
         self.goal_skill=goal_skill
-        self.scheduling_mode=scheduling_mode
-        self.planning_mode=planning_mode
-        self.auxiliary_feedback=bool(auxiliary_feedback)
-        self.state_memory_enabled=bool(state_memory)
-        self.state_memory=StateMemory(output_dir=recorder.output) if self.state_memory_enabled else None
-        self.schedule_ledger=PublicScheduleLedger()
-        self.task_graph_session=TaskGraphSession()
-        self.require_tool_intent=require_tool_intent
         self.task_notes=TaskNotes(recorder.output, auto_select=goal_skill == 'hierarchical')
         if agent_step_limit is not None and (type(agent_step_limit) is not int or agent_step_limit<=0):
             raise ValueError('agent_step_limit must be a positive integer')
@@ -105,37 +45,23 @@ class VisionHarness:
         self.legacy_limits_active=not self.unrestricted_physics
         self._video_finalized=False
         self.revision=self.actions=self.calls=0; self.closed=False
-        self._consecutive_refunds=0
         self.closure=EpisodeClosure(recorder.output)
         self.profile = profile
         self.surround = SurroundJobs(self)
-        self.catalog = {t['name']: t for t in tool_specs(
-            profile, rgb_reference_review=rgb_reference_review, require_intent=require_tool_intent,
-            scheduling_mode=scheduling_mode, planning_mode=planning_mode)}
+        self.catalog = {t['name']: t for t in tool_specs(profile, rgb_reference_review=rgb_reference_review)}
         self.cache,self.evidence={},{}
         self.rgb_reference_review = rgb_reference_review
         self._published_rgb = {}
         self.skills = None
         if profile == 'workflow':
             self.plan,self.memory=[],{}
-        if profile in {'basic-skills','goal-tree','skills','skills_inline','workflow'}:
-            # skills_inline freezes the same bundle for provenance; its prompt carries the text.
+        if profile in {'basic-skills','goal-tree','skills','workflow'}:
             planning_skill = {'hierarchical': 'goal-decomposition', 'tree': 'goal-tree'}.get(goal_skill)
-            excluded = {'goal-decomposition', 'goal-tree'} - {planning_skill}
-            if scheduling_mode != 'text':
-                excluded = excluded | {'time-space-scheduling'}
-            if planning_mode != 'task_graph':
-                excluded = excluded | {'task-graph-planning'}
-            self.skills=SkillLibrary(recorder.output,exclude=excluded)
+            # Actor DAG is supplied only by its controller; never leak it into controls.
+            self.skills=SkillLibrary(recorder.output,exclude={'actor-dag','goal-decomposition','goal-tree'} - {planning_skill})
         recorder.run['config']['agent_profile'] = profile
         recorder.run['config']['rgb_reference_review'] = rgb_reference_review
-        recorder.run['config'].update(goal_skill=goal_skill,
-            scheduling_mode=scheduling_mode,
-            planning_mode=planning_mode,
-            auxiliary_feedback=self.auxiliary_feedback,
-            state_memory=self.state_memory_enabled,
-            require_tool_intent=require_tool_intent,
-            tool_intent_protocol=INTENT_PROTOCOL if require_tool_intent else LEGACY_PROTOCOL)
+        recorder.run['config'].update(goal_skill=goal_skill)
         recorder.run['episode_deadline_unix']=self.deadline.unix
         self.deadline.check()
         self.snapshot=self.refresh()
@@ -176,9 +102,7 @@ class VisionHarness:
     def start_standalone_clock(self): return LegacyPlanHelpers.start_standalone_clock(self)
 
     def initialize(self, reference_image_ref=None):
-        """Reuse the ready snapshot, or retry readback after a motor invalidated it."""
-        if self.snapshot['revision'] != self.revision:
-            self.refresh()
+        """Deliver the ready episode snapshot without reset, physics or rendering."""
         result={'initialized': True, 'observation': copy.deepcopy(self.snapshot)}
         if reference_image_ref is not None:
             reference = self._published_rgb.get(reference_image_ref)
@@ -192,7 +116,6 @@ class VisionHarness:
                 if self.backend.local_manipulation else
                 'Move within reach with navigate_to before manipulating a target.'}
         if 'task_notes' in self.catalog: result['notes']=self.task_notes.read()
-        if self.require_tool_intent: result['tool_intent_protocol']=INTENT_PROTOCOL
         return result
 
     def refresh(self):
@@ -206,7 +129,6 @@ class VisionHarness:
         if self.closed or not isinstance(request_id,str) or not 0<len(request_id)<=200:
             return
         try:
-            if self.require_tool_intent: validate_intent(arguments)
             validate(arguments,self.catalog['finish']['inputSchema'])
             fingerprint=json.dumps(['finish',arguments],sort_keys=True,allow_nan=False)
         except (SkillError,ValueError,TypeError):
@@ -223,51 +145,6 @@ class VisionHarness:
     def agent_step_closure_due(self):
         return (self.agent_steps_exhausted_at is not None and
                 time.monotonic()-self.agent_steps_exhausted_at>=FINISH_GRACE_SECONDS)
-
-    def _public_hand_state(self):
-        """Robot's own gripper proprioception ('empty' or 'holding_item'), zero object identity."""
-        getter = getattr(self.backend, '_get_held', None)
-        if getter is None:
-            return None
-        try:
-            return 'holding_item' if getter() is not None else 'empty'
-        except Exception:
-            return None
-
-    def _public_robot_time(self):
-        """Public robot_clock accounting entry for the action that just executed, if available."""
-        clock = getattr(self.backend, 'robot_clock', None)
-        last = getattr(clock, 'last_action', None)
-        return copy.deepcopy(last) if isinstance(last, dict) else None
-
-    def _normalize_auxiliary_args(self, name: str, arguments):
-        """Harness-only permissive argument normalization (active ONLY when self.auxiliary_feedback is True).
-
-        Eliminates schema friction on lazy-MCP CLI clients (`call_mcp_tool`) without changing
-        default-off Benchmark/Harness contracts. Original raw arguments remain recorded in events.jsonl.
-        """
-        if not self.auxiliary_feedback or not isinstance(arguments, dict):
-            return arguments
-        out = dict(arguments)
-        if name == 'read_skill':
-            lower_map = {str(k).lower(): v for k, v in out.items()}
-            norm = {}
-            skill_name = lower_map.get('name') or lower_map.get('skill_name') or lower_map.get('skill')
-            res_name = lower_map.get('resource')
-            if isinstance(skill_name, str):
-                if '/' in skill_name and not res_name:
-                    parts = skill_name.split('/', 1)
-                    norm['name'] = parts[0]
-                    norm['resource'] = parts[1]
-                else:
-                    norm['name'] = skill_name
-                    norm['resource'] = res_name if isinstance(res_name, str) and res_name else 'SKILL.md'
-                return norm
-        elif name == 'act':
-            if 'primitive' not in out and isinstance(out.get('action'), str):
-                out = {k: v for k, v in out.items() if k != 'action'}
-                out['primitive'] = arguments['action']
-        return out
 
     def call(self,name,arguments,request_id, *, origin='controller'):
         if threading.get_ident()!=self.owner: raise RuntimeError('Simulator owner thread required')
@@ -300,8 +177,6 @@ class VisionHarness:
                 write_json(self.recorder.output/'run.json',self.recorder.run)
                 self.recorder.event('agent_step_admitted',{'step':self.agent_steps,
                     'limit':self.agent_step_limit,'tool':name,'request_id':request_id})
-            if self.require_tool_intent: validate_intent(arguments)
-            arguments = self._normalize_auxiliary_args(name, arguments)
             # Compatibility for archived callers; model schema explicitly carries
             # nullable action options. Original input remains in the event ledger.
             if name=='act' and isinstance(arguments,dict):
@@ -312,61 +187,16 @@ class VisionHarness:
                     (self.legacy_limits_active and self.calls>self.budget.max_calls) or
                     (self.budget.wall_seconds is not None and not self.deadline.managed and time.monotonic()-self.started>self.budget.wall_seconds)):
                 raise SkillError('budget_exhausted','Call/time budget exhausted; finish the episode')
-            execution_args = {k:v for k,v in arguments.items() if k not in {'decision', 'intent'}}
+            execution_args = {k:v for k,v in arguments.items() if k != 'decision'}
             context=ToolContext(self, request_id=request_id, tool_name=name)
             result={'ok':True,**REGISTRY[name].handler(context,**execution_args)}
-            if name in {'act', 'look'}:
-                self._consecutive_refunds = 0
         except SkillError as exc:
-            if exc.code in {'episode_timeout', 'episode_cancelled'}:
-                result = {'ok': False, 'error': public_execution_error(exc)}
-            else:
-                result = {'ok': False, 'error': {'code': exc.code, 'message': str(exc)}}
-                if self.snapshot['revision'] == self.revision:
-                    result['observation'] = self.snapshot
-            if (self.auxiliary_feedback and name in {'act','look'} and exc.code in NO_WORLD_CHANGE_CODES
-                    and self.agent_step_limit is not None and self.agent_steps>0 and not self.closed):
-                self._consecutive_refunds += 1
-                if self._consecutive_refunds <= 6:
-                    self.agent_steps-=1
-                    self.recorder.run['agent_steps']=self.agent_steps
-                    write_json(self.recorder.output/'run.json',self.recorder.run)
-                    self.recorder.event('agent_step_refunded',{'step':self.agent_steps+1,'tool':name,
-                        'request_id':request_id,'code':exc.code})
-                    result['error']['action_step_used']=False
-                    current = result.pop('observation', None)
-                    if current is not None:
-                        result['error']['current_image_refs']=[image['image_ref'] for image in current['images']]
-                else:
-                    result['error']['action_step_used']=True
-                    result['error']['message'] = (
-                        str(result['error'].get('message', '')) +
-                        ' Repeated schema/reference errors now consume step budget. '
-                        'For `look`, pass `{"yaw_degrees": 45, "revision": <latest_revision>}`; '
-                        'for `act`, pass `{"primitive": "...", "target": {"image_ref": "...", "point": [x, y]}, "revision": <latest_revision>}`.'
-                    )
-            elif name in {'act', 'look'}:
-                self._consecutive_refunds = 0
-        if name in {'act', 'look'} and not self.closed:
-            if self.auxiliary_feedback or self.state_memory_enabled:
-                hand = self._public_hand_state()
-                if hand is not None:
-                    result['robot'] = {'hand': hand}
-            if self.auxiliary_feedback:
-                if not result.get('ok') and isinstance(result.get('error'), dict):
-                    err_code = result['error'].get('code')
-                    if err_code in ACTION_FEEDBACK_HINTS:
-                        result['error']['message'] = str(result['error'].get('message', '')) + ACTION_FEEDBACK_HINTS[err_code]
-            if (self.auxiliary_feedback or self.scheduling_mode == 'program'
-                    or self.state_memory_enabled or self.planning_mode == 'task_graph'):
-                rt_public = self._public_robot_time()
-                if rt_public is not None:
-                    result['robot_time'] = rt_public
-            if self.scheduling_mode == 'program':
-                rt_for_ledger = result.get('robot_time') or self._public_robot_time()
-                ledger_input = result if 'robot_time' in result else {**result, **({'robot_time': rt_for_ledger} if rt_for_ledger else {})}
-                self.schedule_ledger.observe_public_action(name, arguments if isinstance(arguments, dict) else None, ledger_input)
-                result['schedule_status'] = self.schedule_ledger.public_summary()
+            result={'ok':False,'error':{'code':exc.code,'message':str(exc)}}
+            result['observation']=self.snapshot
+        if name in {'initialize', 'act', 'look', 'observe'}:
+            hand_state = getattr(self.backend, 'hand_state', None)
+            if hand_state is not None:
+                result['hand'] = hand_state()
         observation = result.get('observation')
         if self.rgb_reference_review and origin == 'controller' and observation and observation.get('observation_mode') == 'rgb_only':
             for frame in observation['images']:
@@ -394,37 +224,11 @@ class VisionHarness:
                 'remaining_seconds': round(remaining, 1),
                 'scope': 'execution_wall_time_excluding_initialization',
             }
-        if (name in {'initialize', 'act', 'look'} and result.get('observation')
-                and os.environ.get('MAS_PUBLIC_ELAPSED_CLOCK') == '1'):
-            from .elapsed_clock import elapsed_seconds
-            clock = getattr(self.backend, 'robot_clock', None)
-            reading = elapsed_seconds(getattr(clock, 'total_s', None))
-            if reading is not None:
-                result['elapsed_robot_seconds'] = reading
         if name in {'act', 'look'}:
             result['runtime'] = {'tool_seconds': round(time.monotonic() - call_started, 3)}
             observed_sim_end = self.snapshot.get('capture', {}).get('sim_time_seconds')
             if observed_sim_start is not None and observed_sim_end is not None:
                 result['runtime']['observed_simulation_seconds'] = max(0., observed_sim_end - observed_sim_start)
-        if self.state_memory_enabled and self.state_memory is not None and not self.closed:
-            if name == 'initialize':
-                hand = self._public_hand_state()
-                if hand is not None and 'robot' not in result:
-                    result['robot'] = {'hand': hand}
-                rt_init = self._public_robot_time()
-                if rt_init is not None and 'robot_time' not in result:
-                    result['robot_time'] = rt_init
-            self.state_memory.observe(name, arguments if isinstance(arguments, dict) else None, result)
-            if name in {'initialize', 'act', 'look'}:
-                result['state_memory'] = self.state_memory.public_view(
-                    include_handoff=(name == 'initialize' and self.agent_steps > 0)
-                )
-        if self.planning_mode == 'task_graph' and name in {'act', 'look'} and not self.closed:
-            rt_for_tg = result.get('robot_time') or self._public_robot_time()
-            tg_input = result if 'robot_time' in result else {**result, **({'robot_time': rt_for_tg} if rt_for_tg else {})}
-            self.task_graph_session.sync_from_state_memory(getattr(self, 'state_memory', None))
-            self.task_graph_session.observe_public_action(name, arguments if isinstance(arguments, dict) else None, tg_input)
-            result['task_graph_status'] = self.task_graph_session.public_status()
         if ('task_notes' in self.catalog and self.goal_skill == 'hierarchical'
                 and origin == 'controller' and name in {'initialize', 'task_notes', 'act', 'look'}):
             pending = None
@@ -457,8 +261,7 @@ class VisionHarness:
 
     def perform(self,primitive,target,revision,*,_parent_request_id=None,**kwargs):
         self.deadline.check()
-        if revision != self.revision or self.snapshot['revision'] != self.revision:
-            raise SkillError('stale_observation','Initialize to obtain the latest observation revision')
+        if revision!=self.revision: raise SkillError('stale_observation','Use the latest observation revision')
         if self.legacy_limits_active and (
                 self.actions>=self.budget.max_actions or self.backend.steps>=self.budget.max_sim_steps):
             raise SkillError('budget_exhausted','Action/step budget exhausted')
@@ -482,10 +285,9 @@ class VisionHarness:
         finally:
             self.backend._active_request_id=None
             self.revision+=1
-            # A stop can arrive after the last physical motion and before capture.
-            # In that case the previous snapshot cannot describe the end of this action.
-            self.deadline.check(changed=True)
-            self.refresh()
+            # A timed-out action may have changed the world. Invalidate its RGB,
+            # but do not spend the expired task budget rendering another capture.
+            if not self.deadline.expired and not self.deadline.stop_requested: self.refresh()
         if error: return {'ok':False,'error':error,'observation':self.snapshot,'actions_used':self.actions}
         effect={'primitive':primitive,'status':'completed','verification':'executor_operation_only'}
         if primitive=='open' and details.get('other_panels_not_operated') is True:
@@ -525,21 +327,21 @@ class VisionHarness:
                        item.get('retained_particles', item['moved_particles']) < item['moved_particles']
                        for item in materials):
                     effect['transfer']['some_material_not_retained'] = True
-                    partial.append('some material did not remain at the receiver')
+                    partial.append('some transferred material could not be confirmed at the receiver')
                 if partial:
                     effect['transfer']['message'] = (
                         'Transfer was partial: ' + '; '.join(partial) + '. '
                         'Inspect the receiver, source and surrounding surfaces in the returned RGB.')
+                if any(item.get('receiver_contact_outside_volume', 0) for item in materials):
+                    effect['transfer']['message'] += (
+                        ' Some material touches the receiver outside its measured interior; '
+                        'inspect its position in the returned RGB.')
         local=details.get('local_manipulation')
         if local:
             effect['local_adjustment']={'repositions':int(local['repositions']),
                 'primitive_attempts':int(local['primitive_attempts']),
                 'operation_committed':True,
                 'message':'Operation completed on the selected target. Inspect the returned RGB.'}
-        if details.get('public_process'):
-            effect['process']=details['public_process']
-        if details.get('public_tool_cleanliness'):
-            effect['tool_cleanliness']=details['public_tool_cleanliness']
         if primitive=='navigate_to':
             # Only an action outcome crosses the RGB boundary, never private
             # coordinates, target distances, object identities or map geometry.

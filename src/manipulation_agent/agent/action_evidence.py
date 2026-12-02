@@ -22,7 +22,7 @@ SENSOR_INSTRUCTION = """
 A returned action means the request was processed. Use current RGB to judge which object changed, what was released where, and the resulting material state. The hand signal, when available, reports occupancy.
 """
 EVIDENCE_INSTRUCTION = """
-Selection panels pair your original marked view and selected patch with the current full view from that camera. The robot can reposition during manipulation. Locate the subject again in the current views. Identify a held tool from its pickup image and the current scene before using it. Use inspect_target on your own candidate before acting when its outline or processing history is uncertain. After an irreversible change, keep products apart from remaining work or obtain a view that separates them. After release or switching, check the visible effect at the intended destination or control. When two actions repeatedly restore prior views, identify the missing evidence and change viewpoint or consult the planner if available.
+Ordinary replies show the front, back, left and right camera views. You may magnify a point in any current view with inspect_target or retrieve an earlier robot image by reference. The base can reposition during manipulation.
 """
 RELEASE = {'release', 'place_inside', 'place_on_top', 'place_next_to', 'place_under', 'attach', 'hang'}
 PROCESS = {'cut', 'wipe', 'sweep', 'spray', 'spread', 'soak', 'vacuum', 'pour', 'scoop', 'fold'}
@@ -255,7 +255,7 @@ class EvidenceMemory:
                 entry['close_views'] = [{k: f[k] for k in ('view','image_ref','sha256','data')} for f in (src, after)]
             self.access.append(entry)
 
-    def panel(self, current, inspection=None):
+    def panel(self, current, inspection=None, *, draw_image=True, jpeg=False):
         rows = []
         def add(role, row):
             if row and not any(row['image_ref'] == r['image_ref'] and row['point'] == r['point'] for _, r in rows):
@@ -292,12 +292,71 @@ class EvidenceMemory:
                 add('Prior ' + row['primitive'] + ' selection', row)
         if not rows:
             return {}, None
+        by_view = {frame['view']: frame for frame in current.values()}
+        descriptors = [dict(label=role, original=clean_sample(row),
+                            current={key: by_view[row['view']][key] for key in ('image_ref', 'sha256', 'view')})
+                       for role, row in rows]
+        panel = self._draw_rows(rows, by_view) if draw_image else None
+        comparison = None
+        if draw_image and self.earlier_close_views and (cycling or len(repeated) >= 3):
+            earlier = next((entry for entry in access if entry.get('close_views')
+                            and 0 < self.revision - entry['revision'] <= 12), None)
+            if earlier:
+                panel, frames = append_access_views(panel, earlier['close_views'], earlier['point'],
+                                                   'Before earlier close request')
+                comparison = dict(revision=earlier['revision'], point=earlier['point'], frames=frames,
+                    interpretation='Earlier close request in the preceding twelve steps. Compare the fixture and viewpoint with the current images.')
+        immediate = None
+        if draw_image and self.access_before and current_access:
+            request = self.last
+            after = by_view[request['view']]
+            if (after['image_ref'] == self.access_before['returned_ref'] and
+                    after['sha256'] == self.access_before['returned_sha256']):
+                frames = (self.access_before['frame'], after)
+                panel, frames_meta = append_access_views(panel, frames, request['point'],
+                                                        'Before your ' + request['primitive'] + ' request')
+                immediate = dict(revision=request['revision'], primitive=request['primitive'],
+                                 point=request['point'], frames=frames_meta)
+        info = dict(rows=descriptors)
+        data = None
+        if draw_image:
+            if jpeg:
+                stream = io.BytesIO()
+                panel.save(stream, 'JPEG', quality=92, subsampling=0)
+                data = stream.getvalue()
+                info['mime_type'] = 'image/jpeg'
+            else:
+                data = png(panel)
+            info.update(sha256=digest(data), interpretation='Marks identify your original selection. The right column shows the current camera view. Choose action coordinates in the current full-size images.')
+        if comparison:
+            info['earlier_close_comparison'] = comparison
+        if immediate:
+            info['latest_access_comparison'] = immediate
+        if between:
+            info['release_between_pickups'] = {k: between[k] for k in ('primitive', 'revision')}
+        if self.unmeasured_release:
+            info['unmeasured_release'] = dict(
+                primitive=self.unmeasured_release['primitive'], revision=self.unmeasured_release['revision'],
+                message='The pickup image records an earlier request. Hand occupancy was unmeasured after the release request.')
+        if self.similar_command == 'grasp' and self.similar_count >= 2:
+            info['repeated_similar_images'] = dict(command=self.similar_command, count=self.similar_count,
+                message='You made consecutive grasp requests with similar before and after images. Hand occupancy is unmeasured. Compare the earlier pickup selection with the current views before choosing your next action.')
+        if cycling:
+            info['repeated_access'] = dict(revisions=[r['revision'] for r in recent[-4:]],
+                message='Your alternating access commands have revisited similar views twice. Compare the visible changes and the locations you tried. What changed toward the goal? Inspect from another view or revise the plan if more evidence is needed.')
+        elif len(repeated) >= 3:
+            info['recent_access_requests'] = dict(command=repeated[-1]['primitive'], view=repeated[-1]['view'],
+                selections=[{'revision': r['revision'], 'image_ref': r['selection']['image_ref'], 'point': r['point']}
+                            for r in repeated],
+                message='These requests used the same command from similar camera views. Compare your earlier selections and the visible effects before choosing the next action.')
+        return info, data
+
+    @staticmethod
+    def _draw_rows(rows, by_view):
         thumb, header = 176, 28
         panel = Image.new('RGB', (thumb * 3, (thumb + header) * len(rows)), '#202124')
         draw = ImageDraw.Draw(panel)
-        by_view = {frame['view']: frame for frame in current.values()}
         current_thumbnails = {}
-        descriptors = []
         for i, (role, row) in enumerate(rows):
             ref = by_view[row['view']]
             if row['view'] not in current_thumbnails:
@@ -326,50 +385,5 @@ class EvidenceMemory:
             for dx, dy in ((0,1), (0,-1), (1,0), (-1,0)):
                 draw.line((x+dx*8, cy+dy*8, x+dx*13, cy+dy*13), fill='#ff4050', width=2)
             panel.paste(overview, (2*thumb + (thumb-overview.width)//2, y+header + (thumb-overview.height)//2))
-            descriptors.append(dict(label=role, original=clean_sample(row),
-                                    current=dict(image_ref=ref['image_ref'], sha256=ref['sha256'], view=ref['view'])))
-        comparison = None
-        if self.earlier_close_views and (cycling or len(repeated) >= 3):
-            earlier = next((entry for entry in access if entry.get('close_views')
-                            and 0 < self.revision - entry['revision'] <= 12), None)
-            if earlier:
-                panel, frames = append_access_views(panel, earlier['close_views'], earlier['point'],
-                                                   'Before earlier close request')
-                comparison = dict(revision=earlier['revision'], point=earlier['point'], frames=frames,
-                    interpretation='Earlier close request in the preceding twelve steps. Compare the fixture and viewpoint with the current images.')
-        immediate = None
-        if self.access_before and current_access:
-            request = self.last
-            after = by_view[request['view']]
-            if (after['image_ref'] == self.access_before['returned_ref'] and
-                    after['sha256'] == self.access_before['returned_sha256']):
-                frames = (self.access_before['frame'], after)
-                panel, frames_meta = append_access_views(panel, frames, request['point'],
-                                                        'Before your ' + request['primitive'] + ' request')
-                immediate = dict(revision=request['revision'], primitive=request['primitive'],
-                                 point=request['point'], frames=frames_meta)
-        data = png(panel)
-        info = dict(rows=descriptors, sha256=digest(data),
-                    interpretation='Marks identify your original selection. The right column shows the current camera view. Choose action coordinates in the current full-size images.')
-        if comparison:
-            info['earlier_close_comparison'] = comparison
-        if immediate:
-            info['latest_access_comparison'] = immediate
-        if between:
-            info['release_between_pickups'] = {k: between[k] for k in ('primitive', 'revision')}
-        if self.unmeasured_release:
-            info['unmeasured_release'] = dict(
-                primitive=self.unmeasured_release['primitive'], revision=self.unmeasured_release['revision'],
-                message='The pickup image records an earlier request. Hand occupancy was unmeasured after the release request.')
-        if self.similar_command == 'grasp' and self.similar_count >= 2:
-            info['repeated_similar_images'] = dict(command=self.similar_command, count=self.similar_count,
-                message='You made consecutive grasp requests with similar before and after images. Hand occupancy is unmeasured. Compare the earlier pickup selection with the current views before choosing your next action.')
-        if cycling:
-            info['repeated_access'] = dict(revisions=[r['revision'] for r in recent[-4:]],
-                message='Your alternating access commands have revisited similar views twice. Compare the visible changes and the locations you tried. What changed toward the goal? Inspect from another view or revise the plan if more evidence is needed.')
-        elif len(repeated) >= 3:
-            info['recent_access_requests'] = dict(command=repeated[-1]['primitive'], view=repeated[-1]['view'],
-                selections=[{'revision': r['revision'], 'image_ref': r['selection']['image_ref'], 'point': r['point']}
-                            for r in repeated],
-                message='These requests used the same command from similar camera views. Compare your earlier selections and the visible effects before choosing the next action.')
-        return info, data
+        return panel
+
