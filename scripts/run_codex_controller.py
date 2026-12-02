@@ -139,6 +139,10 @@ def main(argv=None, *, allow_client=False):
     p.add_argument('--model-provider-profile', help='Use only this provider from the existing Codex config')
     p.add_argument('--model-provider-gateway', help='Optional loopback request queue for this provider')
     p.add_argument('--planner-model', help='Optional independent visual planning model; basic-skills profile only')
+    p.add_argument('--async-planner', action='store_true',
+                   help='Continue operating the robot while the planning advisor prepares a DAG')
+    p.add_argument('--navigation-memory', action='store_true',
+                   help='Remember and retrieve visited places and routes from robot RGB')
     p.add_argument('--actor-dag', action='store_true', help='Main actor authors its DAG using the actor-dag skill; no planning model or optimizer')
     p.add_argument('--planner-reasoning-effort', default='xhigh', choices=['low','medium','high','xhigh','max','ultra'])
     p.add_argument('--planner-python', default=sys.executable, help='Controller-side interpreter with the MCP extra')
@@ -257,6 +261,10 @@ def main(argv=None, *, allow_client=False):
         args.work_revisits = args.work_checkpoints = True
     if args.placement_history and args.action_feedback != 'evidence':
         p.error('--placement-history requires RGB evidence feedback')
+    if args.async_planner and not subagent_dag:
+        p.error('--async-planner requires --planner-model')
+    if args.navigation_memory and args.action_feedback != 'evidence':
+        p.error('--navigation-memory requires RGB evidence feedback')
     if args.return_inspection and not args.work_revisits:
         p.error('--return-inspection requires --work-revisits')
     if args.select_launch and not args.work_revisits:
@@ -354,7 +362,7 @@ def main(argv=None, *, allow_client=False):
     if feedback_mode != 'off':
         from manipulation_agent.agent.action_evidence import INSPECT_TOOL, SENSOR_INSTRUCTION, EVIDENCE_INSTRUCTION
         feedback_path = (args.output / 'feedback_config.json').resolve()
-        write_json(feedback_path, dict(mode=feedback_mode, compare_route_observations=args.compare_route_observations, revisit_memory=args.revisit_memory, automatic_visual_history=args.automatic_visual_history,
+        write_json(feedback_path, dict(mode=feedback_mode, navigation_memory=args.navigation_memory, compare_route_observations=args.compare_route_observations, revisit_memory=args.revisit_memory, automatic_visual_history=args.automatic_visual_history,
                                        jpeg_selection_images=args.model_provider_profile == 'yyf',
                                        navigation_progress=args.navigation_progress, reopen_reference=args.reopen_reference,
                                        placement_history=args.placement_history,
@@ -370,6 +378,10 @@ def main(argv=None, *, allow_client=False):
         if feedback_mode == 'evidence':
             catalog = [*catalog, INSPECT_TOOL]
             instructions += EVIDENCE_INSTRUCTION
+            if args.navigation_memory:
+                from manipulation_agent.agent.navigation_memory import NAVIGATION_MEMORY_GUIDANCE, NAVIGATION_MEMORY_TOOLS
+                catalog = [*catalog, *NAVIGATION_MEMORY_TOOLS]
+                instructions += '\n' + NAVIGATION_MEMORY_GUIDANCE + '\n'
             if args.placement_history and args.automatic_visual_history:
                 from manipulation_agent.agent.placement_history import HELP, GRASP_HELP
                 instructions += '\n' + HELP + '\n'
@@ -388,7 +400,7 @@ def main(argv=None, *, allow_client=False):
         place_recall = args.work_place_recall
         if place_recall and not args.automatic_visual_history:
             place_recall = 'index'
-        planner_config = dict(model=args.planner_model, effort=args.planner_reasoning_effort,
+        planner_config = dict(async_planner=args.async_planner, model=args.planner_model, effort=args.planner_reasoning_effort,
             actor_authored=args.actor_dag, subagent_review=args.subagent_review,
             work_checkpoints=args.work_checkpoints, work_evidence_review=args.work_evidence_review,
             work_boundary_handoff=args.work_boundary_handoff, handoff_partial_work=args.handoff_partial_work,
@@ -426,6 +438,9 @@ def main(argv=None, *, allow_client=False):
             catalog = [*catalog, READ_PLAN_TOOL, UPDATE_PLAN_TOOL]
         else:
             actor_instruction = ACTOR_INSTRUCTION
+            if args.async_planner:
+                from manipulation_agent.agent.async_planner import ACTOR_INSTRUCTION as async_instruction
+                actor_instruction = async_instruction
             if args.continue_ready_work:
                 from manipulation_agent.agent.advisor_segment import COLD_OPENING, HANDOFF_OPENING
                 actor_instruction = actor_instruction.replace(COLD_OPENING, HANDOFF_OPENING, 1)
@@ -487,6 +502,9 @@ def main(argv=None, *, allow_client=False):
                                                 'On a new episode with no saved DAG, use plan_task for a remaining-work DAG')
         instructions += BOUNDARY_INSTRUCTION
         catalog = [boundary_tool(spec) if spec['name'] == 'update_plan' else spec for spec in catalog]
+    if args.async_planner:
+        from manipulation_agent.agent.async_planner import describe_tool as describe_async_tool
+        catalog = [describe_async_tool(spec) for spec in catalog]
     config = ClientConfig(client, args.model, args.instruction, args.mcp_command,
                           json.loads(args.mcp_args_json), args.output, args.timeout,
                           args.agent_profile, args.isolate_client_storage,
@@ -519,7 +537,7 @@ def main(argv=None, *, allow_client=False):
                 "model_reasoning_effort": args.reasoning_effort, "observation_mode": "rgb_only", "action_feedback": feedback_mode,
                 "episode_deadline_unix":deadline.unix,"requested_timeout_seconds":args.timeout,
                 "agent_profile": args.agent_profile, "goal_skill": args.goal_skill,
-                "rgb_reference_review": args.rgb_reference_review,
+                "rgb_reference_review": args.rgb_reference_review, "navigation_memory": args.navigation_memory,
                 "host": os.uname().nodename, "controller": client + "_cli", "command": command,
                 "instruction": args.instruction, "source": source_version(),
                 "client_version": capability.version, "client_capability": asdict(capability)}
