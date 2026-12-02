@@ -100,6 +100,35 @@ class ProviderGatewayTests(unittest.TestCase):
         self.assertEqual(payload['input'][0]['output'], [receipt, *labels])
         self.assertEqual(payload['input'][1], before)
 
+    def test_successive_requested_photos_share_a_comparison_until_the_robot_moves(self):
+        def recall(call_id, ref):
+            call = dict(type='function_call', name='initialize', namespace='mcp__manipulation', call_id=call_id)
+            now = self.observation(2)
+            receipt = dict(initialized=True, observation=dict(revision=2, images=[dict(image_ref='2-front')]),
+                           reference_image=dict(image=dict(image_ref=ref)))
+            now.update(call_id=call_id)
+            now['output'][0]['text'] = json.dumps(receipt)
+            now['output'].extend([dict(type='input_text', text=f'Historical RGB for comparison only. view=front, image_ref={ref}'),
+                                  dict(type='input_image', image_url=ref)])
+            return [call, now]
+
+        first, again, second = recall('a', 'old-left'), recall('b', 'old-left'), recall('c', 'old-front')
+        sequence = [self.observation(1), *first, *again, *second]
+        payload = {'input': copy.deepcopy(sequence)}
+        stats = prune_stale_images(payload)
+        self.assertEqual(stats['kept_images'], 6)
+        self.assertEqual(count_images(payload['input'][2]), 0)
+        self.assertEqual(count_images(payload['input'][4]), 1)
+        self.assertEqual(payload['input'][4]['output'][-1], first[-1]['output'][-1])
+        self.assertEqual(payload['input'][-1], second[-1])
+        # Reapplying pruning, as can occur on retries, keeps both requested photos.
+        pruned = copy.deepcopy(payload)
+        self.assertEqual(prune_stale_images(payload)['kept_images'], 6)
+        self.assertEqual(pruned, payload)
+        next_action = {'input': [*sequence, self.observation(3)]}
+        self.assertEqual(prune_stale_images(next_action)['kept_images'], 4)
+        self.assertEqual(next_action['input'][-1], self.observation(3))
+
     def test_image_pruning_on_actual_http_preserves_current_views_and_response(self):
         seen = []
         response = b'data: {"type":"response.completed","response":{"usage":{"input_tokens":42}}}\n\n'

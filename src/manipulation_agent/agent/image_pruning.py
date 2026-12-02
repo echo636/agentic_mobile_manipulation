@@ -32,31 +32,53 @@ def count_images(node):
     return 0
 
 
-def replace_images(node):
+def replace_images(node, retained=None):
     if is_image(node):
-        return {'type': 'input_text', 'text': PLACEHOLDER}
+        return node if node is retained else {'type': 'input_text', 'text': PLACEHOLDER}
     if isinstance(node, dict):
-        return {key: replace_images(value) for key, value in node.items()}
+        return {key: replace_images(value, retained) for key, value in node.items()}
     if isinstance(node, list):
         parts = []
         for index, value in enumerate(node):
-            if is_image(value) and index:
+            if is_image(value) and value is not retained and index:
                 previous = node[index - 1]
                 label = previous.get('text') if isinstance(previous, dict) else None
                 if (isinstance(label, str) and ', image_ref=' in label
-                        and label.startswith(('RGB view=', 'Historical RGB for comparison only. view='))):
+                        and label.startswith(('RGB view=', 'Historical RGB for comparison only. '))):
                     # The published reference already identifies the omitted photo.
                     continue
-            parts.append(replace_images(value))
+            parts.append(replace_images(value, retained))
         return parts
     return node
 
 
-def retired_camera_items(items):
-    """Locate RGB issued before the robot withdrew its observation or closed."""
+def recalled_photo(receipt, parts):
+    """Match an explicitly returned reference to its pixels and the current camera observation."""
+    reference, observation = receipt.get('reference_image'), receipt.get('observation')
+    if not isinstance(reference, dict) or not isinstance(observation, dict):
+        return None
+    frame, cameras = reference.get('image'), observation.get('images')
+    if not isinstance(frame, dict) or not isinstance(cameras, list):
+        return None
+    ref = frame.get('image_ref')
+    current = tuple(view.get('image_ref') if isinstance(view, dict) else None for view in cameras)
+    if not isinstance(ref, str) or not ref or not current or not all(current):
+        return None
+    for label, photo in zip(parts, parts[1:]):
+        text = label.get('text') if isinstance(label, dict) else None
+        if isinstance(text, str) and text.startswith('Historical RGB for comparison only. '):
+            labeled_ref = text.partition(', image_ref=')[2].removesuffix('. Use current RGB for actions.')
+            if labeled_ref == ref and is_image(photo):
+                return (observation.get('revision'), current), ref, photo
+    return None
+
+
+def camera_history(items):
+    """Locate retrieved photos and observations withdrawn by the actual robot tools."""
     calls = {}
     camera_items = []
     retired_through = -1
+    recalls = {}
     for index, item in enumerate(items):
         if not isinstance(item, dict) or not isinstance(item.get('call_id'), str):
             continue
@@ -90,13 +112,17 @@ def retired_camera_items(items):
                 continue
             if not isinstance(receipt, dict):
                 continue
+            if tool == 'initialize' and receipt.get('initialized') is True:
+                recalled = recalled_photo(receipt, parts)
+                if recalled:
+                    recalls[index] = recalled
             error = receipt.get('error')
             if ((tool == 'finish' and receipt.get('closed') is True) or
                     (isinstance(error, dict) and isinstance(error.get('code'), str)
                      and error['code'] in INVALID_CAMERA_ERRORS)):
                 retired_through = index
             break
-    return {index for index in camera_items if index <= retired_through}
+    return {index for index in camera_items if index <= retired_through}, recalls
 
 
 def prune_stale_images(payload, keep_latest_items=1):
@@ -108,13 +134,27 @@ def prune_stale_images(payload, keep_latest_items=1):
     counts = [(i, count_images(item)) for i, item in enumerate(items)]
     bearing = [(i, count) for i, count in counts if count]
     stats['image_items'] = len(bearing)
-    retired = retired_camera_items(items) if keep_latest_items and bearing else set()
+    retired, recalls = camera_history(items) if keep_latest_items and bearing else (set(), {})
     available = [index for index, _ in bearing if index not in retired]
     keep = set(available[-keep_latest_items:]) if keep_latest_items else set(available)
+    # Multiple actor-selected references retrieved against the same live views form one comparison.
+    retained_photos = {}
+    if available and available[-1] in recalls:
+        observation = recalls[available[-1]][0]
+        seen = set()
+        for index in reversed(available):
+            if index not in recalls or recalls[index][0] != observation:
+                break
+            _, ref, photo = recalls[index]
+            if index not in keep and ref not in seen:
+                retained_photos[index] = photo
+            seen.add(ref)
     for index, count in bearing:
         if index not in keep:
-            items[index] = replace_images(items[index])
-            stats['dropped_images'] += count
+            items[index] = replace_images(items[index], retained_photos.get(index))
+            retained = int(index in retained_photos)
+            stats['dropped_images'] += count - retained
+            stats['kept_images'] += retained
         else:
             stats['kept_images'] += count
     return stats
