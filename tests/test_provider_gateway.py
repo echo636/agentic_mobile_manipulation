@@ -86,6 +86,20 @@ class ProviderGatewayTests(unittest.TestCase):
         prune_stale_images(control, 0)
         self.assertEqual(control, payload)
 
+    def test_pruned_labeled_photos_keep_recall_ids_without_repeating_instructions(self):
+        old = self.observation(1)
+        receipt, *photos = old['output']
+        labels = [{'type': 'input_text', 'text': prefix + view + ', image_ref=rgb-00001-' + view}
+                  for prefix, view in zip(['RGB view='] * 3 + ['Historical RGB for comparison only. view='],
+                                          ('front', 'back', 'left', 'right'))]
+        old['output'] = [receipt, *(part for pair in zip(labels, photos) for part in pair)]
+        current = self.observation(2)
+        before = copy.deepcopy(current)
+        payload = {'input': [old, current]}
+        self.assertEqual(prune_stale_images(payload)['dropped_images'], 4)
+        self.assertEqual(payload['input'][0]['output'], [receipt, *labels])
+        self.assertEqual(payload['input'][1], before)
+
     def test_image_pruning_on_actual_http_preserves_current_views_and_response(self):
         seen = []
         response = b'data: {"type":"response.completed","response":{"usage":{"input_tokens":42}}}\n\n'

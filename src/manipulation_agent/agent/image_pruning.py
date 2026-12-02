@@ -4,7 +4,7 @@ Uses jinkai's fixed-placeholder approach from habitat-gs/bench/tool/
 relay_image_prune_proxy.py. Authored text, item order and current pixels stay intact.
 """
 IMAGE_TYPES = {'input_image', 'image', 'image_url'}
-PLACEHOLDER = '[Historical image omitted to shorten context. Use the latest labeled RGB views for the current observation.]'
+PLACEHOLDER = '[Earlier image omitted.]'
 
 
 def is_image(node):
@@ -32,7 +32,17 @@ def replace_images(node):
     if isinstance(node, dict):
         return {key: replace_images(value) for key, value in node.items()}
     if isinstance(node, list):
-        return [replace_images(value) for value in node]
+        parts = []
+        for index, value in enumerate(node):
+            if is_image(value) and index:
+                previous = node[index - 1]
+                label = previous.get('text') if isinstance(previous, dict) else None
+                if (isinstance(label, str) and ', image_ref=' in label
+                        and label.startswith(('RGB view=', 'Historical RGB for comparison only. view='))):
+                    # The published reference already identifies the omitted photo.
+                    continue
+            parts.append(replace_images(value))
+        return parts
     return node
 
 
