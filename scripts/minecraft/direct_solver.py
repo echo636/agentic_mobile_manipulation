@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 from contextlib import contextmanager
+from copy import deepcopy
 import json
 from pathlib import Path
 from time import perf_counter
@@ -31,6 +32,15 @@ TOOL = dict(name='solve_schedule', description=(
                     required=['id','entry','active_s'], additionalProperties=False))},
         required=['start_zone','evidence','work']),
     annotations=dict(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
+
+
+def tool_spec(require_intent=False):
+    from manipulation_agent.tools.intent import INTENT_SCHEMA
+    spec = deepcopy(TOOL)
+    spec['inputSchema']['properties']['intent'] = deepcopy(INTENT_SCHEMA)
+    if require_intent:
+        spec['inputSchema']['required'].append('intent')
+    return spec
 
 
 def solve(arguments):
@@ -79,7 +89,8 @@ def solver_tools(config, upstream_specs, session):
     from jsonschema import Draft202012Validator
     from manipulation_agent.records import now, write_json
     from planner_proxy import block
-    validator = Draft202012Validator(TOOL['inputSchema'])
+    spec = tool_spec(config.get('require_tool_intent',False))
+    validator = Draft202012Validator(spec['inputSchema'])
     output = Path(config['output'])
     output.mkdir(exist_ok=True, parents=True)
 
@@ -97,7 +108,7 @@ def solver_tools(config, upstream_specs, session):
         write_json(output/(uuid4().hex+'.json'), dict(arguments=args, result=receipt, returned_at=now(),
                    tool_seconds=perf_counter()-started))
         return [block(receipt)]
-    yield [TOOL], invoke
+    yield [spec], invoke
 
 
 if __name__=='__main__':
@@ -105,9 +116,10 @@ if __name__=='__main__':
     group=p.add_mutually_exclusive_group(required=True)
     group.add_argument('--config',type=Path)
     group.add_argument('--catalog',action='store_true')
+    p.add_argument('--require-tool-intent',action='store_true')
     a=p.parse_args()
     if a.catalog:
-        print(json.dumps([GUIDANCE,TOOL]))
+        print(json.dumps([GUIDANCE,tool_spec(a.require_tool_intent)]))
     else:
         from planner_proxy import serve_tools
         asyncio.run(serve_tools(json.loads(a.config.read_text()),solver_tools,'manipulation-with-local-scheduler'))

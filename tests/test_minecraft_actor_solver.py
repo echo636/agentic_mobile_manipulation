@@ -44,7 +44,7 @@ m.run()
 """
     config=tmp_path/'proxy.json'
     logs=tmp_path/'solver'
-    config.write_text(json.dumps(dict(upstream_command=sys.executable,upstream_args=['-c',upstream],output=str(logs))))
+    config.write_text(json.dumps(dict(upstream_command=sys.executable,upstream_args=['-c',upstream],require_tool_intent=True,output=str(logs))))
 
     async def exercise():
         params=StdioServerParameters(command=sys.executable, args=['-B',str(ROOT/'scripts/minecraft/direct_solver.py'),
@@ -54,9 +54,10 @@ m.run()
             assert {t.name for t in (await session.list_tools()).tools}=={'initialize','solve_schedule'}
             observed=await session.call_tool('initialize',{})
             assert observed.content[0].text=='public test observation'
-            result=await session.call_tool('solve_schedule',arguments())
+            args={**arguments(),'intent':'Compare the remaining work.'}
+            result=await session.call_tool('solve_schedule',args)
             assert json.loads(result.content[0].text)['order']==['start','carry','collect']
-            plan=arguments()
+            plan=args
             plan['work'][0]['after']=['missing']
             error=await session.call_tool('solve_schedule',plan)
             assert json.loads(error.content[0].text)['ok'] is False

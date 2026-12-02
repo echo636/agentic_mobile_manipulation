@@ -409,8 +409,12 @@ def main(argv=None, *, allow_client=False):
         solver_script = Path(__file__).resolve().parent/'minecraft/direct_solver.py'
         solver_config = (args.output/'actor_solver_config.json').resolve()
         write_json(solver_config, dict(upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json),
+                                       require_tool_intent=args.require_tool_intent,
                                        output=str((args.output/'actor_solver_calls').resolve())))
-        guidance, solver_tool = json.loads(subprocess.check_output([sys.executable, '-B', str(solver_script), '--catalog']))
+        export = [sys.executable, '-B', str(solver_script), '--catalog']
+        if args.require_tool_intent:
+            export.append('--require-tool-intent')
+        guidance, solver_tool = json.loads(subprocess.check_output(export, env={**os.environ, 'PYTHONPATH':_SRC_ROOT}))
         instructions += guidance
         catalog = [*catalog, solver_tool]
         args.mcp_command = '/usr/bin/env'
