@@ -15,10 +15,11 @@ from harness_backend import DirectMinecraftBackend, FrontMinecraftBackend, Minec
 
 HERE = Path(__file__).resolve()
 REPO = HERE.parents[2]
+FRONT_TIERS = ('advisor-off', 'advisor-on', 'advisor-async', 'actor-solver')
 
 
 def serve(args, game):
-    front = args.tier in ('advisor-off', 'advisor-on', 'advisor-async')
+    front = args.tier in FRONT_TIERS
     full = args.tier in ('a', 'ab')
     direct = args.control == 'direct'
     backend_type = DirectMinecraftBackend if direct else MinecraftBackend
@@ -59,7 +60,7 @@ def episode(args, game):
             if not url: raise RuntimeError('Episode service failed to start; see service.log')
             record=json.loads((root/'harness/run.json').read_text())
             full=args.tier in ('a', 'ab')
-            front=args.tier in ('advisor-off', 'advisor-on', 'advisor-async')
+            front=args.tier in FRONT_TIERS
             mcp=['-m','manipulation_agent.mcp_server','--bridge',url,'--max-inline-image-bytes','20000']
             if full:
                 mcp+=['--click-echo','on','--finish-guard','unbounded','--guard-state',str(root/'guard.json')]
@@ -80,6 +81,8 @@ def episode(args, game):
                 cmd[cmd.index('--mcp-command') + 1] = '/usr/bin/env'
                 cmd[cmd.index('--mcp-args-json') + 1] = json.dumps(
                     ['PYTHONPATH=' + str(REPO / 'src'), sys.executable, *mcp])
+                if args.tier == 'actor-solver':
+                    cmd.append('--actor-solver')
                 if args.tier in ('advisor-on', 'advisor-async'):
                     cmd += ['--planner-release', str(args.planner_release.resolve()),
                             '--planner-model', 'gpt-6-astra', '--planner-reasoning-effort', 'xhigh']
@@ -109,7 +112,7 @@ if __name__=='__main__':
     parser.add_argument('--serve',action='store_true',help=argparse.SUPPRESS)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--control',choices=('direct','motor'),default='direct')
-    parser.add_argument('--tier',choices=('minimal','a','ab','advisor-off','advisor-on','advisor-async'),required=True)
+    parser.add_argument('--tier',choices=('minimal','a','ab',*FRONT_TIERS),required=True)
     parser.add_argument('--advisor-ordering', choices=('model', 'solver'))
     parser.add_argument('--planner-release',type=Path)
     parser.add_argument('--rolling-handoff-steps',type=int,default=6,
@@ -118,7 +121,7 @@ if __name__=='__main__':
     args=parser.parse_args()
     if args.advisor_ordering and args.tier != 'advisor-async':
         parser.error('--advisor-ordering requires --tier advisor-async')
-    if args.tier.startswith('advisor-') and args.control != 'direct':
+    if args.tier in FRONT_TIERS and args.control != 'direct':
         parser.error('The advisor comparison uses direct player inputs')
     if args.tier in ('advisor-on', 'advisor-async') and not args.serve and not args.planner_release:
         parser.error('The advisor needs the frozen planner release')

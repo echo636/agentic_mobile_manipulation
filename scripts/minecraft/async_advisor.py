@@ -1,9 +1,9 @@
 """Nonblocking Minecraft MCP adapter. Run with PYTHONPATH set to the frozen advisor release."""
 import argparse
 import asyncio
+from contextlib import contextmanager
 from copy import deepcopy
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,12 +11,8 @@ from uuid import uuid4
 
 from advisor_ordering import OrderedRequest
 
-from mcp import ClientSession, StdioServerParameters, types
-from mcp.client.stdio import stdio_client
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.tools import Tool
-from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase, FuncMetadata
-from pydantic import ConfigDict
+from mcp import types
+from planner_proxy import block, serve_tools
 
 from manipulation_agent.agent.planning_subagent import PlanningSubagent, PLANNER_TOOL, UPDATE_PLAN_TOOL
 from manipulation_agent.clients.planner import CodexPlannerRequest
@@ -215,52 +211,30 @@ class BackgroundAdvice:
         self.live.events.close()
 
 
-def block(value):
-    return types.TextContent(type='text', text=json.dumps(value, ensure_ascii=False))
+@contextmanager
+def advisor_tools(config, specs, session):
+    act = next(t for t in specs if t.name=='act')
+    primitive = act.inputSchema['properties']['primitive']
+    values = primitive['enum'] if 'enum' in primitive else [primitive['const']]
+    capabilities = act.description+'\nAvailable actions: '+', '.join(values)
+    advice = BackgroundAdvice(config, capabilities)
 
+    async def invoke(name, args):
+        if advice.closed:
+            return [block({'ok':False,'closed':True})]
+        if name == 'plan_task':
+            return [block(advice.start(**args))]
+        if name == 'update_plan':
+            return [block(advice.update(**args))]
+        if name in ('act','look') and not advice.allows_action():
+            return [block({'ok':False,'error':'Select a ready node in the current graph with update_plan.'})]
+        reply = await session.call_tool(name,args)
+        return advice.receipt(name,args,reply)
 
-class Arguments(ArgModelBase):
-    model_config = ConfigDict(extra='allow')
-
-    def model_dump_one_level(self):
-        return dict(self.model_extra or {})
-
-
-async def serve(config):
-    upstream = StdioServerParameters(command=config['upstream_command'],args=config['upstream_args'],env=dict(os.environ))
-    async with stdio_client(upstream) as streams, ClientSession(*streams) as session:
-        await session.initialize()
-        specs = list((await session.list_tools()).tools)
-        act = next(t for t in specs if t.name=='act')
-        primitive = act.inputSchema['properties']['primitive']
-        values = primitive['enum'] if 'enum' in primitive else [primitive['const']]
-        capabilities = act.description+'\nAvailable actions: '+', '.join(values)
-        advice = BackgroundAdvice(config, capabilities)
-        lock = asyncio.Lock()
-
-        def wrap(name):
-            async def invoke(**args):
-                async with lock:
-                    if advice.closed:
-                        return [block({'ok':False,'closed':True})]
-                    if name == 'plan_task':
-                        return [block(advice.start(**args))]
-                    if name == 'update_plan':
-                        return [block(advice.update(**args))]
-                    if name in ('act','look') and not advice.allows_action():
-                        return [block({'ok':False,'error':'Select a ready node in the current graph with update_plan.'})]
-                    reply = await session.call_tool(name,args)
-                    return advice.receipt(name,args,reply)
-            return invoke
-
-        specs.extend(types.Tool(**s) for s in catalog())
-        tools = [Tool(name=s.name, description=s.description or '', parameters=s.inputSchema,
-                      fn=wrap(s.name), is_async=True, fn_metadata=FuncMetadata(arg_model=Arguments),
-                      annotations=s.annotations, meta=s.meta) for s in specs]
-        try:
-            await FastMCP('manipulation-with-background-advisor', log_level='WARNING', tools=tools).run_stdio_async()
-        finally:
-            advice.close()
+    try:
+        yield catalog(), invoke
+    finally:
+        advice.close()
 
 
 if __name__=='__main__':
@@ -275,4 +249,4 @@ if __name__=='__main__':
     elif a.worker:
         worker(a.worker)
     else:
-        asyncio.run(serve(json.loads(a.config.read_text())))
+        asyncio.run(serve_tools(json.loads(a.config.read_text()), advisor_tools, 'manipulation-with-background-advisor'))

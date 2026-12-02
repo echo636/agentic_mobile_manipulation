@@ -233,6 +233,8 @@ def main(argv=None, *, allow_client=False):
     p.add_argument("--mineexplorer", action="store_true", help="Use the MineExplorer raw player interface")
     p.add_argument("--plancraft", action="store_true", help="Use the published crafting GUI and its native actions")
     p.add_argument("--minecraft-front", action="store_true")
+    p.add_argument("--actor-solver", action="store_true",
+                   help="Let the Minecraft actor call the local schedule solver in its own session")
     p.add_argument("--advisor-ordering", choices=("model", "solver"),
                    help="Use the cost-annotated visual DAG and select its ordering source")
     p.add_argument("--async-planner", action="store_true", help="Run the Minecraft advisor in the background")
@@ -335,6 +337,9 @@ def main(argv=None, *, allow_client=False):
         p.error('Select one benchmark environment')
     if (args.plancraft or args.mineexplorer) and (args.environment != 'minecraft' or not args.minecraft_front):
         p.error('The benchmark needs the Minecraft visual actor')
+    if args.actor_solver and (args.environment != 'minecraft' or not args.minecraft_front
+                              or args.minecraft_control != 'direct' or args.planner_model or args.planner_release):
+        p.error('--actor-solver requires the direct Minecraft front-camera actor without a separate advisor')
     if args.advisor_ordering and not args.async_planner:
         p.error('--advisor-ordering requires --async-planner')
     if args.async_planner and not args.planner_release:
@@ -400,6 +405,17 @@ def main(argv=None, *, allow_client=False):
         args.mcp_args_json = json.dumps(raw_mcp_args)
     planner_config = None
     mcp_env_vars = ()
+    if args.actor_solver:
+        solver_script = Path(__file__).resolve().parent/'minecraft/direct_solver.py'
+        solver_config = (args.output/'actor_solver_config.json').resolve()
+        write_json(solver_config, dict(upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json),
+                                       output=str((args.output/'actor_solver_calls').resolve())))
+        guidance, solver_tool = json.loads(subprocess.check_output([sys.executable, '-B', str(solver_script), '--catalog']))
+        instructions += guidance
+        catalog = [*catalog, solver_tool]
+        args.mcp_command = '/usr/bin/env'
+        args.mcp_args_json = json.dumps(['PYTHONPATH='+_SRC_ROOT, sys.executable, '-B',
+                                         str(solver_script), '--config', str(solver_config)])
     if args.planner_model:
         provider_path = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))) / 'config.toml'
         provider = tomllib.loads(provider_path.read_text())['model_providers'][args.model_provider_profile]
@@ -480,6 +496,8 @@ def main(argv=None, *, allow_client=False):
         metadata.update(environment='minecraft',arm_executor=None,astra_control_scope=None,
                         player_executor=args.minecraft_control,
                         motor_rgb_views=[] if args.minecraft_control=='direct' else ['front','back','left','right','window'])
+    if args.actor_solver:
+        metadata['actor_solver'] = dict(tool='solve_schedule', graph_author='actor', execution='local_cpu')
     if planner_config is not None:
         metadata['planning_subagent'] = {**planner_config, 'delivery': 'async' if args.async_planner else 'sync'}
     if project.client_storage is not None:
