@@ -12,7 +12,8 @@ from .clients.planner import CodexPlannerRequest
 
 
 async def create_server(session, planner, *, review=None, navigation_review=None, work_evidence_review=False,
-                        inline_work_update=False, review_reopened_work=False, dispatch_advice=None, control_review=None):
+                        inline_work_update=False, review_reopened_work=False, dispatch_advice=None, control_review=None,
+                        background=None):
     from mcp import types
     from mcp.server.fastmcp import FastMCP
     from mcp.server.fastmcp.tools import Tool
@@ -63,7 +64,10 @@ async def create_server(session, planner, *, review=None, navigation_review=None
                     result = await asyncio.to_thread(review_work, planner, **arguments)
                     return [types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
                 if name == 'plan_task':
-                    result = await asyncio.to_thread(planner.consult, arguments['progress'])
+                    if background is None:
+                        result = await asyncio.to_thread(planner.consult, arguments['progress'])
+                    else:
+                        result = background.collect() or background.submit(arguments['progress'])
                     return [types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
                 if name == 'update_plan':
                     if planner.work_boundary_handoff:
@@ -89,7 +93,8 @@ async def create_server(session, planner, *, review=None, navigation_review=None
                                 return types.CallToolResult(content=[types.TextContent(type='text', text=json.dumps({
                                     'ok': True, 'motor_dispatched': False, 'work_update': applied,
                                     'message': 'The advisor selected a different ready node. Choose your next robot command.'}))])
-                if name in {'act', 'look'} and not planner.selected_work_ready():
+                if (name in {'act', 'look'} and not planner.selected_work_ready()
+                        and not (background and background.opening_work_allowed())):
                     return types.CallToolResult(isError=True, content=[types.TextContent(
                         type='text', text=json.dumps({'ok': False, 'error': {
                             'code': 'plan_work_not_selected',
@@ -97,6 +102,8 @@ async def create_server(session, planner, *, review=None, navigation_review=None
                                         if planner.actor_authored else
                                         'Use plan_task after initialize, then update_plan to select work. ')
                                        + 'You can edit dependencies and select work in the same update.'}}))])
+                if background and name in {'act', 'look'}:
+                    background.note_motor_dispatch(name)
                 try:
                     result = await session.call_tool(name, arguments)
                     planner.observe(name, arguments, result)
@@ -194,9 +201,21 @@ async def create_server(session, planner, *, review=None, navigation_review=None
                         types.TextContent(type='text', text=json.dumps({'plan_execution': context}))]})
                 return result
             if name == 'finish':
-                return await call()
+                result = await call()
+                if background and not getattr(result, 'isError', False):
+                    for part in getattr(result, 'content', []):
+                        if part.type == 'text' and part.text.startswith('{') and json.loads(part.text).get('closed'):
+                            background.close()
+                            break
+                return result
             async with lock:
-                return await call()
+                result = await call()
+                if background and name != 'plan_task' and (notice := background.collect()):
+                    part = types.TextContent(type='text', text=json.dumps({'async_plan': notice}, ensure_ascii=False))
+                    if isinstance(result, list):
+                        return [*result, part]
+                    return result.model_copy(update={'content': [*result.content, part]})
+                return result
         return invoke
 
     graph_tools = (READ_PLAN_TOOL, UPDATE_PLAN_TOOL) if planner.actor_authored else (PLANNER_TOOL, UPDATE_PLAN_TOOL)
@@ -217,6 +236,9 @@ async def create_server(session, planner, *, review=None, navigation_review=None
     if work_turn:
         from .agent.work_handoff import boundary_tool
         graph_tools = tuple(boundary_tool(s) if s['name'] == 'update_plan' else s for s in graph_tools)
+    if background:
+        from .agent.async_planner import describe_tool
+        graph_tools = tuple(describe_tool(spec) for spec in graph_tools)
     catalog.extend(types.Tool(**spec) for spec in graph_tools)
     return FastMCP('manipulation-with-planner', log_level='WARNING', tools=[Tool(
         name=spec.name, description=spec.description or '', parameters=spec.inputSchema,
@@ -243,6 +265,8 @@ async def run(config):
             planner = PlanningSubagent(instruction=config['instruction'], model=config.get('model'),
                 effort=config.get('effort'), request=request, output=config['output'],
                 capabilities=capabilities, actor_authored=actor_authored)
+            from .agent.async_planner import AsyncPlanner
+            background = AsyncPlanner(planner) if config.get('async_planner') else None
             try:
                 planner.work_boundary_handoff = config.get('work_boundary_handoff', False)
                 planner.handoff_partial_work = config.get('handoff_partial_work', False)
@@ -305,6 +329,7 @@ async def run(config):
                     control_review = ControlReview(planner, review_sequences=config.get('review_control_sequences', False),
                                                    placement_photos=config.get('control_placement_photos', False))
                 server = await create_server(session, planner, review=review, navigation_review=navigation_review,
+                                             background=background,
                                              control_review=control_review,
                                              dispatch_advice=config.get('dispatch_advice'),
                                              review_reopened_work=config.get('review_reopened_work', False),
@@ -312,6 +337,8 @@ async def run(config):
                                              inline_work_update=config.get('inline_work_update', False))
                 await server.run_stdio_async()
             finally:
+                if background:
+                    background.close()
                 planner.events.close()
 
 

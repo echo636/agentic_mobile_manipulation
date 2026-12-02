@@ -1,10 +1,12 @@
 """Planner wiring contracts, not simulator success or planning-quality tests."""
+import asyncio
 import base64
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -45,6 +47,123 @@ def rgb_result(revision):
 
 @unittest.skipUnless(HAS_MCP, 'Install the pinned MCP extra for planner transport tests')
 class PlannerContracts(unittest.IsolatedAsyncioTestCase):
+    async def test_async_advisor_allows_real_motor_dispatch_and_uses_snapshot(self):
+        from manipulation_agent.agent.async_planner import AsyncPlanner
+        payloads = []
+        started, release = threading.Event(), threading.Event()
+        def request(payload):
+            payloads.append(payload)
+            started.set()
+            if not release.wait(4):
+                raise TimeoutError('No actor action overlapped this request')
+            return response(PLAN)
+        with tempfile.TemporaryDirectory() as directory:
+            planner = PlanningSubagent(instruction='Serve cups.', model='test', effort='high',
+                request=request, output=directory, capabilities='grasp, place')
+            self.addCleanup(planner.events.close)
+            bg = AsyncPlanner(planner)
+            def upstream_call(name, _):
+                if name=='initialize':
+                    return rgb_result(0)
+                if name in {'act','look'}:
+                    return rgb_result(1)
+                return types.CallToolResult(content=[types.TextContent(type='text', text='{"ok":true}')])
+            upstream = SimpleNamespace(list_tools=AsyncMock(return_value=types.ListToolsResult(
+                tools=[types.Tool(**spec) for spec in tool_specs('basic-skills')])),
+                call_tool=AsyncMock(side_effect=upstream_call))
+            server = await create_server(upstream, planner, background=bg)
+            await server.call_tool('initialize', {})
+            pending = await server.call_tool('plan_task', {'progress': 'Beginning task.'})
+            self.assertEqual(json.loads(pending[0].text)['status'], 'pending')
+            self.assertTrue(await asyncio.to_thread(started.wait, 1))
+            repeated = await server.call_tool('plan_task', {'progress': 'Checking status.'})
+            self.assertEqual(json.loads(pending[0].text)['call_id'], json.loads(repeated[0].text)['call_id'])
+            moved = await server.call_tool('act', {'primitive':'grasp','revision':0})
+            self.assertEqual(moved.content, rgb_result(1).content)
+            self.assertIsNone(planner.plan)
+            release.set()
+            await asyncio.wait_for(asyncio.shield(bg.task), 2)
+            # The completed result is delivered on an ordinary tool reply without a second model request.
+            result = await server.call_tool('list_skills', {})
+            notice = json.loads(result.content[-1].text)['async_plan']
+            self.assertEqual((notice['status'],notice['source_revision'],notice['current_revision']),('ready',0,1))
+            self.assertEqual(notice['actions_since_request'], 1)
+            self.assertEqual(planner.feedback_count, 1)
+            self.assertEqual(len(planner.feedback),1)
+            self.assertEqual(json.loads(payloads[0]['input'][0]['content'][0]['text'])['observation']['revision'],0)
+            self.assertEqual(len(payloads),1)
+            self.assertEqual(planner.plan['nodes'], PLAN['nodes'])
+            self.assertFalse(planner.selected_work_ready())
+            denied = await server.call_tool('act', {'primitive':'grasp','revision':1})
+            self.assertTrue(denied.isError)
+            await server.call_tool('update_plan', {'completed':[], 'active':'a','progress':'Load tray.'})
+            self.assertTrue(planner.selected_work_ready())
+            kinds=[json.loads(line)['kind'] for line in (Path(directory)/'events.jsonl').read_text().splitlines()]
+            self.assertIn('action_dispatched_during_consultation',kinds)
+            self.assertIn('async_plan_delivered',kinds)
+
+    async def test_async_late_replan_preserves_actor_edit_and_failed_opening_can_continue(self):
+        from manipulation_agent.agent.async_planner import AsyncPlanner
+        def broken(payload):
+            raise OSError('network')
+        with tempfile.TemporaryDirectory() as directory:
+            planner = PlanningSubagent(instruction='Serve.', model='test', effort='high',request=broken,
+                                       output=directory,capabilities='grasp')
+            self.addCleanup(planner.events.close)
+            planner.observe('initialize',{},rgb_result(2))
+            bg=AsyncPlanner(planner)
+            bg.submit('First.')
+            await bg.task
+            self.assertEqual(bg.collect()['status'],'failed')
+            self.assertTrue(bg.opening_work_allowed())
+            planner.request=lambda payload: response(PLAN)
+            self.assertTrue(planner.consult('Retry')['ok'])
+            planner.update([], 'a','Current work.')
+            bg.submit('Reconsider.')
+            planner.update([{'id':'a','evidence':'cups visible on tray'}], 'b','I can carry the tray.')
+            durable=json.loads((planner.output/'plan.json').read_bytes())
+            await bg.task
+            self.assertEqual(bg.collect()['status'],'superseded')
+            self.assertEqual(planner.plan,durable)
+            self.assertEqual(json.loads((planner.output/'plan.json').read_bytes()),durable)
+
+    def test_cancelled_advisor_reaps_client_without_timeout(self):
+        import os
+        import signal
+        import sys
+        from manipulation_agent.clients.base import run_process
+        from manipulation_agent.clients.types import PreparedProject
+
+        with tempfile.TemporaryDirectory() as directory:
+            cancel = threading.Event()
+            command = PreparedProject([sys.executable, '-S', '-c', 'import time; time.sleep(30)'],None,None)
+            result = run_process(command, Path(directory), None, lambda pid: cancel.set(), cancel=cancel)
+        self.assertEqual(result.returncode,-signal.SIGTERM)
+        self.assertFalse(result.timed_out)
+        self.assertEqual(result.cleanup_reason,'advisor_request_cancelled')
+        with self.assertRaises(ProcessLookupError):
+            os.kill(result.pid,0)
+
+    async def test_closed_async_request_never_installs_late_dag(self):
+        from manipulation_agent.agent.async_planner import AsyncPlanner
+        class SlowRequest:
+            def request_cancellable(self, payload, cancel):
+                if not cancel.wait(3):
+                    raise AssertionError('The closed episode did not cancel its planner')
+                return response(PLAN)
+        with tempfile.TemporaryDirectory() as directory:
+            planner=PlanningSubagent(instruction='Serve.',model='test',effort='high',
+                                     request=SlowRequest(),output=directory,capabilities='grasp')
+            self.addCleanup(planner.events.close)
+            planner.observe('initialize',{},rgb_result(0))
+            bg=AsyncPlanner(planner)
+            bg.submit('Beginning.')
+            bg.close()
+            await bg.task
+            self.assertIsNone(bg.collect())
+            self.assertIsNone(planner.plan)
+            self.assertFalse((planner.output/'plan.json').exists())
+
     async def test_historical_reference_is_labeled_and_distinct_from_current_views(self):
         old = rgb_result(0)
         current = rgb_result(1)

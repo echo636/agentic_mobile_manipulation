@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import dataclass
 from graphlib import TopologicalSorter
 import hashlib
 import json
@@ -108,6 +109,17 @@ def parse_plan(response):
     if nodes and not completed:
         raise ValueError('Remaining work has no next segment')
     return plan
+
+
+@dataclass(frozen=True)
+class Consultation:
+    call_id: str
+    payload: dict
+    source_plan: dict | None
+    revision: int
+    feedback_count: int
+    action_seconds: float
+    started: float
 
 
 class PlanningSubagent:
@@ -411,13 +423,11 @@ class PlanningSubagent:
         return any(node['id'] == active and not node['after']
                    for node in (self.plan or {}).get('nodes', []))
 
-    def consult(self, progress):
+    def prepare_consultation(self, progress):
         if self.actor_authored:
             return {'ok': False, 'error': 'Author and revise your DAG through update_plan.'}
         if self.observation is None:
             return {'ok': False, 'error': 'Initialize to obtain current RGB before consulting the planner.'}
-        first_plan = self.plan is None
-        opening_options = {}
         context = {'task': self.instruction, 'progress_from_actor': progress,
             'previous_plan': self.plan, 'observation': self.observation, 'hand': self.hand,
             'recent_action_feedback': list(self.feedback),
@@ -458,13 +468,38 @@ class PlanningSubagent:
             'instructions': payload['instructions'], 'image_count': sum(part['type'] == 'input_image' for part in content),
             'image_refs': [frame for frame, _ in self.labeled_frames],
             'request_sha256': hashlib.sha256(json.dumps(payload).encode()).hexdigest()})
+        return Consultation(call_id, payload, self.plan, self.observation.get('revision'),
+                            self.feedback_count, self.action_seconds, started)
+
+    def consult(self, progress):
+        ticket = self.prepare_consultation(progress)
+        if isinstance(ticket, dict):
+            return ticket
         try:
-            response = self.request(payload)
+            response = self.request(ticket.payload)
+        except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
+            return self.consultation_error(ticket, exc)
+        return self.install_consultation(ticket, response, time.monotonic() - ticket.started)
+
+    def consultation_error(self, ticket, exc):
+        error = {'ok': False, 'error': 'Planner did not return a usable plan; keep the previous selected work if any, or retry plan_task.',
+                 'error_type': type(exc).__name__}
+        self.events.append({'at': now(), 'kind': 'planner_error', 'call_id': ticket.call_id, **error})
+        return error
+
+    def install_consultation(self, ticket, response, latency):
+        call_id = ticket.call_id
+        first_plan = ticket.source_plan is None
+        opening_options = {}
+        try:
             # Retain only public output text and usage, never private reasoning.
             public = [item for item in response.get('output', []) if item.get('type') == 'message']
             self.events.append({'at': now(), 'kind': 'planner_response', 'call_id': call_id,
-                'latency_seconds': time.monotonic() - started, 'usage': response.get('usage'),
+                'latency_seconds': latency, 'usage': response.get('usage'),
                 'status': response.get('status'), 'client_call': response.get('client_call'), 'output': public})
+            if self.plan is not ticket.source_plan:
+                return {'ok': False, 'status': 'superseded',
+                        'message': 'Your saved DAG changed during consultation. Continue with your current DAG.'}
             plan = parse_plan(response)
             if self.plan_trip_handoffs:
                 trip_handoff.install(plan)
@@ -507,13 +542,12 @@ class PlanningSubagent:
             if self.pending_start_clock is not None:
                 self.pending_start_clock.reset()
         except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
-            # Preserve the prior plan and evidence when a consultation fails.
-            error = {'ok': False, 'error': 'Planner did not return a usable plan; keep the previous selected work if any, or retry plan_task.',
-                     'error_type': type(exc).__name__}
-            self.events.append({'at': now(), 'kind': 'planner_error', 'call_id': call_id, **error})
-            return error
-        self.feedback.clear()
-        self.feedback_count, self.action_seconds = 0, 0.
+            return self.consultation_error(ticket, exc)
+        # Keep every observation made while the advisor was working (within the normal history window).
+        self.feedback_count -= ticket.feedback_count
+        self.action_seconds -= ticket.action_seconds
+        while len(self.feedback) > self.feedback_count:
+            self.feedback.popleft()
         if self.track_control_requests:
             from . import control_requests
             return {'ok': True, **{k: v for k, v in self.plan.items() if k not in control_requests.MEMORY_FIELDS},

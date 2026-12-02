@@ -17,7 +17,7 @@ from .events import parse_events, successful_finish_event
 
 def run_process(project: PreparedProject, output: Path, timeout: float | None,
                 on_start: Callable[[int], None] | None = None, *,
-                event_client: str = 'codex', finish_exit_grace: float = 5.0) -> ClientRunResult:
+                event_client: str = 'codex', finish_exit_grace: float = 5.0, cancel=None) -> ClientRunResult:
     started = time.monotonic()
     timed_out = False
     finish_at = finish_monotonic = None
@@ -69,6 +69,10 @@ def run_process(project: PreparedProject, output: Path, timeout: float | None,
                         if receipt:
                             finish_at, finish_monotonic = time.time(), time.monotonic()
                             break
+                if cancel is not None and cancel.is_set():
+                    finished = time.time()
+                    cleanup_reason = 'advisor_request_cancelled'
+                    break
                 if cleanup_reason == 'dag_work_handoff':
                     break
                 if process.poll() is not None:
