@@ -8,8 +8,8 @@ from PIL import Image
 cv2.setNumThreads(1)
 
 DIRECTIONS=('front','right','back','left')
-def descriptor(images):
-    detector=cv2.ORB_create(nfeatures=110,edgeThreshold=12,fastThreshold=14,patchSize=25)
+def descriptor(images, *, nfeatures=110, features_per_cell=3):
+    detector=cv2.ORB_create(nfeatures=nfeatures,edgeThreshold=12,fastThreshold=14,patchSize=25)
     coords=[];features=[]
     for i,view in enumerate(DIRECTIONS):
         im=np.asarray(images[view].convert('L').resize((256,256),Image.Resampling.BILINEAR))
@@ -21,7 +21,7 @@ def descriptor(images):
             # Avoid the moving held object and the outer distorted image border.
             if not (12<=x<=244 and 17<=y<=218):continue
             bin_id=(int(x)//42,int(y)//43)
-            if cells.get(bin_id,0)>=3:continue
+            if cells.get(bin_id,0)>=features_per_cell:continue
             cells[bin_id]=cells.get(bin_id,0)+1
             coords.append((90*i+np.degrees(np.arctan((x-128.)/128.)),y/256,i))
             features.append(desc[j])

@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import heapq
 import io
+import json
+import os
+import tempfile
 import re
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -81,9 +86,58 @@ def match_error(a, b):
     return best
 
 
+def local_features(frames):
+    from .panorama_landmarks import descriptor
+    images = {frame['view']: Image.open(io.BytesIO(base64.b64decode(frame['data']))) for frame in frames}
+    try:
+        return descriptor(images, nfeatures=300, features_per_cell=6)
+    finally:
+        for image in images.values():
+            image.close()
+
+
+def recognized_view(current, history):
+    """Check spatially spread visual matches in multiple cameras under one shared yaw."""
+    from .panorama_landmarks import matching_score
+    scores = sorted(((matching_score(current, past), node) for node, past in history), reverse=True)
+    if not scores or scores[0][0] < 60:
+        return None, False
+    if len(scores) > 1 and scores[0][0] - scores[1][0] < 5:
+        return None, True
+    return scores[0][1], False
+
+
 class NavigationMemory:
-    def __init__(self, state=None):
+    def __init__(self, state=None, feature_dir=None):
+        self.feature_dir = Path(feature_dir) if feature_dir is not None else None
         self.state = state if state is not None else {'views': [], 'edges': [], 'places': {}, 'cursor': None}
+
+    def store_features(self, frames):
+        from .observed_route import pack
+        packed = pack(local_features(frames))
+        if self.feature_dir is None:
+            return packed
+        # Immutable records keep per-call state writes independent of the number
+        # of old descriptors. A reconnect reads the same completed files.
+        blob = json.dumps(packed, separators=(',', ':')).encode('ascii')
+        digest = hashlib.sha256(blob).hexdigest()
+        self.feature_dir.mkdir(exist_ok=True, parents=True)
+        destination = self.feature_dir / digest
+        if not destination.exists():
+            with tempfile.NamedTemporaryFile(dir=self.feature_dir, delete=False) as fp:
+                try:
+                    fp.write(blob)
+                    fp.flush()
+                    os.replace(fp.name, destination)
+                finally:
+                    Path(fp.name).unlink(missing_ok=True)
+        return digest
+
+    def load_features(self, view):
+        from .observed_route import unpack
+        item = view['features']
+        packed = json.loads((self.feature_dir / item).read_bytes()) if isinstance(item, str) else item
+        return unpack(packed)
 
     def disconnect(self):
         self.state['cursor'] = None
@@ -95,6 +149,10 @@ class NavigationMemory:
         if self.state.get('revision') == revision and self.state.get('latest_refs') == refs:
             return
         self.state['latest_refs'] = refs
+        ordinal = self.state.get('nav_index', 0)
+        if name == 'act' and args.get('primitive') == 'navigate_to':
+            ordinal += 1
+        self.state['nav_index'] = ordinal
         key = panorama_key(after)
         cursor = self.state['cursor']
         old_rev = self.state.get('revision')
@@ -114,7 +172,8 @@ class NavigationMemory:
             # ambiguous observation establishes a navigation connection.
             changed = np.isfinite(distance) and distance >= 19
         next_id = len(views)
-        views.append({'revision': revision, 'key': key, 'refs': refs})
+        views.append({'revision': revision, 'key': key, 'refs': refs, 'nav_index': ordinal,
+                      'features': self.store_features(after)})
         self.state['cursor'] = next_id
         target = args.get('target') or {}
         selected = before.get(target.get('image_ref')) if isinstance(target, dict) else None
@@ -146,7 +205,7 @@ class NavigationMemory:
         return {**{k:p[k] for k in ('id','name','area','landmarks','revision')},
                 'image_refs': p['refs']}
 
-    def route(self, goal):
+    def route(self, goal, frames=None):
         cursor = self.state['cursor']
         if cursor is None:
             return {'status': 'current_camera_required'}
@@ -184,20 +243,29 @@ class NavigationMemory:
         if path is None or len(path) > 1:
             # Align to the goal's connected component. Compare its best candidate
             # with ALL other components too, so repeated doors cannot win by fiat.
-            candidates = []
-            current = pixels(self.state['views'][cursor]['key'])
-            for idx, view in enumerate(self.state['views']):
-                if idx != cursor:
-                    err = match_error(current,pixels(view['key']))
-                    if err <= 12:
-                        candidates.append((err,idx))
-            candidates.sort()
-            ambiguous = len(candidates) > 1 and candidates[1][0] - candidates[0][0] < 3
-            if candidates and not ambiguous:
-                shorter = shortest(candidates[0][1])
+            views = self.state['views']
+            earlier = ((idx, self.load_features(v)) for idx, v in enumerate(views) if idx != cursor
+                       and 'features' in v and self.state['revision'] - v['revision'] >= 8
+                       and self.state['nav_index'] - v['nav_index'] >= 2)
+            candidate, ambiguous = None, False
+            if frames is not None or 'features' in views[cursor]:
+                current = local_features(frames) if frames is not None else self.load_features(views[cursor])
+                candidate, ambiguous = recognized_view(current, earlier)
+            match_source = 'visual_landmark_match'
+            if candidate is None and not ambiguous:
+                current = pixels(views[cursor]['key'])
+                matches = sorted((match_error(current, pixels(view['key'])), idx)
+                                 for idx, view in enumerate(views) if idx != cursor)
+                close = [item for item in matches if item[0] <= 12]
+                ambiguous = len(close) > 1 and close[1][0] - close[0][0] < 3
+                if close and not ambiguous:
+                    candidate = close[0][1]
+                match_source = 'visual_match_to_earlier_panorama'
+            if candidate is not None:
+                shorter = shortest(candidate)
                 if shorter is not None and (path is None or len(shorter) < len(path)):
                     path = shorter
-                    localization = 'visual_match_to_earlier_panorama'
+                    localization = match_source
             if path is None:
                 return {'status': 'ambiguous_viewpoint' if ambiguous else 'no_connected_route'}
         hops = []
@@ -211,7 +279,7 @@ class NavigationMemory:
                              'earlier_arrival_views':edge['arrival'], 'original_request_revision':edge['revision']})
         return {'status':'visual_route_candidate', 'localization':localization, 'total_hops':len(path), 'first_hops':hops}
 
-    def recall(self, args):
+    def recall(self, args, frames=None):
         query, offset = args.get('query', ''), args.get('offset', 0)
         if (set(args) - {'query', 'offset'} or not isinstance(query,str) or len(query)>180
                 or type(offset) is not int or offset<0):
@@ -220,7 +288,7 @@ class NavigationMemory:
         terms = set(re.findall(r'\w+', query.casefold()))
         if query.strip() in places:
             p = places[query.strip()]
-            return {'ok':True, 'place':self.public_place(p), 'route':self.route(p['node'])}
+            return {'ok':True, 'place':self.public_place(p), 'route':self.route(p['node'], frames)}
         matches = []
         for p in places.values():
             words = ' '.join([p['name'],p['area'],p['landmarks']]).casefold()

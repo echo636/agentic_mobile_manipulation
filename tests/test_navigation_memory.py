@@ -112,3 +112,13 @@ def test_feedback_round_trip_and_default_off(tmp_path):
     assert 'private_pose' not in (tmp_path/'state.json').read_text()
     resumed.invalidate()
     assert resumed.places.recall({'query':'place-1'})['route']['status']=='current_camera_required'
+
+
+def test_orb_localization_checks_multiple_cameras_and_an_ambiguous_runner_up():
+    from manipulation_agent.agent.navigation_memory import local_features, recognized_view
+    target = local_features(capture(0, [1, 2, 3, 4]))
+    rotated = local_features(capture(15, [2, 3, 4, 1]))
+    same_door = local_features(capture(11, [1, 28, 33, 34]))
+    assert recognized_view(rotated, [(1, target), (2, same_door)]) == (1, False)
+    assert recognized_view(rotated, [(1, target), (2, target)]) == (None, True)
+    assert recognized_view(target, [(2, same_door)]) == (None, False)

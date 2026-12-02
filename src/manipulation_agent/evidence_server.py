@@ -184,7 +184,8 @@ class Feedback:
             raise ValueError('Unknown action feedback mode')
         self.navigation_progress = navigation_progress and mode == "evidence"
         self.nav_state = None
-        self.places = NavigationMemory() if navigation_memory and mode == 'evidence' else None
+        feature_dir = Path(path).with_suffix('.place-features') if path is not None else None
+        self.places = NavigationMemory(feature_dir=feature_dir) if navigation_memory and mode == 'evidence' else None
         self.enabled = mode == 'evidence'
         self.visits = RevisitMemory() if self.enabled and revisit_memory else None
         self.observed_route = None
@@ -216,7 +217,7 @@ class Feedback:
             if self.navigation_progress:
                 self.nav_state = state.get('navigation_progress')
             if self.places is not None:
-                self.places = NavigationMemory(state.get('navigation_memory'))
+                self.places = NavigationMemory(state.get('navigation_memory'), feature_dir)
             self.observation = state['observation']
             if self.observed_route is not None:
                 self.observed_route.state = state.get('observed_route', {})
@@ -470,6 +471,9 @@ async def create_server(session, config):
     if config['mode'] == 'evidence':
         catalog.append(types.Tool(**INSPECT_TOOL))
         if config.get('navigation_memory'):
+            # Fail in MCP preflight before the policy acts if this optional
+            # interpreter was staged without the registered feature extractor.
+            from .agent.panorama_landmarks import descriptor
             catalog.extend(types.Tool(**spec) for spec in NAVIGATION_MEMORY_TOOLS)
     class Arguments(ArgModelBase):
         model_config = ConfigDict(extra='allow')
@@ -517,7 +521,7 @@ async def create_server(session, config):
                         feedback.persist()
                     return reply(result, error=not result['ok'])
                 if name == 'recall_place':
-                    result = feedback.places.recall(args)
+                    result = feedback.places.recall(args, feedback.current.values())
                     return reply(result, error=not result['ok'])
                 if name == 'inspect_target':
                     return feedback.inspect(args)
