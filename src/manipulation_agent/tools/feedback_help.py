@@ -1,12 +1,15 @@
 """Tool discovery for the strict RGB feedback proxy."""
 
 
+from ..contracts import FINISH_INSTRUCTION
 from .navigation_help import NAVIGATION_CONTRACT, NAVIGATION_TARGET
 
 
 def feedback_tool_description(tool, *, controller_feedback=False):
     """Describe the observations delivered by this proxy for the upstream motor."""
     description = tool.description or ''
+    if tool.name == 'finish':
+        return FINISH_INSTRUCTION
     if tool.name != 'act':
         return description
     lines = description.split('\n')

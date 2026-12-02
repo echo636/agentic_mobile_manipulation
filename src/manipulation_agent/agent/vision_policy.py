@@ -1,12 +1,12 @@
 """RGB model instructions and a Responses loop that attaches actual image pixels."""
 import time
 from concurrent.futures import ThreadPoolExecutor
-from ..contracts import FINISH_INSTRUCTION
 from .policies import ResponsesPolicy
 from .agent_loop import LoopConfig, VisualToolLoop
 
 MINIMAL_PROMPT = '''Complete the task using the robot's cameras, sensors and tools. Start with initialize({}). Choose targets in the latest labeled views. An attempted action can change the scene even when it fails.
-''' + FINISH_INSTRUCTION + '\n'
+End the episode with the finish tool.
+'''
 BASIC_SKILL_INSTRUCTION = '''
 Read visual-manipulation/SKILL.md using read_skill. It lists the skills for individual operations.
 '''
