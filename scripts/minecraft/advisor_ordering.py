@@ -1,8 +1,11 @@
 """Compare two orderings on one public, advisor-authored single-actor scheduling model."""
 from copy import deepcopy
+from functools import cache
 import hashlib
 import json
 import time
+
+from schedule_times import ComparisonLimit, TimeDomain, add_duration, bounds
 
 
 def obj(**fields):
@@ -14,7 +17,9 @@ def array(item):
 
 
 STRING = {'type': 'string'}
-SECONDS = {'type': ['integer', 'null'], 'minimum': 0}
+NONNEGATIVE = {'type': 'integer', 'minimum': 0}
+SECONDS = {'anyOf': [NONNEGATIVE, {'type': 'null'},
+                    obj(min_s=NONNEGATIVE, max_s={'type': ['integer', 'null'], 'minimum': 0})]}
 COST_MODEL = obj(
     start_zone=STRING, default_transfer_s=SECONDS, evidence=STRING,
     transfers=array(obj(origin=STRING, destination=STRING, seconds=SECONDS)),
@@ -30,7 +35,10 @@ edge if the child could not achieve its stated outcome without its parent. An ef
 preference belongs solely in next. Record the full unattended duration on the work that
 triggers it. A residual duration is appropriate only for a process already underway at the
 observed snapshot; never subtract time that a proposed future sequence might cover.
-Use integer seconds for estimates and null when a duration or transfer cannot be estimated.
+Use integer seconds for a point estimate, {min_s, max_s} for a supported range (null upper
+bound allowed), or null if unknown. Use the same zone label for the same observed place.
+The same directed transfer has one uncertain duration within this snapshot. Different
+unmeasured routes are independent. Only give numeric bounds you can justify.
 Record the public basis and assumptions, distinguishing observed timings from rough estimates.
 Name coarse zones by visible landmarks or explicit hypotheses; start_zone is the current zone.
 Each work item uses the one actor for active_s seconds, including internal motion from entry to
@@ -46,12 +54,6 @@ Keep speculative estimates in cost_model, not in factual memory or actor instruc
 """
 
 
-def seconds(value):
-    if type(value) is not int or value < 0:
-        raise ValueError('unknown or invalid duration')
-    return value
-
-
 def label(value):
     if not isinstance(value, str) or not value.strip():
         raise ValueError('empty label or evidence')
@@ -59,7 +61,7 @@ def label(value):
 
 
 def simulate_orders(plan, *, budget=40_000):
-    """Branch and bound over legal orders; compare integers without timing tolerances."""
+    """Branch and bound over legal orders; prove a schedule no slower across the supplied time ranges."""
     order = plan['next']
     nodes = {node['id']: set(node['after']) for node in plan['nodes']}
     if len(nodes) != len(plan['nodes']) or len(order) != len(nodes) or set(order) != nodes.keys():
@@ -81,6 +83,8 @@ def simulate_orders(plan, *, budget=40_000):
         raise ValueError('work cost ids differ from the DAG')
     start = label(model['start_zone'])
     label(model['evidence'])
+    domain = TimeDomain()
+    active, passive, active_min = {}, {}, {}
     result_required = {}
     for key, row in work.items():
         after_active = row.get('after_active', [])
@@ -90,8 +94,10 @@ def simulate_orders(plan, *, budget=40_000):
         label(row['entry'])
         label(row['exit'])
         label(row['basis'])
-        seconds(row['active_s'])
-        seconds(row['passive_s'])
+        active_bounds = bounds(row['active_s'])
+        active_min[key] = active_bounds[0]
+        active[key] = domain.duration(['active', key], active_bounds)
+        passive[key] = domain.duration(['passive', key], bounds(row['passive_s']))
         if row['resource'] is not None:
             label(row['resource'])
     overrides = {}
@@ -99,21 +105,27 @@ def simulate_orders(plan, *, budget=40_000):
         pair = label(edge['origin']), label(edge['destination'])
         if pair in overrides:
             raise ValueError('duplicate directional transfer')
-        overrides[pair] = edge['seconds']
-    # Require costs for every potentially compared transfer. Unknown routes do not become free.
-    travel = {(a, b): 0 if a == b else seconds(overrides.get((a, b), model['default_transfer_s']))
-              for a in {start, *(row['exit'] for row in work.values())}
-              for b in {row['entry'] for row in work.values()}}
+        overrides[pair] = bounds(edge['seconds'])
+    default = bounds(model['default_transfer_s'])
+
+    @cache
+    def transfer(origin, destination):
+        if origin == destination:
+            return 0
+        return domain.duration(['transfer', origin, destination], overrides.get((origin, destination), default))
 
     def step(key, actor_free, place, finished, occupied):
         row = work[key]
-        move = travel[place, row['entry']]
-        arrived = actor_free + move
-        ready = max((finished[p] for p in result_required[key]), default=0)
-        begins = max(arrived, ready, occupied.get(row['resource'], 0))
-        released = begins + row['active_s']
-        done = released + row['passive_s']
-        return dict(id=key, transfer_s=move, wait_s=begins-arrived, start_s=begins,
+        move = transfer(place, row['entry'])
+        arrived = add_duration(actor_free, move)
+        begins = domain.latest(arrived, occupied.get(row['resource'], 0),
+                               *(finished[p] for p in sorted(result_required[key])))
+        released = add_duration(begins, active[key])
+        done = add_duration(released, passive[key])
+        wait = begins-arrived if isinstance(begins, int) and isinstance(arrived, int) else None
+        if begins == arrived:
+            wait = 0
+        return dict(id=key, transfer_s=move, wait_s=wait, start_s=begins,
                     actor_free_s=released, done_s=done)
 
     def advance(key, item, finished, occupied):
@@ -128,43 +140,77 @@ def simulate_orders(plan, *, budget=40_000):
             item = step(key, *state)
             timeline.append(item)
             state = advance(key, item, *state[2:])
-        return dict(order=list(sequence), estimated_s=max(state[2].values()), timeline=timeline)
+        finish = domain.latest(*state[2].values())
+        for item in timeline:
+            for field, value in list(item.items()):
+                if isinstance(value, tuple):
+                    item.setdefault('time_expressions', {})[field] = domain.describe(value)
+                    item[field] = None
+        result = dict(order=list(sequence), estimated_s=finish if isinstance(finish, int) else None,
+                      timeline=timeline)
+        if not isinstance(finish, int):
+            result['finish_time'] = domain.describe(finish)
+        return finish, result
 
-    model_score = score(order)
-    best = model_score
+    report = dict(model_choice_points=choices, search_budget=budget)
     expanded = 0
-    truncated = False
-    path = []
+    try:
+        best_finish, model_score = score(order)
+        best_order = order
+        report['model'] = model_score
+        if len(order) > 32:
+            return dict(report, status='size_limit', time_parameters=domain.metadata())
 
-    def search(actor_free, place, finished, occupied, active_left):
-        nonlocal best, expanded, truncated
-        # Either the remaining serial active work or an already-started process may dominate.
-        lower_bound = max(actor_free + active_left, max(finished.values(), default=0))
-        if lower_bound >= best['estimated_s']:
-            return
-        if len(path) == len(order):
-            best = score(path)
-            return
-        if expanded >= budget:
-            truncated = True
-            return
-        expanded += 1
-        for key in order:
-            if key not in finished and nodes[key] <= finished.keys():
-                item = step(key, actor_free, place, finished, occupied)
-                path.append(key)
-                search(*advance(key, item, finished, occupied), active_left-work[key]['active_s'])
-                path.pop()
-                if truncated:
-                    return
+        # A definitely better incumbent preserves the guarantees made against earlier orders.
+        # Incomparable orders must be revisited if the incumbent later changes.
+        ambiguous = False
+        truncated = False
+        path = []
 
-    if len(order) <= 32:
-        search(0, start, {}, {}, sum(row['active_s'] for row in work.values()))
-    else:
-        return dict(status='size_limit', model=model_score, model_choice_points=choices)
-    return dict(status='budget_limited' if truncated else 'optimal_in_model',
-                expanded=expanded, search_budget=budget, model=model_score, solver=best,
-                model_choice_points=choices)
+        def search(actor_free, place, finished, occupied, active_left, *, verify):
+            nonlocal best_order, best_finish, expanded, truncated, ambiguous
+            lower = domain.latest(add_duration(actor_free, active_left), *finished.values())
+            if domain.no_later(best_finish, lower):
+                return True
+            if len(path) == len(order):
+                if verify:
+                    report['unresolved_comparison'] = [
+                        dict(order=list(best_order), finish_time=domain.describe(best_finish)),
+                        dict(order=list(path), finish_time=domain.describe(lower))]
+                    return False
+                if domain.no_later(lower, best_finish):
+                    best_order, best_finish = list(path), lower
+                else:
+                    ambiguous = True
+                return True
+            if expanded >= budget:
+                truncated = True
+                return False
+            expanded += 1
+            for key in order:
+                if key not in finished and nodes[key] <= finished.keys():
+                    item = step(key, actor_free, place, finished, occupied)
+                    path.append(key)
+                    verified = search(*advance(key, item, finished, occupied),
+                                      active_left-active_min[key], verify=verify)
+                    path.pop()
+                    if not verified:
+                        return False
+            return True
+
+        initial = (0, start, {}, {}, sum(active_min.values()))
+        search(*initial, verify=False)
+        certified = not truncated and (not ambiguous or search(*initial, verify=True))
+        if domain.parameters and not certified:
+            status = 'uncertainty_budget_limited' if truncated else 'ordering_unresolved'
+        else:
+            status = 'budget_limited' if truncated else 'optimal_in_model'
+            if domain.parameters:
+                status = 'robust_optimal_in_model'
+            report['solver'] = model_score if best_order == order else score(best_order)[1]
+    except ComparisonLimit:
+        status = 'uncertainty_budget_limited'
+    return dict(report, status=status, expanded=expanded, time_parameters=domain.metadata())
 
 
 class OrderedRequest:

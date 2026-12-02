@@ -78,9 +78,14 @@ def test_identical_request_distinct_treatment_and_unknown_cost(tmp_path):
     assert run('solver')['next'][0]=='b'
     assert calls[0] == calls[1] and raw['text']['format']['schema']['required']==[]
     plan['cost_model']['work'][0]['active_s'] = None
+    assert run('solver')['next'][0]=='b'
+    record = json.loads((tmp_path/'ordering.json').read_text())
+    assert (record['selected'],record['comparison']['status'])==('solver','robust_optimal_in_model')
+    # Which background job to launch first now depends on its unknown duration.
+    plan['cost_model']['work'][0].update(active_s=2, passive_s=None)
     assert run('solver')['next']==plan['next']
     record = json.loads((tmp_path/'ordering.json').read_text())
-    assert (record['selected'],record['comparison']['status'])==('model','unpriced_or_invalid')
+    assert (record['selected'],record['comparison']['status'])==('model','ordering_unresolved')
 
 
 def test_no_counterfeit_proof_when_truncated_or_invalid():
@@ -114,3 +119,61 @@ def test_unique_order_is_identified_even_if_costs_are_positive():
     result = simulate_orders(plan)
     assert result['model_choice_points']==[]
     assert result['solver']==result['model']
+
+
+def test_unknown_initial_transfer_cancels_and_keeps_absolute_time_unknown():
+    plan = graph()
+    plan['cost_model']['start_zone'] = 'door'
+    result = simulate_orders(plan)
+    assert result['status']=='robust_optimal_in_model'
+    assert result['time_parameters']=={'t0':dict(source=['transfer','door','here'],min_s=0,max_s=None)}
+    for arm, cost in [('model',21),('solver',19)]:
+        assert result[arm]['estimated_s'] is None
+        assert result[arm]['finish_time']=={'max_of':[{'constant_s':cost, 'coefficients':{'t0':1}}]}
+    assert result['solver']['order'][0]=='b'
+    assert 'solver' not in simulate_orders(plan, budget=0)
+
+
+def test_duration_ranges_only_select_orders_that_hold_across_the_range():
+    plan = graph()
+    row = plan['cost_model']['work'][0]
+    for value, winner in [({'min_s':0, 'max_s':2},'b'), ({'min_s':24, 'max_s':None},'a')]:
+        row['passive_s'] = value
+        result = simulate_orders(plan)
+        assert result['status']=='robust_optimal_in_model' and result['solver']['order'][0]==winner
+    row['passive_s'] = {'min_s':0,'max_s':30}
+    uncertain = simulate_orders(plan)
+    assert uncertain['status']=='ordering_unresolved' and 'solver' not in uncertain
+    assert len(uncertain['unresolved_comparison'])==2
+    for value in ({'min_s':8,'max_s':3}, -1, True, {'min_s':0}):
+        row['passive_s'] = value
+        with pytest.raises(ValueError):
+            simulate_orders(plan)
+
+
+def test_unmeasured_routes_are_directional_and_unused_routes_need_no_price():
+    plan = graph()
+    for row in plan['cost_model']['work']:
+        row.update(entry=row['id'][-1], exit=row['id'][-1], passive_s=0)
+    result = simulate_orders(plan)
+    assert result['status']=='ordering_unresolved' and 'solver' not in result
+    sources = {tuple(v['source']) for v in result['time_parameters'].values()}
+    assert {('transfer','a','b'),('transfer','b','a'),('transfer','here','a'),('transfer','here','b')} <= sources
+    # With a fixed chain only the forward transfers can occur.
+    for i in range(1,4):
+        plan['nodes'][i]['after']=[plan['next'][i-1]]
+    costs=[('here','a'),('a','b'),('b','a')]
+    plan['cost_model']['transfers']=[dict(origin=a,destination=b,seconds=3) for a,b in costs]
+    exact=simulate_orders(plan)
+    assert exact['status']=='optimal_in_model' and exact['solver']['estimated_s']==20
+
+
+def test_same_directed_travel_cost_is_shared_on_each_visit():
+    plan=graph()
+    for key,row in zip(['a','b','a','b'],plan['cost_model']['work']):
+        row.update(entry=key,exit=key,passive_s=0)
+    for i in range(1,4):
+        plan['nodes'][i]['after']=[plan['next'][i-1]]
+    plan['cost_model'].update(start_zone='a',transfers=[dict(origin='b',destination='a',seconds=2)])
+    result=simulate_orders(plan)
+    assert result['solver']['finish_time']=={'max_of':[dict(constant_s=10,coefficients={'t0':2})]}
