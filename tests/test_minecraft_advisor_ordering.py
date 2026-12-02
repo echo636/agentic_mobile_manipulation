@@ -90,3 +90,27 @@ def test_no_counterfeit_proof_when_truncated_or_invalid():
     plan['next'] = plan['next'][::-1]
     with pytest.raises(ValueError):
         simulate_orders(plan)
+
+
+def test_dependent_work_can_use_launch_before_its_output_is_ready():
+    plan = graph()
+    plan['nodes'][1]['after'] = ['a']
+    rows = plan['cost_model']['work']
+    rows[0]['passive_s'], rows[1]['passive_s'] = 20, 0
+    blocking = simulate_orders(plan)['model']['timeline'][1]
+    rows[1]['after_active'] = ['a']
+    res = simulate_orders(plan)
+    assert blocking['start_s']==22 and res['model']['timeline'][1]['start_s']==2
+    assert res['model_choice_points'][0]['available']==['b','collect_a']
+    rows[1]['after_active'] = ['missing']
+    with pytest.raises(ValueError, match='subset'):
+        simulate_orders(plan)
+
+
+def test_unique_order_is_identified_even_if_costs_are_positive():
+    plan = graph()
+    for i in range(1,len(plan['nodes'])):
+        plan['nodes'][i]['after'] = [plan['next'][i-1]]
+    result = simulate_orders(plan)
+    assert result['model_choice_points']==[]
+    assert result['solver']==result['model']

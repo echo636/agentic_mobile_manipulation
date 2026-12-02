@@ -19,17 +19,25 @@ COST_MODEL = obj(
     start_zone=STRING, default_transfer_s=SECONDS, evidence=STRING,
     transfers=array(obj(origin=STRING, destination=STRING, seconds=SECONDS)),
     work=array(obj(id=STRING, entry=STRING, exit=STRING, active_s=SECONDS, passive_s=SECONDS,
+                   after_active=array(STRING),
                    resource={'type': ['string', 'null']}, basis=STRING)),
 )
 INSTRUCTION = """
 For this scheduling experiment, give your own efficient complete topological order in next.
-Also supply cost_model for exactly the same work and order. Use only the public input.
+Build a reusable cost_model for the same work from the public input. Changing next must
+never change an operation's duration or what physically enables it. Only include an after
+edge if the child could not achieve its stated outcome without its parent. An efficient
+preference belongs solely in next. Record the full unattended duration on the work that
+triggers it. A residual duration is appropriate only for a process already underway at the
+observed snapshot; never subtract time that a proposed future sequence might cover.
 Use integer seconds for estimates and null when a duration or transfer cannot be estimated.
 Record the public basis and assumptions, distinguishing observed timings from rough estimates.
 Name coarse zones by visible landmarks or explicit hypotheses; start_zone is the current zone.
 Each work item uses the one actor for active_s seconds, including internal motion from entry to
-exit, then can run unattended for passive_s seconds (zero if none). Its after prerequisites must
-have finished, including passive time. Split launch and collection when useful. A non-null resource
+exit, then can run unattended for passive_s seconds (zero if none). An after prerequisite
+normally requires the parent's result, including passive time. List a parent in after_active
+(a subset of after) only when its active phase must have occurred but its result need not be
+ready. Work already feasible at the snapshot needs no edge to a future launch. A non-null resource
 names an exclusive site or tool locked for this item's active and passive duration. Reuse its name
 for conflicting work. For unobserved occupancy or already running processes, state assumptions.
 Travel between work items is separate from active_s. Transfers are directional overrides to
@@ -57,9 +65,13 @@ def simulate_orders(plan, *, budget=40_000):
     if len(nodes) != len(plan['nodes']) or len(order) != len(nodes) or set(order) != nodes.keys():
         raise ValueError('next must cover every unique work id')
     seen = set()
+    choices = []
     for key in order:
         if not nodes[key] <= seen:
             raise ValueError('model order violates a prerequisite')
+        ready = [k for k in order if k not in seen and nodes[k] <= seen]
+        if len(ready) > 1:
+            choices.append(dict(selected=key, available=ready))
         seen.add(key)
     if not order:
         return {'status': 'empty', 'chosen_order': []}
@@ -69,7 +81,12 @@ def simulate_orders(plan, *, budget=40_000):
         raise ValueError('work cost ids differ from the DAG')
     start = label(model['start_zone'])
     label(model['evidence'])
-    for row in work.values():
+    result_required = {}
+    for key, row in work.items():
+        after_active = row.get('after_active', [])
+        if not isinstance(after_active, list) or not set(after_active) <= nodes[key]:
+            raise ValueError('after_active must be a subset of after')
+        result_required[key] = nodes[key] - set(after_active)
         label(row['entry'])
         label(row['exit'])
         label(row['basis'])
@@ -92,7 +109,7 @@ def simulate_orders(plan, *, budget=40_000):
         row = work[key]
         move = travel[place, row['entry']]
         arrived = actor_free + move
-        ready = max((finished[p] for p in nodes[key]), default=0)
+        ready = max((finished[p] for p in result_required[key]), default=0)
         begins = max(arrived, ready, occupied.get(row['resource'], 0))
         released = begins + row['active_s']
         done = released + row['passive_s']
@@ -144,9 +161,10 @@ def simulate_orders(plan, *, budget=40_000):
     if len(order) <= 32:
         search(0, start, {}, {}, sum(row['active_s'] for row in work.values()))
     else:
-        return dict(status='size_limit', model=model_score)
+        return dict(status='size_limit', model=model_score, model_choice_points=choices)
     return dict(status='budget_limited' if truncated else 'optimal_in_model',
-                expanded=expanded, search_budget=budget, model=model_score, solver=best)
+                expanded=expanded, search_budget=budget, model=model_score, solver=best,
+                model_choice_points=choices)
 
 
 class OrderedRequest:
