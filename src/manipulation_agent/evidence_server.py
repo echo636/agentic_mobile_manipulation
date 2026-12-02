@@ -17,7 +17,7 @@ from PIL import Image
 
 from .agent.navigation_memory import NavigationMemory, NAVIGATION_MEMORY_TOOLS
 from .agent.navigation_progress import panorama, public_progress, update_progress
-from .tools.feedback_help import feedback_tool_description
+from .tools.feedback_help import feedback_tool_description, with_action_intent
 from .agent.action_evidence import EvidenceMemory, INSPECT_TOOL, digest, sample, valid_point
 from .agent.placement_history import PHOTO_LABEL, PlacementHistory
 from .runtime.elapsed_clock import elapsed_seconds
@@ -468,6 +468,9 @@ async def create_server(session, config):
     catalog = list((await session.list_tools()).tools)
     if not {t.name for t in catalog} <= BASIC_TOOLS:
         raise ValueError('Feedback requires a minimal or basic-skills robot endpoint')
+    if config.get('action_intent'):
+        catalog = [tool.model_copy(update={'inputSchema': with_action_intent(tool.inputSchema)})
+                   if tool.name == 'act' else tool for tool in catalog]
     if config['mode'] == 'evidence':
         catalog.append(types.Tool(**INSPECT_TOOL))
         if config.get('navigation_memory'):
@@ -502,6 +505,10 @@ async def create_server(session, config):
 
     def wrap(name):
         async def invoke(**args):
+            if name == 'act' and config.get('action_intent'):
+                # Codex already recorded this field in the actor's own call.
+                # The motor and sensor receipt use only physical arguments.
+                args.pop('intended_effect', None)
             if name == 'finish':
                 # Send closure immediately so it can interrupt an action holding the lock.
                 # Once it returns, local inspection must no longer serve that action's RGB.

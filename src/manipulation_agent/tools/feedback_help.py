@@ -32,3 +32,15 @@ def feedback_tool_description(tool, *, controller_feedback=False):
         lines.append('When the manipulation controller reports dispatch, the receipt says whether it started the operation. '
                      'A not_executed operation may still have involved a base approach.')
     return '\n'.join(lines)
+
+
+def with_action_intent(schema):
+    """Expose the actor's intended physical result in its own tool-call history."""
+    return {
+        **schema,
+        'properties': {'intended_effect': {
+            'type': 'string',
+            'description': 'Briefly state the physical result this request is intended to produce for the current task.',
+        }, **schema['properties']},
+        'required': ['intended_effect', *schema['required']],
+    }

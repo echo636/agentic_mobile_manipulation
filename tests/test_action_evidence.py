@@ -60,6 +60,26 @@ def body(result):
 
 @unittest.skipIf(types is None, 'requires MCP and Pillow')
 class EvidenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_optional_intent_is_recorded_in_the_call_but_never_sent_to_motor(self):
+        request = cmd('close', 0)
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as tmp:
+                upstream = SimpleNamespace(list_tools=AsyncMock(return_value=types.ListToolsResult(
+                    tools=[types.Tool(**s) for s in tool_specs('basic-skills')])),
+                    call_tool=AsyncMock(side_effect=[packet(0), packet(1)]))
+                server = await create_server(upstream, dict(mode='evidence', state=str(Path(tmp)/'state.json'),
+                                                            action_intent=enabled))
+                catalog = {t.name: t.inputSchema for t in await server.list_tools()}
+                self.assertEqual('intended_effect' in catalog['act']['required'], enabled)
+                self.assertNotIn('intended_effect', catalog['look']['properties'])
+                await server.call_tool('initialize', {})
+                args = dict(request)
+                if enabled:
+                    args['intended_effect'] = 'Close the closet so I can leave.'
+                result = await server.call_tool('act', args)
+                upstream.call_tool.assert_awaited_with('act', request)
+                self.assertNotIn('Close the closet', str(result))
+
     def test_base_turn_range_is_visible_in_tool_text_and_rejected_request(self):
         spec = next(tool for tool in tool_specs('basic-skills') if tool['name'] == 'look')
         yaw = spec['inputSchema']['properties']['yaw_degrees']
