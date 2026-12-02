@@ -295,6 +295,8 @@ def main(argv=None, *, allow_client=False):
                    help='Opt-in native-history forks for an unavailable sticky route; retains the same live robot episode')
     args = p.parse_args(argv)
     client = getattr(args, 'client', 'codex')
+    if args.environment == 'minecraft' and client == 'codex' and args.model_provider_profile is None:
+        args.model_provider_profile = 'yyf'
     if client == 'codex' and args.reasoning_effort is None:args.reasoning_effort='low'
     adapter = get_adapter(client)
     if probing:

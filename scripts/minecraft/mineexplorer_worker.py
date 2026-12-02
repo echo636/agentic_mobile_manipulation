@@ -22,14 +22,15 @@ LIMIT = 1800  # Published evaluator default, counted in native environment steps
 
 
 class Game:
-    def __init__(self, metadata, output):
+    def __init__(self, metadata, output, seed=0):
         self.output = output
+        self.seed = seed
         self.checker = MilestoneChecker.from_metadata(str(metadata))
         scene = json.loads(metadata.read_text())
         self.goal = scene['task_text']
         commands = ['/gamerule sendCommandFeedback false', *scene['commands']]
         self.env = MinecraftSim(action_type='env',obs_size=[128,128],render_size=[640,360],
-                                seed=0,callbacks=[CommandsCallback(commands)])
+                                seed=seed,callbacks=[CommandsCallback(commands)])
         self.closed = False
         self.steps = self.revision = 0
         self.completed = {}
@@ -107,7 +108,7 @@ class Game:
                     terminal=self.done or self.steps >= LIMIT)
 
     def save(self,status):
-        record=dict(status=status,case=self.output.name,pid=os.getpid(),host=os.uname().nodename,steps=self.steps,
+        record=dict(status=status,case=self.output.name,seed=self.seed,pid=os.getpid(),host=os.uname().nodename,steps=self.steps,
                     admitted_calls=self.revision,missing_evidence=sorted(self.trackable-self.coverage),
                     slot_inventory=self.slot_inventory, mapped_location_stats=self.mapped_location_stats,trackable=sorted(self.trackable),completed=self.completed,
                     presatisfied=sorted(self.baseline),engine_info_keys=sorted(self.info),elapsed_s=time.time()-self.started)
@@ -155,7 +156,7 @@ class Game:
 
 def start_game(args):
     if not args.hide_chat_overlay:
-        return Game(args.metadata, args.output)
+        return Game(args.metadata, args.output, args.seed)
 
     from minestudio.simulator.minerl.env.malmo import InstanceManager
 
@@ -170,7 +171,7 @@ def start_game(args):
         path.write_text('\n'.join([*options, 'chatVisibility:0', 'chatScale:0.0']) + '\n')
         InstanceManager.RUNTIME_DIR = runtime
         try:
-            return Game(args.metadata, args.output)
+            return Game(args.metadata, args.output, args.seed)
         finally:
             InstanceManager.RUNTIME_DIR = original
 
@@ -194,6 +195,7 @@ def main(args):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     for key in ('metadata','output','socket'):parser.add_argument('--'+key,type=Path,required=True)
+    parser.add_argument('--seed', type=int, default=0, help='MineStudio environment seed')
     parser.add_argument('--hide-chat-overlay', action='store_true',
                         help='Hide chat pixels while keeping the published setup commands active')
     args=parser.parse_args()
