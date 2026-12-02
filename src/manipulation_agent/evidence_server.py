@@ -15,6 +15,7 @@ import tempfile
 from mcp import types
 from PIL import Image
 
+from .agent.navigation_memory import NavigationMemory, NAVIGATION_MEMORY_TOOLS
 from .agent.navigation_progress import panorama, public_progress, update_progress
 from .tools.feedback_help import feedback_tool_description
 from .agent.action_evidence import EvidenceMemory, INSPECT_TOOL, digest, sample, valid_point
@@ -178,11 +179,12 @@ from .agent.revisit_memory import RevisitMemory
 
 class Feedback:
     def __init__(self, mode, path=None, *, revisit_memory=False, automatic_visual_history=False, jpeg_selection_images=False, reopen_reference=False, placement_history=False,
-                 retain_release_selections=False, earlier_close_views=False, immediate_access_views=False, navigation_progress=False, compare_route_observations=False):
+                 retain_release_selections=False, earlier_close_views=False, immediate_access_views=False, navigation_progress=False, compare_route_observations=False, navigation_memory=False):
         if mode not in ('sensor_only', 'evidence'):
             raise ValueError('Unknown action feedback mode')
         self.navigation_progress = navigation_progress and mode == "evidence"
         self.nav_state = None
+        self.places = NavigationMemory() if navigation_memory and mode == 'evidence' else None
         self.enabled = mode == 'evidence'
         self.visits = RevisitMemory() if self.enabled and revisit_memory else None
         self.observed_route = None
@@ -213,6 +215,8 @@ class Feedback:
             state = json.loads(self.path.read_text())
             if self.navigation_progress:
                 self.nav_state = state.get('navigation_progress')
+            if self.places is not None:
+                self.places = NavigationMemory(state.get('navigation_memory'))
             self.observation = state['observation']
             if self.observed_route is not None:
                 self.observed_route.state = state.get('observed_route', {})
@@ -237,6 +241,8 @@ class Feedback:
             with os.fdopen(fd, 'w') as out:
                 state = dict(observation=self.observation, current=list(self.current.values()),
                              memory=self.memory.state(), elapsed_robot_seconds=self.elapsed_robot_seconds)
+                if self.places is not None:
+                    state['navigation_memory'] = self.places.state
                 if self.observed_route is not None and self.observed_route.state:
                     state['observed_route'] = self.observed_route.state
                 if self.nav_state:
@@ -313,6 +319,8 @@ class Feedback:
                            inspection=crop, placement_revision=args['revision'])
 
     def clear_observation(self):
+        if self.places is not None:
+            self.places.disconnect()
         if self.observed_route is not None:
             self.observed_route.reset()
         if self.visits is not None:
@@ -418,6 +426,8 @@ class Feedback:
                 self.last_close = None
                 if self.placements is not None:
                     self.placements = PlacementHistory(self.path)
+        if self.places is not None and obs != self.observation:
+            self.places.observe(name, args, body['ok'], self.current, current, rev)
         self.memory.observation(hand)
         # A crop or replay of this packet has the same sensor timestamp. Never
         # carry a reading onto a new revision or a different set of camera frames.
@@ -459,6 +469,8 @@ async def create_server(session, config):
         raise ValueError('Feedback requires a minimal or basic-skills robot endpoint')
     if config['mode'] == 'evidence':
         catalog.append(types.Tool(**INSPECT_TOOL))
+        if config.get('navigation_memory'):
+            catalog.extend(types.Tool(**spec) for spec in NAVIGATION_MEMORY_TOOLS)
     class Arguments(ArgModelBase):
         model_config = ConfigDict(extra='allow')
         def model_dump_one_level(self):
@@ -481,7 +493,8 @@ async def create_server(session, config):
                                earlier_close_views=config.get('earlier_close_views', False),
                                immediate_access_views=config.get('immediate_access_views', False),
                                navigation_progress=config.get('navigation_progress', False),
-                               compare_route_observations=config.get('compare_route_observations', False))
+                               compare_route_observations=config.get('compare_route_observations', False),
+                               navigation_memory=config.get('navigation_memory', False))
 
     def wrap(name):
         async def invoke(**args):
@@ -498,6 +511,14 @@ async def create_server(session, config):
                 upstream = await session.call_tool(name, args)
                 return Feedback(config['mode']).receive(name, args, upstream)
             async with locked_feedback() as feedback:
+                if name == 'remember_place':
+                    result = feedback.places.remember(args)
+                    if result['ok']:
+                        feedback.persist()
+                    return reply(result, error=not result['ok'])
+                if name == 'recall_place':
+                    result = feedback.places.recall(args)
+                    return reply(result, error=not result['ok'])
                 if name == 'inspect_target':
                     return feedback.inspect(args)
                 try:
