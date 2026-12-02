@@ -1,6 +1,9 @@
 """Tool discovery for the strict RGB feedback proxy."""
 
 
+from .navigation_help import NAVIGATION_CONTRACT, NAVIGATION_TARGET
+
+
 def feedback_tool_description(tool, *, controller_feedback=False):
     """Describe the observations delivered by this proxy for the upstream motor."""
     description = tool.description or ''
@@ -12,6 +15,8 @@ def feedback_tool_description(tool, *, controller_feedback=False):
             lines[index] = ('Gripper occupancy is available only when supplied by a gripper sensor. '
                             'Use the pickup image and current views when occupancy is unavailable.')
         else:
+            if NAVIGATION_CONTRACT not in line:
+                line = line.replace(NAVIGATION_TARGET, NAVIGATION_TARGET + ' ' + NAVIGATION_CONTRACT)
             line = line.replace('open/close require an empty hand.',
                                 'open/close require an empty hand. Selecting a movable door or its handle '
                                 'can open one panel. Inspect the interior exposed by that action.')

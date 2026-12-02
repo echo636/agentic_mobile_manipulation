@@ -215,6 +215,7 @@ class PlannerContracts(unittest.IsolatedAsyncioTestCase):
                 'active': 'b', 'progress': 'Carry the loaded tray.'})
             before = json.loads(json.dumps(planner.plan))
             self.assertEqual(before['memory'], ['Cups and tray observed on the kitchen counter.'])
+            self.assertEqual(before['memory_written_at_revision'], 0)
             read = await server.call_tool('read_plan', {})
             self.assertEqual(json.loads(read[0].text)['plan'], before)
             self.assertEqual(planner.plan, before)
@@ -411,6 +412,7 @@ class PlannerContracts(unittest.IsolatedAsyncioTestCase):
             planner.consult('A cup has fallen; loading needs repair.')
             context = json.loads(calls[-1]['input'][0]['content'][0]['text'])
             self.assertEqual(context['earlier_feedback_omitted'], 2)
+            self.assertEqual(context['previous_plan']['memory_written_at_revision'], 0)
             self.assertEqual(context['previous_plan']['execution']['completed']['a']['revision'], 1)
             self.assertTrue(all(row['actor_selected_work'] == 'b' for row in context['recent_action_feedback']))
             # Returned graph reopens a; b is no longer ready and needs reselection.

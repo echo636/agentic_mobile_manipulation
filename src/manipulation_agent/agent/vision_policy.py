@@ -5,14 +5,10 @@ from ..contracts import FINISH_INSTRUCTION
 from .policies import ResponsesPolicy
 from .agent_loop import LoopConfig, VisualToolLoop
 
-MINIMAL_PROMPT = '''Complete the user's task using only the robot's RGB images, feedback and manipulation tools.
-Start with initialize({}) and inspect the front, back, left and right views. Targets can be selected from any current view without turning first.
-For act, use the current revision and target={image_ref: current image reference, point: [x,y]}. Coordinates run from 0 to 1, left to right and top to bottom. Select a visible part of the intended object. Use navigate_to for travel and exploration.
-Inspect the returned images and feedback after each action. A failed action may still have moved or released something; reselect from the new images before trying again.
-Use wait to let cooking or other timed processes progress. release and wait take target=null; leave unused optional arguments null.
+MINIMAL_PROMPT = '''Complete the task using the robot's cameras, sensors and tools. Start with initialize({}). Choose targets in the latest labeled views. An attempted action can change the scene even when it fails.
 ''' + FINISH_INSTRUCTION + '\n'
 BASIC_SKILL_INSTRUCTION = '''
-After initialize, read visual-manipulation/SKILL.md through list_skills/read_skill. Read visual-exploration, pick-and-place and failure-recovery as needed, and visual-manipulation/references/material-actions.md before cutting or transferring material. Reread a resource only if it is no longer in context.
+Read visual-manipulation/SKILL.md using read_skill. It lists the skills for individual operations.
 '''
 BASIC_SKILLS_PROMPT = MINIMAL_PROMPT + BASIC_SKILL_INSTRUCTION
 GOAL_TREE_PROMPT = BASIC_SKILLS_PROMPT + '''

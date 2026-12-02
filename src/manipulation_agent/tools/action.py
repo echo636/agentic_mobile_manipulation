@@ -1,4 +1,5 @@
 from .base import register
+from .navigation_help import NAVIGATION_CONTRACT, NAVIGATION_TARGET
 from ..contracts import object_schema, INT, SkillError
 from ..executors.primitives import PRIMITIVES
 
@@ -6,8 +7,8 @@ VISUAL_TARGET = object_schema({"image_ref": {"type":"string"}, "point": {
     "type":"array", "minItems":2, "maxItems":2, "items":{"type":"number","minimum":0,"maximum":1}}})
 VISUAL_TARGET["type"] = ["object", "null"]
 
-@register("act", """Perform one action on a visible target in the latest RGB. Select its image_ref and normalized [x,y]: x runs left to right, y top to bottom. Use the current revision and null for unused options.
-Request manipulation directly when the target is visible; the robot can approach it if needed. navigate_to selects a floor destination or an object to approach. Grasping a container carries its supported contents too. open/close require an empty hand. You can toggle a held object; toggling another object requires an empty hand.
+@register("act", f"""Perform one action on a visible target in the latest RGB. Select its image_ref and normalized [x,y]: x runs left to right, y top to bottom. Use the current revision and null for unused options.
+Request manipulation directly when the target is visible; the robot can approach it if needed. {NAVIGATION_TARGET} {NAVIGATION_CONTRACT} Grasping a container carries its supported contents too. open/close require an empty hand. You can toggle a held object; toggling another object requires an empty hand.
 Read hand.state when supplied. An empty or holding reading reports occupancy. An unavailable reading leaves occupancy unknown. If hand.grasp_source is present, it refers to an earlier grasp selection. Identify the item from camera observations. A held item can be outside the current views.
 place_inside selects the receiving container; place_on_top its support surface; place_under the fixture to go under; place_next_to the reference object. attach joins the held item to a compatible mount; hang does the same for a nail, hook or hanger. fold requires empty hands and cloth resting on a surface.
 wipe/sweep/vacuum/spray/spread/soak/cut require a compatible held tool. Select the surface to treat, the fluid source for soak, or the object to cut.

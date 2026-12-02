@@ -18,12 +18,12 @@ INSPECT_TOOL = {
     'annotations': {'readOnlyHint': True, 'destructiveHint': False, 'openWorldHint': False},
 }
 
-SENSOR_INSTRUCTION = """
-A returned action means the request was processed. Use current RGB to judge which object changed, what was released where, and the resulting material state. The hand signal, when available, reports occupancy.
-"""
-EVIDENCE_INSTRUCTION = """
-Ordinary replies show the front, back, left and right camera views. You may magnify a point in any current view with inspect_target or retrieve an earlier robot image by reference. The base can reposition during manipulation.
-"""
+SENSOR_INSTRUCTION = '''
+An action receipt reports controller activity. Judge the physical outcome from the available observations.
+'''
+EVIDENCE_INSTRUCTION = '''
+inspect_target magnifies a current view. The base can reposition during manipulation.
+'''
 RELEASE = {'release', 'place_inside', 'place_on_top', 'place_next_to', 'place_under', 'attach', 'hang'}
 PROCESS = {'cut', 'wipe', 'sweep', 'spray', 'spread', 'soak', 'vacuum', 'pour', 'scoop', 'fold'}
 

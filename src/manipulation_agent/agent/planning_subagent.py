@@ -16,17 +16,12 @@ from ..observations.boundary import labeled_rgb_images
 from ..records import JsonlAppend, now, write_json
 
 ACTOR_INSTRUCTION = '''
-After initialize, use plan_task for a remaining-work DAG, then update_plan to select the work you will execute. Follow the current DAG. You may edit its work or dependencies in update_plan and select the next node in that same call; explain the observation or efficiency reason in progress. Preserve all unfinished requirements when combining or replacing nodes. Change the plan before changing work, rather than silently departing from it. Carry out the selected work using current RGB and manipulation skills; ordinary local corrections belong to that work and need no graph edit. At a work boundary, report completed node ids with brief observed evidence and select the next ready node. These updates do not call the planner. Use plan_task again when a different method needs broader planning. Make the selected segment and completion evidence specific about required quantities and forms; report partial work as partial. Switch the selected node when the work changes. Update memory with concise observed locations, inspected storage and uncertainties when useful. Before finish, reconcile the remaining work; tool success alone does not complete a work node.
+After initialize, use plan_task for a remaining-work DAG, then update_plan to select the work you will execute. Use update_plan to record evidence, select the next ready node, or revise work when observations change. Keep all outstanding task requirements; prerequisites express what must happen first. These updates do not call the planner. Ask for a new plan when the overall approach needs to change.
 '''
 
-PLANNER_INSTRUCTION = '''Plan efficient robot work from the user's task, RGB observations and public action feedback.
-Return one DAG of remaining work with observable outcomes, and select the next coherent work segment. Cover the whole remaining task coarsely; detail only near-term work. Keep uncertain identities, locations and results uncertain. Discover missing facts when needed without making unrelated work wait.
-Write each work entry as one short sentence naming the work and observable result, preserving required quantities and forms; leave atomic-tool procedures to the actor.
-Compare feasible ways to achieve the same results, including changing work order, combining work, reusing tools or setup, carrying groups and doing useful work during timed processes. Account for extra handling and likely recovery, not just travel. Choose one practical arrangement; do not output candidate debates or invented numerical costs.
-Edges are necessary prerequisites, not a preferred sequence. Do not make locally feasible work depend on locating or preparing unrelated supplies; group near-term work that shares tools or a location. Preserve unaffected unfinished work when revising and remove completed work. Use stable node ids. Keep a concise memory of useful discoveries across plans: last observed object locations, inspected storage and important completed changes. Preserve their uncertainty, update contradicted facts, and do not treat an object outside the current view as never located.
-The previous plan includes the actor's local edits, selected work and completion evidence, not verified world truth. Preserve useful edits and their rationale; use RGB and feedback to reopen contradicted completed work under its existing id. Select a next segment the actor can carry out before reporting its results.
-Return concise JSON: nodes[{id, work, after}], next (an ordered list of node ids for the next segment), memory (short factual notes). When nothing remains, nodes and next are empty. You advise; the actor selects pixels and executes. Do not claim success from a plan or an unverified actor belief.
-'''
+PLANNER_INSTRUCTION = '''Plan remaining work from the task, current observations and reported progress. Use one short observable outcome per node, with the required quantities and relations. Keep node IDs stable when revising. An edge means the later work actually requires the earlier result. Compare feasible orders, shared trips or carriers, and work the robot can do while a process runs. Include handling costs and return trips. The actor chooses individual actions.
+Use recent observations and completed-work evidence to update earlier notes. Mark uncertain locations or outcomes as uncertain. Return nodes, next (a feasible ordered segment), and memory (concise observations worth retaining). When finished, return empty nodes and next.'''
+
 
 PLAN_SCHEMA = {
     'type': 'object', 'additionalProperties': False,
@@ -305,6 +300,8 @@ class PlanningSubagent:
             'execution': {'active': active,
                           'completed': evidence, 'progress': progress,
                           'basis': 'actor_reported_not_independently_verified'}}
+        if memory is not None:
+            plan['memory_written_at_revision'] = revision
         if self.retain_work_dependencies:
             plan['execution']['satisfied_dependencies'] = saved_edges
         if self.advisor_continuation:
@@ -501,6 +498,7 @@ class PlanningSubagent:
                 return {'ok': False, 'status': 'superseded',
                         'message': 'Your saved DAG changed during consultation. Continue with your current DAG.'}
             plan = parse_plan(response)
+            plan['memory_written_at_revision'] = ticket.revision
             if self.plan_trip_handoffs:
                 trip_handoff.install(plan)
             if self.advisor_continuation:

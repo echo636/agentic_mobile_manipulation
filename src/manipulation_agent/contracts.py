@@ -55,13 +55,9 @@ INT = {"type": "integer", "minimum": 0}
 NULL_STRING = {"type": ["string", "null"]}
 
 FINISH_INSTRUCTION = (
-    "Use finish with achieved after verifying the requested objects, quantities, locations and states. "
-    "If a step is blocked or its result is uncertain, try a feasible recovery or continue independent unfinished work. "
-    "Use blocked only when an observed obstacle leaves no feasible way to advance any remaining work. "
-    "Describe the obstacle and why it prevents further progress. "
-    "Use aborted only if the user explicitly stops the task or the runtime reports an interruption that prevents further action. "
-    "Treat a time or action limit as reached only when the runtime reports it. "
-    "Wait for closed=true before your final message."
+    "Use finish(achieved) when observations support all requested results. If work remains, pursue a feasible next step. "
+    "Use blocked when an observed obstacle prevents all remaining work; give the reason. "
+    "Use aborted for a user stop or a runtime interruption. Wait for closed=true before the final message."
 )
 
 
