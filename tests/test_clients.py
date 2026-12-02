@@ -300,7 +300,7 @@ wire_api = "responses"
                         self.assertIn('system_prompt_path: ./system.md',
                                       (prepared.cwd / 'agent.yaml').read_text())
                     self.assertEqual(actual, instructions)
-                    self.assertIn('First call initialize({})', actual)
+                    self.assertIn('initialize({})', actual)
 
     def test_default_prompts_and_skills_do_not_require_hidden_observation_tools(self):
         hidden_tools = r'\b(?:observe|start_observation|get_observation|cancel_observation)\b'
@@ -308,9 +308,12 @@ wire_api = "responses"
             with self.subTest(profile=profile):
                 instructions = system_prompt(profile)
                 self.assertNotRegex(instructions, hidden_tools)
-                self.assertIn('four views returned by act/look', instructions)
-                self.assertIn('No additional observation call is required before finish.', instructions)
-                self.assertIn('wait_seconds', instructions)
+                catalog = {tool['name']: tool for tool in tool_specs(profile)}
+                self.assertIn('latest labeled views', instructions)
+                self.assertIn('finish tool', instructions)
+                self.assertIn('closed=true', catalog['finish']['description'])
+                self.assertIn('wait_seconds', catalog['act']['inputSchema']['properties'])
+                self.assertNotIn(catalog['finish']['description'], instructions)
         skill_root = Path(__file__).resolve().parents[1] / 'skills'
         for resource in sorted(skill_root.glob('*/SKILL.md')) + sorted(skill_root.glob('*/references/*.md')):
             with self.subTest(resource=resource.relative_to(skill_root)):
