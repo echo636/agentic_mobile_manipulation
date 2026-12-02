@@ -9,6 +9,8 @@ import subprocess
 import sys
 from uuid import uuid4
 
+from advisor_ordering import OrderedRequest
+
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp import FastMCP
@@ -51,6 +53,8 @@ def worker(path):
     path.unlink()
     folder = path.parent
     request = CodexPlannerRequest(output=folder, provider=data['provider'], gateway=data['gateway'])
+    if data.get('advisor_ordering'):
+        request = OrderedRequest(request, data['advisor_ordering'], folder)
     planner = PlanningSubagent(instruction=data['instruction'], model=data['model'], effort=data['effort'],
                                capabilities=data['capabilities'], request=request, output=folder)
     try:
@@ -133,7 +137,7 @@ class BackgroundAdvice:
         folder.mkdir(parents=True)
         path = folder/'snapshot.json'
         snap = {k:self.config[k] for k in ('model','effort','instruction','provider','gateway')}
-        snap.update(progress=progress, capabilities=live.capabilities, observation=live.observation,
+        snap.update(advisor_ordering=self.config.get('advisor_ordering'), progress=progress, capabilities=live.capabilities, observation=live.observation,
                     images=[part.model_dump(mode='json') for part in live.images], labels=live.labeled_frames,
                     hand=live.hand, feedback=list(live.feedback), feedback_count=live.feedback_count,
                     action_seconds=live.action_seconds, elapsed_robot_seconds=live.elapsed_robot_seconds,

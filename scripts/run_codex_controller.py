@@ -233,6 +233,8 @@ def main(argv=None, *, allow_client=False):
     p.add_argument("--mineexplorer", action="store_true", help="Use the MineExplorer raw player interface")
     p.add_argument("--plancraft", action="store_true", help="Use the published crafting GUI and its native actions")
     p.add_argument("--minecraft-front", action="store_true")
+    p.add_argument("--advisor-ordering", choices=("model", "solver"),
+                   help="Use the cost-annotated visual DAG and select its ordering source")
     p.add_argument("--async-planner", action="store_true", help="Run the Minecraft advisor in the background")
     p.add_argument("--planner-release", type=Path, help="Extracted, frozen independent DAG advisor release")
     p.add_argument("--environment",choices=("robot","minecraft"),default="robot")
@@ -333,6 +335,8 @@ def main(argv=None, *, allow_client=False):
         p.error('Select one benchmark environment')
     if (args.plancraft or args.mineexplorer) and (args.environment != 'minecraft' or not args.minecraft_front):
         p.error('The benchmark needs the Minecraft visual actor')
+    if args.advisor_ordering and not args.async_planner:
+        p.error('--advisor-ordering requires --async-planner')
     if args.async_planner and not args.planner_release:
         p.error("--async-planner requires --planner-release")
     if args.planner_release and not (args.environment == 'minecraft' and args.minecraft_front and
@@ -406,6 +410,8 @@ def main(argv=None, *, allow_client=False):
             upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json),
             output=str((args.output / 'planner').resolve()))
         planner_path = (args.output / 'planner_config.json').resolve()
+        if args.advisor_ordering:
+            planner_config['advisor_ordering'] = args.advisor_ordering
         write_json(planner_path, planner_config)
         args.mcp_command = args.planner_python
         args.mcp_args_json = json.dumps(['-m', 'manipulation_agent.planner_server', '--config', str(planner_path)])
