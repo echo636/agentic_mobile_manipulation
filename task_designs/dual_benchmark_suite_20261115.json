@@ -605,7 +605,7 @@
         "instance_id": "blind_cabinet_exact_restock_unlock_seed0_r1",
         "chinese_name": "闭柜未知存货精确配平与走廊压盖工具箱多跳解锁（0 秒等待新任务）",
         "repo_task_json": "task_designs/scheduling_v1/blind_cabinet_exact_restock_unlock/task.json",
-        "task_sha256": "23f559b2afd1a2a8eb15f373423e59a716219d53236dc83a7f6cdf8456291c31",
+        "task_sha256": "0a16c7b9df919f1acb7be0857edf09a1158e2241c9c9e7298665668f6e0ddc0e",
         "scene_sha256": "9f7ea072112535353eb75fe9cf31b6f641325fcd06cd662ae6d164a85e400402",
         "external_scene_dir": "/mnt/data/home/sunyujie/robot_manipulation/experiments/route_ab_team_20261115/inputs/blind_cabinet_exact_restock_unlock",
         "remote_scene_dir": "/data/zx/sunyujie/robot_manipulation/experiments/route_ab_team_20261115/inputs/blind_cabinet_exact_restock_unlock",
