@@ -9,7 +9,9 @@ GUIDANCE = (
     "Review the evidence for the currently selected work. Describe what is visible at each time, "
     "using landmarks to distinguish similar targets and locations within them. Account for actions "
     "between the observations. Identify what can be verified, what remains unresolved, and one "
-    "feasible next action that would resolve it. Keep the review brief."
+    "feasible next action that would resolve it. Keep the review brief. When the suggested action "
+    "selects a point, identify the current camera image_ref and normalized [x,y] on the specific "
+    "visible part to select. If that part is out of view, say what would bring it into view."
 )
 FIELDS = ('earlier', 'current', 'uncertainty', 'suggested_action')
 SCHEMA = {'type': 'object', 'additionalProperties': False,
