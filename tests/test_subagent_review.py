@@ -227,6 +227,29 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
         self.assertIn('revision 1', packet[1]['text'])
         self.assertNotIn('private-A', json.dumps(packet))
 
+    def test_alternating_navigation_survives_camera_yaw_and_resets_after_a_work_change(self):
+        from manipulation_agent.agent.navigation_review import NavigationReview, VIEWS
+
+        with tempfile.TemporaryDirectory() as tmp:
+            planner = SimpleNamespace(output=Path(tmp), plan={'execution': {'active': 'visit'}})
+            review = NavigationReview(planner, history=True)
+            def sample(n):
+                # Each return to a place faces a different quarter of the panorama.
+                return {'signatures': {v: [100 * (n % 2) + 24 * ((i + n // 2) % 4) + x % 16
+                                           for x in range(256)] for i, v in enumerate(VIEWS)}}
+            state = {}
+            for rev in range(1, 5):
+                state, claim = review.repeated_views(state, rev, sample(rev))
+                self.assertIsNone(claim)
+            before = dict(state)
+            state, claim = review.repeated_views(state, 5, sample(5))
+            self.assertEqual(claim[0], [3, 5])
+            self.assertTrue(claim[1]['alternating'])
+            self.assertIsNone(review.repeated_views(state, 6, sample(6))[1])
+            planner.plan['execution']['active'] = 'return'
+            self.assertIsNone(review.repeated_views(before, 5, sample(5))[1])
+            self.assertIsNone(review.repeated_views(before, 6, sample(6))[1])
+
     async def test_rising_edge_adds_one_tool_free_review_and_no_robot_action(self):
         calls, _, advice=await self.replay(True)
         self.assertEqual(advice,[4])

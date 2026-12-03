@@ -4,8 +4,9 @@ import base64
 import fcntl
 import io
 import json
+import math
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
 
 from ..records import write_json
 from .action_evidence import distance, signature
@@ -16,6 +17,27 @@ VIEWS = ('front', 'right', 'back', 'left')
 GUIDANCE = """Review the actor's recent navigation attempts against its selected work. The four camera views have remained similar across several requests. Compare the earlier and current images. Consider all four current views for an intermediate viewpoint that would reveal a different approach to the work. If you suggest moving the base, give one current image_ref and a normalized [x,y] on visibly exposed floor, and describe what should become visible from there. If the images do not support such a target, suggest an observation that would resolve the uncertainty. Treat the actor's description of its location and intended destination as hypotheses. You have the same robot observations as the actor and cannot move it or edit its plan."""
 HISTORY_GUIDANCE = GUIDANCE.replace('have remained similar across several requests',
                                     'resemble earlier views during the same work')
+
+
+def panorama(signatures):
+    """Resample the four 16-pixel pinhole views at uniform yaw, ignoring sky and chassis."""
+    cols = [round(7.5 + 8 * math.tan(math.radians((i + .5) * 90 / 16 - 45))) for i in range(16)]
+    pixels = bytes(signatures[view][16 * y + x]
+                   for y in range(3, 13) for view in VIEWS for x in cols)
+    return Image.frombytes('L', (64, 10), pixels)
+
+
+def aligned_difference(current, earlier):
+    """Choose one shared yaw for all four views by minimizing the worst sector's error."""
+    best_peak = float('inf')
+    best_mean = 0.
+    for yaw in range(current.width):
+        diff = ImageChops.difference(current, ImageChops.offset(earlier, -yaw, 0))
+        totals = [sum(diff.crop((x, 0, x + 16, 10)).tobytes()) for x in range(0, 64, 16)]
+        if max(totals) < best_peak:
+            best_peak = max(totals)
+            best_mean = sum(totals) / (64 * 10)
+    return best_mean
 
 
 class NavigationReview:
@@ -36,14 +58,23 @@ class NavigationReview:
         earlier = old.get('samples', [])[-7:] if continuing else []
         current = {'revision': revision, **sample}
         state.update(work=work, samples=[*earlier, current])
-        if len(earlier) < 3:
+        if len(earlier) < 2:
             return state, None
         matches = [row for row in earlier if all(
             distance(row['signatures'][view], sample['signatures'][view]) <= 8 for view in VIEWS)]
-        if len(matches) < 2:
-            return state, None
-        revisions = [row['revision'] for row in matches] + [revision]
-        return {'last': revision, 'work': work, 'reviewed': True}, (revisions, matches[0])
+        reviewed = {'last': revision, 'work': work, 'reviewed': True}
+        if len(earlier) >= 3 and len(matches) >= 2:
+            return reviewed, ([row['revision'] for row in matches] + [revision], matches[0])
+
+        current_view = panorama(sample['signatures'])
+        adjacent = aligned_difference(current_view, panorama(earlier[-1]['signatures']))
+        returned = aligned_difference(current_view, panorama(earlier[-2]['signatures']))
+        if adjacent >= 12 and returned < .55 * adjacent:
+            state['alternating'] = old.get('alternating', 0) + 1
+            if state['alternating'] >= 3:
+                anchor = earlier[-2]
+                return reviewed, ([anchor['revision'], revision], {**anchor, 'alternating': True})
+        return state, None
 
     def sample(self, observation):
         frames = observation['images']
@@ -108,8 +139,11 @@ class NavigationReview:
                     f'Earlier robot RGB after navigation, revision {first}. Left to right: front, right, back, left.'},
                    {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + anchor['strip'],
                     'detail': 'original'}]
+        evidence = {'similar_navigation_revisions': revisions, 'earlier_rgb_sha256': anchor['images']}
+        if anchor.get('alternating'):
+            evidence['visual_pattern'] = (
+                'On three successive moves the surrounding views resembled two moves ago more than '
+                'one move ago after aligning camera headings. Check whether the return serves the current work.')
         return AccessReview(self.planner).advise(
-            body, evidence={'similar_navigation_revisions': revisions,
-                            'earlier_rgb_sha256': anchor['images']},
-            earlier_images=earlier, guidance=HISTORY_GUIDANCE if self.history else GUIDANCE,
-            event='navigation_review')
+            body, evidence=evidence, earlier_images=earlier,
+            guidance=HISTORY_GUIDANCE if self.history else GUIDANCE, event='navigation_review')
