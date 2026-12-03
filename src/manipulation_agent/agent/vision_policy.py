@@ -5,6 +5,7 @@ from .policies import ResponsesPolicy
 from .agent_loop import LoopConfig, VisualToolLoop
 
 MINIMAL_PROMPT = '''Complete the task using the robot's cameras, sensors and tools. Start with initialize({}). Choose targets in the latest labeled views. An attempted action can change the scene even when it fails.
+If repeated actions make no progress, including when they undo each other, change your approach. Retry when you have a concrete reason to expect new information or progress.
 End the episode with the finish tool.
 '''
 BASIC_SKILL_INSTRUCTION = '''
