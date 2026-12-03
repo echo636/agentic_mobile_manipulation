@@ -104,6 +104,13 @@ def similar_action_views(previous, current, selection):
     return True
 
 
+def access_sample(primitive, frame, point, revision):
+    rgb = load_rgb(frame)
+    area, _, _ = crop_at(rgb, point, side=256)
+    return dict(primitive=primitive, view=frame['view'], point=point, revision=revision,
+                scene=signature(rgb), area=signature(area))
+
+
 def repeated_access(history):
     if len(history) < 4:
         return False
@@ -241,10 +248,8 @@ class EvidenceMemory:
             while self.access and revision - self.access[0]['revision'] > 12:
                 self.access.popleft()
         if row and primitive in {'open', 'close'}:
-            rgb = load_rgb(src)
-            area, _, _ = crop_at(rgb, row['point'], side=256)
-            entry = dict(primitive=primitive, view=row['view'], point=row['point'],
-                         revision=revision, scene=signature(rgb), area=signature(area), selection=row)
+            entry = access_sample(primitive, src, row['point'], revision)
+            entry['selection'] = row
             if self.immediate_access_views:
                 after = next(f for f in current if f['view'] == src['view'])
                 self.access_before = {

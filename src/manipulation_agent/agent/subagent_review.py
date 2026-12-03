@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .action_outcome import accepted
+from collections import deque
 import fcntl
 import hashlib
 import json
@@ -55,7 +56,10 @@ class AccessReview:
         self.planner = planner
         self.state = planner.output / 'access_review_state.json'
 
-    def claim(self, name, arguments, body):
+        self.selections = deque(maxlen=4)
+        self.cycle_revisions = None
+
+    def claim(self, name, arguments, body, before=None):
         if name not in ('act', 'look') or not accepted(body):
             return False
         revision = (body.get('observation') or {}).get('revision')
@@ -64,10 +68,23 @@ class AccessReview:
                 or not body.get('evidence_id')):
             return False
         signal = (body.get('visual_evidence') or {}).get('repeated_access') or {}
-        # The evidence wrapper supplies the four pre-action RGB revisions only
-        # after both command phases have matched again in the selected view.
-        cycling = (name == 'act' and arguments.get('primitive') in ('open', 'close')
-                   and signal.get('revisions') == list(range(revision - 4, revision)))
+        expected = list(range(revision - 4, revision))
+        access = name == 'act' and arguments.get('primitive') in ('open', 'close')
+        detected = signal.get('revisions')
+        if access and before and before[0] and before[0].get('revision') == previous:
+            from .action_evidence import access_sample, repeated_access, valid_point
+            from .placement_photos import camera_frames
+            target = arguments.get('target') or {}
+            frame = next(((meta, photo) for meta, photo in camera_frames(*before).values()
+                          if meta['image_ref'] == target.get('image_ref')), None)
+            if frame and valid_point(target.get('point')):
+                meta, photo = frame
+                self.selections.append(access_sample(arguments['primitive'], {**meta, 'data': photo.data},
+                                                     target['point'], previous))
+                if [s['revision'] for s in self.selections] == expected and repeated_access(self.selections):
+                    detected = expected
+        cycling = access and detected == expected
+        self.cycle_revisions = expected if cycling else None
         with self.state.with_suffix('.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             state = json.loads(self.state.read_text()) if self.state.exists() else {}
@@ -91,7 +108,7 @@ class AccessReview:
                 {'tool': row['tool'], 'arguments': row['arguments']} for row in planner.feedback],
         }
         if evidence is None:
-            evidence = {'cycle_source_revisions': body['visual_evidence']['repeated_access']['revisions']}
+            evidence = {'cycle_source_revisions': self.cycle_revisions}
         context.update(evidence)
         if 'elapsed_robot_seconds' in body:
             context['elapsed_robot_seconds'] = body['elapsed_robot_seconds']

@@ -107,6 +107,7 @@ async def create_server(session, planner, *, review=None, navigation_review=None
                     background.note_motor_dispatch(name)
                 try:
                     result = await session.call_tool(name, arguments)
+                    previous_camera = (planner.observation, planner.images) if review else None
                     planner.observe(name, arguments, result)
                 except (Exception, asyncio.CancelledError) as exc:
                     if applied is None:
@@ -160,7 +161,7 @@ async def create_server(session, planner, *, review=None, navigation_review=None
                         result = result.model_copy(update={'content': [*result.content, *extra]})
                 if review and name in {'act', 'look'}:
                     body = json.loads(result.content[0].text)
-                    if review.claim(name, arguments, body):
+                    if review.claim(name, arguments, body, previous_camera):
                         advice = await asyncio.to_thread(review.advise, body)
                         if advice and (planner.observation or {}).get('revision') == advice['revision']:
                             result = result.model_copy(update={'content': [*result.content, types.TextContent(

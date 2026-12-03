@@ -129,7 +129,7 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(body['elapsed_robot_seconds'],(i+1)*2.5)
                 self.assertEqual(body['hand']['state'],'unavailable')
                 receipts.append(body)
-                if 'planner_observation_advice' in result.content[-1].text:
+                if any(p.type == 'text' and 'planner_observation_advice' in p.text for p in result.content):
                     advice.append(i+1)
             self.assertEqual(planner.plan,before)
             self.assertTrue(planner.selected_work_ready())
@@ -225,7 +225,7 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx['hand_sensor_reading'],'unavailable')
         self.assertEqual(ctx['elapsed_robot_seconds'],10)
         self.assertEqual(ctx['cycle_source_revisions'],[0,1,2,3])
-        self.assertEqual(sum(p['type']=='input_image' for p in calls[1]['input'][0]['content']),5)
+        self.assertEqual(sum(p['type']=='input_image' for p in calls[1]['input'][0]['content']),4)
 
     async def test_normal_dag_off_preserves_same_motor_and_rgb_evidence(self):
         off,baseline,advice=await self.replay(False)
