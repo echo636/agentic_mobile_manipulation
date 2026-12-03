@@ -43,8 +43,12 @@ def action_sequence(server, calls, receipts, trace, timings, motors, front_only=
         player = public.get("player", {})
         if key in admits:
             target = call["arguments"].get("target") or {}
-            if target.get("image_ref") and not any(im["image_ref"] == target["image_ref"] for im in before):
-                raise ValueError(f"Missing selected observation in step {admits[key]}")
+            ref = target.get("image_ref")
+            if ref and not any(im["image_ref"] == ref for im in before):
+                # A stale-reference rejection preserves the actual observation and the failed call.
+                error = public.get("error")
+                if public["ok"] or not isinstance(error, dict) or error.get("code") != "stale_image_ref":
+                    raise ValueError(f"Missing selected observation in step {admits[key]}")
             def complete(images):
                 labels = [im["view"] for im in images]
                 return labels == ["window"] or (labels == ["front"] if front_only else len(labels) == 4 and set(labels) == directions)
