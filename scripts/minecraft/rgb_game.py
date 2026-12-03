@@ -40,7 +40,10 @@ def main(args):
     world.mkdir()
     (work/'frames').mkdir()
     cases=[*json.loads((HERE/'cases.json').read_text()),HANDOFF_CONTROL,MCU_BEEF]
-    if args.case.startswith('dispatch_'):
+    if args.case.startswith('dispatch_priority_'):
+        from dispatch_orders import priority_dispatch
+        cases.append(priority_dispatch(args.case.removeprefix('dispatch_priority_')))
+    elif args.case.startswith('dispatch_'):
         from dispatch_orders import load_dispatch_cases
         cases.extend(load_dispatch_cases())
     case=next(c for c in cases if c['id']==args.case)

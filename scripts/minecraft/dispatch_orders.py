@@ -78,10 +78,34 @@ def load_dispatch_cases():
     return [compile_order(row) for row in json.loads(CATALOG.read_text())]
 
 
+def priority_dispatch(priority):
+    """Two matched worlds. The player learns the issued priority from the signal pillar."""
+    first = ["book", "paper"]
+    glass = ["book glass:2", "paper"]
+    iron = ["book", "paper iron_ingot:2"]
+    final = ["book glass:2", "paper iron_ingot:2"]
+    middle = {"red": glass, "blue": iron}[priority]
+    case = compile_order(dict(id="dispatch_priority_" + priority, title="Priority amendment",
+                              waves=[first, middle, final]))
+    # The public task and inventory are identical before the signal in both variants.
+    common, _ = case["instruction"].split("Wave 1.", 1)
+    case["instruction"] = common + (
+        "Wave 1. Redstone chest: one book. Lapis chest: one paper. "
+        "The provisional second dispatch adds two glass to redstone. "
+        "When wave 1 is accepted, the tall signal directly above the first progress block changes "
+        "from iron to either redstone or lapis. Redstone confirms the provisional dispatch; "
+        "lapis revises wave 2 to add two iron ingots to lapis instead. Keep the wave 1 cargo in place. "
+        "Wave 3. Redstone must contain the book and two glass; lapis the paper and two iron ingots."
+    )
+    case["signal_block"] = {"red": 152, "blue": 22}[priority]
+    return case
+
+
 def fixture_lua(case):
     def lua_counts(items):
         return "{" + ",".join(f"[{ITEMS[k]}]={v}" for k, v in items.items()) + "}"
     bays = BAYS[:len(case["waves"][0])]
-    return ("return { bays={" + ",".join("{%d,%d,%d}" % b[:3] for b in bays) +
+    signal = "signal=%d," % case["signal_block"] if "signal_block" in case else ""
+    return ("return { " + signal + "bays={" + ",".join("{%d,%d,%d}" % b[:3] for b in bays) +
             "}, stock={" + ",".join("{%d,%d}" % (ITEMS[k], v) for k, v in sorted(case["stock"].items())) +
             "}, waves={" + ",".join("{" + ",".join(lua_counts(b) for b in w) + "}" for w in case["waves"]) + "} }")

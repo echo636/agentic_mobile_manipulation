@@ -40,6 +40,9 @@ local function setup(player)
         block(w,x,80,13,61,2)
     end
     for index=1,#fixture.waves do block(w,14,80,index+2,173) end
+    if fixture.signal then
+        for y=81,83 do block(w,14,y,3,42) end
+    end
     player:GetInventory():Clear()
     player:TeleportToCoords(8.5,80,8.5)
     prepared = true
@@ -77,6 +80,9 @@ local function observe(w)
     if wave and matches(w, wave) then
         accepted = accepted+1
         block(w,14,80,accepted+2,41)
+        if accepted == 1 and fixture.signal then
+            for y=81,83 do block(w,14,y,3,fixture.signal) end
+        end
         LOG("MC_DISPATCH_ACCEPTED "..accepted.." "..w:GetWorldAge())
     end
 end
