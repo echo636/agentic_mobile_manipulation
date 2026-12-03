@@ -146,6 +146,49 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
             planner.events.close()
             return policy_calls, receipts, advice
 
+    async def test_repeated_work_compares_first_open_to_current_once(self):
+        from manipulation_agent.agent.work_access_review import WorkAccessReview, FIELDS as ACCESS_FIELDS
+        with tempfile.TemporaryDirectory() as folder:
+            queries = []
+            def request(payload):
+                queries.append(payload)
+                answer = dict.fromkeys(ACCESS_FIELDS, 'Inspect the visible opening')
+                return {'output': [{'type': 'message', 'content': [
+                    {'type': 'output_text', 'text': json.dumps(answer)}]}]}
+            planner = PlanningSubagent(instruction='Inspect the storage.', model='test', effort='low',
+                                       request=request, output=folder, capabilities='open, close, look')
+            self.addCleanup(planner.events.close)
+            planner.plan = {'nodes': [{'id': 'one', 'work': 'Inspect storage', 'after': []}],
+                            'execution': {'active': 'one'}, 'version': 1}
+            calls = []
+            async def motor(name, args):
+                calls.append(name)
+                packet = camera(len(calls), len(calls) * 10, 'private-contents')
+                body = json.loads(packet.content[0].text)
+                # Normal public evidence wrapper output, with unmeasured outcomes.
+                body = {k: body[k] for k in ('observation', 'elapsed_robot_seconds')}
+                body.update(ok=None, outcome='unconfirmed', evidence_id='view-'+str(len(calls)))
+                packet.content[0] = txt(body)
+                return packet
+            upstream = SimpleNamespace(list_tools=AsyncMock(return_value=types.ListToolsResult(
+                tools=[types.Tool(**s) for s in tool_specs('basic-skills')])), call_tool=motor)
+            server = await create_server(upstream, planner, work_access_review=WorkAccessReview())
+            ops = ('open', 'close', 'navigate_to', 'open', 'close', 'open', 'close', 'open', 'close', 'open')
+            notes = []
+            for i, op in enumerate(ops):
+                result = await server.call_tool('act', {'revision': i, 'primitive': op,
+                    'target': {'image_ref': f'{i}-front', 'point': [.45, .51]}})
+                notes.extend(i + 1 for p in result.content if p.type == 'text' and 'planner_observation_advice' in p.text)
+            self.assertEqual(notes, [8])
+            self.assertEqual(calls, ['act'] * len(ops))
+            query, = queries
+            parts = query['input'][0]['content']
+            self.assertEqual(sum(p['type'] == 'input_image' for p in parts), 8)
+            context = json.loads(parts[0]['text'])
+            self.assertEqual(context['earlier_revision'], 1)
+            self.assertEqual([r['arguments']['primitive'] for r in context['intervening_requests']], list(ops[1:8]))
+            self.assertNotIn('private-contents', json.dumps(query))
+
     async def test_navigation_review_uses_delivered_images_and_adds_no_motor_actions(self):
         if 'navigation_review' not in signature(create_server).parameters:
             self.skipTest('Run on a navigation-review capable staged actor')

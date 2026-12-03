@@ -178,6 +178,8 @@ def main(argv=None, *, allow_client=False):
                    help='At an unassigned documented boundary, hand the next ready item to a fresh actor on the same robot')
     p.add_argument('--plan-trip-handoffs', action='store_true',
                    help='Carry the advisor’s outbound and onward route choices to work selection')
+    p.add_argument('--work-access-review', action='store_true',
+                   help='Compare the first and current opening after repeated access within the same DAG work')
     p.add_argument('--work-target-history', action='store_true',
                    help='Supply the first target and return views of a repeated operation during DAG consultation')
     p.add_argument('--plan-transfer-cost', action='store_true',
@@ -315,6 +317,8 @@ def main(argv=None, *, allow_client=False):
         p.error('--active-work-reminder requires --planner-model')
     if args.work_evidence_review and (not args.planner_model or args.action_feedback != 'evidence'):
         p.error('--work-evidence-review requires --planner-model and --action-feedback evidence')
+    if args.work_access_review and (not args.planner_model or args.action_feedback != 'evidence'):
+        p.error('--work-access-review requires a planning subagent and evidence feedback')
     if args.work_checkpoints and not args.planner_model:
         p.error('--work-checkpoints requires --planner-model')
     if not args.planner_model and any((args.plan_observable_progress, args.plan_process_window,
@@ -424,7 +428,7 @@ def main(argv=None, *, allow_client=False):
             navigation_review=args.navigation_review or args.navigation_review_history,
             navigation_review_history=args.navigation_review_history, review_reopened_work=args.review_reopened_work,
             dispatch_advice=args.dispatch_advice, work_place_recall=place_recall,
-            work_target_history=args.work_target_history,
+            work_target_history=args.work_target_history, work_access_review=args.work_access_review,
             start_work_clock=args.start_work_clock, revisit_command_clock=args.revisit_command_clock,
             pending_start_clock=args.pending_start_clock, track_control_requests=args.track_control_requests,
             show_launch_options=args.show_launch_options or args.select_launch, prioritize_launch=args.prioritize_launch,

@@ -116,7 +116,8 @@ class AccessReview:
                 if m.get('type') == 'message' for p in m.get('content', [])
                 if p.get('type') == 'output_text'))
             if (not isinstance(answer, dict) or set(answer) != set(schema['required'])
-                    or not all(isinstance(answer[k], str) and answer[k].strip() for k in FIELDS)):
+                    or not all(isinstance(answer[k], str) and answer[k].strip() for k in schema['required']
+                               if schema['properties'][k]['type'] == 'string')):
                 raise ValueError('Invalid observation advice')
             if 'route_method' in answer and answer['route_method'] is not None:
                 if not isinstance(answer['route_method'], str) or not answer['route_method'].strip():

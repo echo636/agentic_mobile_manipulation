@@ -13,7 +13,7 @@ from .clients.planner import CodexPlannerRequest
 
 async def create_server(session, planner, *, review=None, navigation_review=None, work_evidence_review=False,
                         inline_work_update=False, review_reopened_work=False, dispatch_advice=None, control_review=None,
-                        background=None):
+                        background=None, work_access_review=None):
     from mcp import types
     from mcp.server.fastmcp import FastMCP
     from mcp.server.fastmcp.tools import Tool
@@ -132,6 +132,15 @@ async def create_server(session, planner, *, review=None, navigation_review=None
                         if opinion and (planner.observation or {}).get('revision') == opinion['revision']:
                             result = result.model_copy(update={'content': [*result.content, types.TextContent(
                                 type='text', text=json.dumps({'planner_observation_advice': opinion}))]})
+                if work_access_review and name in {'act', 'look'}:
+                    body = next((json.loads(p.text) for p in result.content
+                                 if p.type == 'text' and p.text.startswith('{')), {})
+                    comparison = work_access_review.observe(planner, name, arguments, body)
+                    if comparison:
+                        advice = await asyncio.to_thread(work_access_review.advise, planner, body, comparison)
+                        if advice:
+                            result = result.model_copy(update={'content': [*result.content, types.TextContent(
+                                type='text', text=json.dumps({'planner_observation_advice': advice}))]})
                 if name == 'initialize' and work_turn:
                     resume = work_turn.receive(json.loads(result.content[0].text))
                     if resume:
@@ -329,8 +338,12 @@ async def run(config):
                     from .agent.control_review import ControlReview
                     control_review = ControlReview(planner, review_sequences=config.get('review_control_sequences', False),
                                                    placement_photos=config.get('control_placement_photos', False))
+                work_access_review = None
+                if config.get('work_access_review'):
+                    from .agent.work_access_review import WorkAccessReview
+                    work_access_review = WorkAccessReview()
                 server = await create_server(session, planner, review=review, navigation_review=navigation_review,
-                                             background=background,
+                                             background=background, work_access_review=work_access_review,
                                              control_review=control_review,
                                              dispatch_advice=config.get('dispatch_advice'),
                                              review_reopened_work=config.get('review_reopened_work', False),
