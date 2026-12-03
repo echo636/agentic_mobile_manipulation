@@ -33,7 +33,7 @@ from manipulation_agent.agent.planning_subagent import ACTOR_INSTRUCTION, PLANNE
 from manipulation_agent.records import now, write_json, source_version
 from manipulation_agent.reporting.model_trace import export_summaries
 from manipulation_agent.transport.mcp_preflight import check_server
-from manipulation_agent.runtime.deadline import EpisodeDeadline, validate_execution_clock
+from manipulation_agent.runtime.deadline import EpisodeDeadline, mcp_startup_seconds, validate_execution_clock
 
 
 # Harness option (--unfinished-turn-nudges, default 0 = off): a turn that completed normally without an accepted
@@ -545,7 +545,7 @@ def main(argv=None, *, allow_client=False):
             prefix=project.mcp_prefix
             mcp_command=prefix[0];mcp_args=prefix[1:]+['--',args.mcp_command,*mcp_args]
         metadata['mcp_preflight']=preflight_server(mcp_command,mcp_args,catalog,
-                                                  args.output,deadline)
+                                                  args.output,deadline,attempt_timeout=mcp_startup_seconds(90))
         metadata['mcp_preflight']['inside_client_storage_namespace']=native_sessions is not None
     except Exception as exc:
         if deadline.expired:return expired_before_policy('mcp_handshake')

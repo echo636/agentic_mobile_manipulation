@@ -22,6 +22,13 @@ UNBOUNDED_TOOL_TIMEOUT_SECONDS = 2**31 - 1
 DEADLINE_STEP_SENTINEL = sys.maxsize
 
 
+def mcp_startup_seconds(default):
+    seconds = int(os.environ.get("MAS_MCP_STARTUP_TIMEOUT_SECONDS", default))
+    if seconds < 1:
+        raise ValueError("MAS_MCP_STARTUP_TIMEOUT_SECONDS must be positive")
+    return seconds
+
+
 def tool_wait_seconds(execution_seconds):
     """Transport waits may cover execution plus closure, never shorten the task."""
     # Codex requires a numeric MCP timeout. This is a transport sentinel, not

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from .base import ClientAdapter
 from .types import PreparedProject
-from ..runtime.deadline import tool_wait_seconds
+from ..runtime.deadline import mcp_startup_seconds, tool_wait_seconds
 
 # codex_context="minimal": remove Codex-owned prompt blocks and native tools, verified
 # against the request body of codex-cli 0.166.0. The org-managed SessionStart hook in
@@ -211,11 +211,8 @@ class CodexAdapter(ClientAdapter):
                         "browser_use", "computer_use", "image_generation"):
             command += ["--disable", feature]
         if tool_names:
-            startup_timeout = int(os.environ.get("MAS_MCP_STARTUP_TIMEOUT_SECONDS", "60"))
-            if startup_timeout < 1:
-                raise ValueError("MAS_MCP_STARTUP_TIMEOUT_SECONDS must be positive")
             server = {"command": config.mcp_command, "args": config.mcp_args, "enabled_tools": tool_names,
-                      "startup_timeout_sec": startup_timeout, "required": True,
+                      "startup_timeout_sec": mcp_startup_seconds(60), "required": True,
                       "tool_timeout_sec": tool_wait_seconds(config.timeout), "default_tools_approval_mode": "approve"}
             if config.mcp_tool_exposure == "direct":
                 # Code-mode-only model metadata otherwise hides MCP tools behind a model-written exec
