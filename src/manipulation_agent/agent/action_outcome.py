@@ -78,6 +78,10 @@ def classify(primitive, raw, hand, previous_hand):
             return 'success', 'completed', 'Turn completed.' if primitive == 'look' else 'Wait completed.'
         if raw.get('ok') is False:
             return 'failed', 'incomplete', 'The requested motion or wait did not complete.'
+    if primitive == 'open' and completed:
+        opening = motor.get('opening')
+        if isinstance(opening, dict) and opening.get('other_panels_not_operated') is True:
+            return 'unconfirmed', 'started', 'The opening command targeted only the selected part of the object.'
     if primitive == 'grasp' and (dispatched is True or completed):
         if hand == 'empty':
             return 'failed', 'incomplete', 'The gripper is empty after the grasp.'

@@ -22,7 +22,7 @@ def feedback_tool_description(tool, *, controller_feedback=False):
                 line = line.replace(NAVIGATION_TARGET, NAVIGATION_TARGET + ' ' + NAVIGATION_CONTRACT)
             line = line.replace('open/close require an empty hand.',
                                 'open/close require an empty hand. Selecting a movable door or its handle '
-                                'can open one panel. Inspect the interior exposed by that action.')
+                                'can open one panel. A close command can shut several panels together.')
             lines[index] = line.replace('Read transferred/remaining counts and source_has_more_material; '
                                         'one call may leave some contents behind.',
                                         'One call may leave contents behind. Inspect the source and destination '
