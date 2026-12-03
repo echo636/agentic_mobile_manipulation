@@ -211,8 +211,11 @@ class CodexAdapter(ClientAdapter):
                         "browser_use", "computer_use", "image_generation"):
             command += ["--disable", feature]
         if tool_names:
+            startup_timeout = int(os.environ.get("MAS_MCP_STARTUP_TIMEOUT_SECONDS", "60"))
+            if startup_timeout < 1:
+                raise ValueError("MAS_MCP_STARTUP_TIMEOUT_SECONDS must be positive")
             server = {"command": config.mcp_command, "args": config.mcp_args, "enabled_tools": tool_names,
-                      "startup_timeout_sec": 60, "required": True,
+                      "startup_timeout_sec": startup_timeout, "required": True,
                       "tool_timeout_sec": tool_wait_seconds(config.timeout), "default_tools_approval_mode": "approve"}
             if config.mcp_tool_exposure == "direct":
                 # Code-mode-only model metadata otherwise hides MCP tools behind a model-written exec
