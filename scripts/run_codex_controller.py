@@ -231,6 +231,7 @@ def main(argv=None, *, allow_client=False):
         p.add_argument('--probe', action='store_true', help='Report installed CLI capabilities; does not call a model')
     p.add_argument("--minecraft-control", choices=("direct", "motor"), default="direct")
     p.add_argument("--mineexplorer", action="store_true", help="Use the MineExplorer raw player interface")
+    p.add_argument("--mineexplorer-item-reference", type=Path, help="Public version-matched Minecraft item reference JSON")
     p.add_argument("--mineexplorer-visual-control", action="store_true", help="Enable RGB point-to-mouse input in MineExplorer")
     p.add_argument("--mineexplorer-input-feedback", action="store_true",
                    help="Enable MineExplorer press/release inputs and the native episode clock")
@@ -337,6 +338,8 @@ def main(argv=None, *, allow_client=False):
         p.error('Rate-limit resume is supported only for Codex, Claude and Agy')
     if args.permanent_route_forks < 0 or (args.permanent_route_forks and client != 'codex'):
         p.error('Permanent route forks require Codex and a nonnegative count')
+    if args.mineexplorer_item_reference and not args.mineexplorer:
+        p.error('--mineexplorer-item-reference requires MineExplorer')
     if args.mineexplorer_visual_control and not (args.mineexplorer and args.mineexplorer_input_feedback):
         p.error('--mineexplorer-visual-control requires MineExplorer with native input feedback')
     if args.mineexplorer_input_feedback and not args.mineexplorer:
@@ -388,12 +391,14 @@ def main(argv=None, *, allow_client=False):
                          astra_control_scope=args.astra_control_scope)
     if args.mineexplorer:
         from manipulation_agent.tools import mineexplorer
-        catalog = mineexplorer.catalog(input_feedback=args.mineexplorer_input_feedback, visual_control=args.mineexplorer_visual_control)
+        catalog = mineexplorer.catalog(input_feedback=args.mineexplorer_input_feedback, visual_control=args.mineexplorer_visual_control, manual=bool(args.mineexplorer_item_reference))
         instructions = mineexplorer.INSTRUCTIONS
         if args.mineexplorer_input_feedback:
             instructions += '\n' + mineexplorer.INPUT_FEEDBACK
         if args.mineexplorer_visual_control:
             instructions += '\n' + mineexplorer.VISUAL_CONTROL
+        if args.mineexplorer_item_reference:
+            instructions += '\n' + mineexplorer.REFERENCE_GUIDANCE
     elif args.plancraft:
         from manipulation_agent.tools import plancraft
         catalog = plancraft.catalog()
@@ -410,6 +415,8 @@ def main(argv=None, *, allow_client=False):
                               (args.mineexplorer_visual_control,'--visual-control')):
             if enabled and flag not in raw_mcp_args:
                 raw_mcp_args.append(flag)
+        if args.mineexplorer_item_reference and '--item-reference' not in raw_mcp_args:
+            raw_mcp_args.extend(['--item-reference',str(args.mineexplorer_item_reference.resolve(strict=True))])
         args.mcp_args_json = json.dumps(raw_mcp_args)
     if isinstance(raw_mcp_args, list) and (
         'manipulation_agent.mcp_server' in raw_mcp_args
@@ -528,6 +535,7 @@ def main(argv=None, *, allow_client=False):
     if args.mineexplorer:
         metadata['mineexplorer_input_feedback'] = args.mineexplorer_input_feedback
         metadata['mineexplorer_visual_control'] = args.mineexplorer_visual_control
+        metadata['mineexplorer_item_reference'] = str(args.mineexplorer_item_reference) if args.mineexplorer_item_reference else None
     if planner_config is not None:
         metadata['planning_subagent'] = {**planner_config, 'delivery': 'async' if args.async_planner else 'sync'}
     if project.client_storage is not None:

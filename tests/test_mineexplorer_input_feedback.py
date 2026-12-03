@@ -173,3 +173,15 @@ def test_pixel_control_uses_native_mouse_and_actor_image():
         pixel_camera(640,360,[640,180])
     assert 'point_input' not in {t['name'] for t in catalog(True)}
     assert 'point_input' in {t['name'] for t in catalog(True,True)}
+
+
+def test_versioned_item_reference_has_no_scene_inputs():
+    from manipulation_agent.tools.mineexplorer import catalog, reference_entry
+    table=dict(game_version='1.16.5',source='public',entries={'sample_block':{
+        'harvest_tools':['example_tool'],'hardness':2,'crafting':[{'count':n} for n in range(6)]}})
+    entry=reference_entry(table,'Minecraft:Sample Block',1)
+    assert entry['item']=='sample_block' and entry['harvest_tools']==['example_tool']
+    assert entry['crafting']==[{'count':4},{'count':5}]
+    assert not reference_entry(table,'absent')['ok'] and not reference_entry(table,'sample block',2)['ok']
+    assert 'item_reference' in {tool['name'] for tool in catalog(manual=True)}
+    assert 'item_reference' not in {tool['name'] for tool in catalog()}

@@ -69,8 +69,37 @@ def pixel_camera(width, height, target, cursor=None):
     return [max(-90,min(90,pitch)),max(-180,min(180,yaw))]
 
 
-def server(address=None, root=None, *, input_feedback=False, visual_control=False):
+REFERENCE_GUIDANCE = """An optional item_reference indexes public Minecraft material/tool compatibility and
+crafting recipes by item name. It can help interpret what an interaction can physically yield. Supply names
+from the task or screen. The reference has no current game state. In the game, check what actually
+changed and what was acquired or consumed before recording completion."""
+
+
+def reference_entry(catalog, name, page=0):
+    key = name.strip().lower().removeprefix('minecraft:').replace(' ', '_')
+    row = catalog['entries'].get(key)
+    if row is None or page < 0:
+        return dict(ok=False,error='Use a public item name and a nonnegative recipe page.')
+    recipes = row.get('crafting', [])
+    if page and page*4 >= len(recipes):
+        return dict(ok=False,error='Recipe page out of range.',recipe_count=len(recipes))
+    result = dict(ok=True,item=key,game_version=catalog['game_version'],source=catalog['source'],
+                  recipe_count=len(recipes),page=page,crafting=recipes[page*4:page*4+4])
+    if 'harvest_tools' in row:
+        result.update(harvest_tools=row['harvest_tools'],hardness=row['hardness'])
+    return result
+
+
+def server(address=None, root=None, *, input_feedback=False, visual_control=False, manual=None):
     app=FastMCP('mineexplorer-player',log_level='WARNING')
+
+    if manual:
+        @app.tool()
+        def item_reference(name: str, page: int=0):
+            """Read public mechanics for a named Minecraft item. harvest_tools lists compatible tools
+            for harvesting a block; null means this table lists no requirement. Recipes use item names
+            in rows or a shapeless ingredient list. Pages contain up to four alternatives."""
+            return [types.TextContent(type='text',text=json.dumps(reference_entry(manual,name,page)))]
 
     input_modes = set()
     current = {}
@@ -172,8 +201,8 @@ def server(address=None, root=None, *, input_feedback=False, visual_control=Fals
         return present(request(dict(kind='finish',reason=reason)))
     return app
 
-def catalog(input_feedback=False, visual_control=False):
-    return [t.model_dump() for t in asyncio.run(server(input_feedback=input_feedback,visual_control=visual_control).list_tools())]
+def catalog(input_feedback=False, visual_control=False, manual=False):
+    return [t.model_dump() for t in asyncio.run(server(input_feedback=input_feedback,visual_control=visual_control,manual={'entries':{}} if manual else None).list_tools())]
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
@@ -181,5 +210,7 @@ if __name__=='__main__':
     parser.add_argument('--output',required=True,type=Path)
     parser.add_argument('--input-feedback', action='store_true')
     parser.add_argument('--visual-control',action='store_true')
+    parser.add_argument('--item-reference',type=Path)
     args=parser.parse_args()
-    server(args.port,args.output,input_feedback=args.input_feedback,visual_control=args.visual_control).run()
+    manual=json.loads(args.item_reference.read_text()) if args.item_reference else None
+    server(args.port,args.output,input_feedback=args.input_feedback,visual_control=args.visual_control,manual=manual).run()
