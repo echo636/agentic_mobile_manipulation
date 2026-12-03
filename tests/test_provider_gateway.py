@@ -169,6 +169,40 @@ class ProviderGatewayTests(unittest.TestCase):
                 changed['input'][3]['output'].append(change)
             self.assertEqual(filtered(changed, True), filtered(changed, False))
 
+    def test_requested_approach_retains_only_the_original_selected_views_while_travelling(self):
+        def result(tool, revision, args, *, old_ref=None):
+            ref = str(revision) + '-front'
+            cid = tool + str(revision)
+            call = dict(type='function_call', name='mcp__manipulation__' + tool, call_id=cid,
+                        arguments=json.dumps(args))
+            body = dict(observation=dict(revision=revision, images=[dict(image_ref=ref)]))
+            parts = [dict(type='input_text', text='RGB view=front, image_ref=' + ref),
+                     dict(type='input_image', image_url=ref)]
+            if old_ref:
+                body.update(initialized=True, reference_image=dict(image=dict(image_ref=old_ref)))
+                parts.extend([dict(type='input_text', text='Historical RGB for comparison only. view=front, image_ref=' + old_ref),
+                              dict(type='input_image', image_url=old_ref)])
+            return [call, dict(type='function_call_output', call_id=cid,
+                               output=[dict(type='input_text', text=json.dumps(body)), *parts])]
+
+        seq = result('initialize', 0, {})
+        for n in range(1, 5):
+            seq += result('act', n, dict(primitive='navigate_to', target=dict(image_ref=f'{n-1}-front')))
+        seq += result('initialize', 4, dict(reference_image_ref='2-front'), old_ref='2-front')
+        seq += result('act', 5, dict(primitive='navigate_to', target=dict(image_ref='4-front')))
+        payload = dict(input=copy.deepcopy(seq))
+        self.assertEqual(prune_stale_images(payload, keep_recalled_approach=True)['kept_images'], 4)
+        photos = [p['image_url'] for i in payload['input'] for p in i.get('output', []) if p['type']=='input_image']
+        self.assertEqual(photos, ['0-front', '1-front', '2-front', '5-front'])
+        again = copy.deepcopy(payload)
+        prune_stale_images(again, keep_recalled_approach=True)
+        self.assertEqual(again, payload)
+        for followup in [result('act', 6, dict(primitive='grasp', target=dict(image_ref='5-front'))),
+                         result('initialize', 6, dict(reference_image_ref='missing'), old_ref='unknown')]:
+            payload = dict(input=copy.deepcopy(seq + followup))
+            prune_stale_images(payload, keep_recalled_approach=True)
+            self.assertEqual(sum(count_images(i) for i in payload['input'][:-1]), 0)
+
     def test_image_pruning_on_actual_http_preserves_current_views_and_response(self):
         seen = []
         response = b'data: {"type":"response.completed","response":{"usage":{"input_tokens":42}}}\n\n'

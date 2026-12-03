@@ -73,7 +73,7 @@ class RequestQueue:
 
 
 def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max_attempts=3,
-                keep_latest_image_items=0, distinct_camera_returns=False):
+                keep_latest_image_items=0, distinct_camera_returns=False, keep_recalled_approach=False):
     endpoint = urlsplit(upstream)
     if (endpoint.scheme not in {'http', 'https'} or not endpoint.netloc
             or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment):
@@ -136,7 +136,8 @@ def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max
                     pass  # Preserve upstream handling of malformed requests.
                 else:
                     image_stats = prune_stale_images(payload, keep_latest_image_items,
-                                                    distinct_camera_returns=distinct_camera_returns)
+                                                    distinct_camera_returns=distinct_camera_returns,
+                                                    keep_recalled_approach=keep_recalled_approach)
                     if image_stats['dropped_images']:
                         body = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()
             if len(body) > MAX_FORWARDED_BYTES:
@@ -230,10 +231,12 @@ def main():
                    help='Keep this many newest image-bearing input items; 0 preserves all images')
     p.add_argument('--distinct-camera-returns', action='store_true',
                    help='Keep the previous camera observation when a review returns identical live views')
+    p.add_argument('--keep-recalled-approach', action='store_true',
+                   help='During navigation retain the requested historical view and up to two views used to reach it')
     args = p.parse_args()
     server = make_server(('127.0.0.1', args.port), args.upstream, args.max_inflight, ca_file=args.ca_file,
                          keep_latest_image_items=args.keep_latest_image_items,
-                         distinct_camera_returns=args.distinct_camera_returns)
+                         distinct_camera_returns=args.distinct_camera_returns, keep_recalled_approach=args.keep_recalled_approach)
     print(json.dumps(dict(status='ready', port=args.port, max_inflight=args.max_inflight)), flush=True)
     server.serve_forever()
 

@@ -76,7 +76,7 @@ def recalled_photo(receipt, parts):
 def camera_history(items):
     """Locate retrieved photos and observations withdrawn by the actual robot tools."""
     calls = {}
-    camera_items = []
+    camera_items = {}
     retired_through = -1
     recalls = {}
     for index, item in enumerate(items):
@@ -87,14 +87,14 @@ def camera_history(items):
             name = item.get('name', '')
             if isinstance(name, str):
                 if name.startswith('mcp__manipulation__'):
-                    calls[call_id] = name.removeprefix('mcp__manipulation__')
+                    calls[call_id] = (name.removeprefix('mcp__manipulation__'), item.get('arguments'))
                 elif item.get('namespace') == 'mcp__manipulation':
-                    calls[call_id] = name
+                    calls[call_id] = (name, item.get('arguments'))
             continue
-        tool = calls.get(call_id)
+        tool, arguments = calls.get(call_id, (None, None))
         if kind not in ('function_call_output', 'custom_tool_call_output') or tool not in CAMERA_TOOLS:
             continue
-        camera_items.append(index)
+        camera_items[index] = (tool, arguments)
         output = item.get('output')
         parts = output if isinstance(output, list) else [{'type': 'input_text', 'text': output}]
         for part in parts:
@@ -122,7 +122,7 @@ def camera_history(items):
                      and error['code'] in INVALID_CAMERA_ERRORS)):
                 retired_through = index
             break
-    return {index for index in camera_items if index <= retired_through}, recalls, set(camera_items)
+    return {index for index in camera_items if index <= retired_through}, recalls, camera_items
 
 
 def current_rgb_parts(item):
@@ -154,7 +154,67 @@ def distinct_recent_items(items, available, cameras, counts, limit):
     return keep
 
 
-def prune_stale_images(payload, keep_latest_items=1, *, distinct_camera_returns=False):
+def robot_arguments(raw):
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def recalled_approach(items, cameras, recalls, retired):
+    """Keep what the robot clicked on its way to a photo it has explicitly asked to see."""
+    if not recalls:
+        return {}
+    retrieval = max(recalls)
+    _, reference, recalled = recalls[retrieval]
+    if robot_arguments(cameras[retrieval][1]).get('reference_image_ref') != reference:
+        return {}
+    route = {}
+    started = False
+    pending = None
+    for index in reversed(cameras):
+        if index in retired:
+            break
+        tool, raw = cameras[index]
+        args = robot_arguments(raw)
+        if index >= retrieval:
+            if index > retrieval and tool == 'act' and args.get('primitive') != 'navigate_to':
+                return {}
+            continue
+        if pending:
+            for label, photo in current_rgb_parts(items[index]):
+                if label.partition(', image_ref=')[2] == pending:
+                    route[index] = photo
+                    pending = None
+                    break
+            if len(route) == 2:
+                break
+        if tool != 'act':
+            continue
+        if not started:
+            parts = items[index].get('output')
+            if not isinstance(parts, list):
+                continue
+            # A previous pass may have dropped the pixels while preserving the label.
+            labels = (p.get('text') for p in parts if isinstance(p, dict))
+            if not any(isinstance(t, str) and t.startswith('RGB view=') and
+                       t.partition(', image_ref=')[2] == reference for t in labels):
+                continue
+            started = True
+        if pending or args.get('primitive') != 'navigate_to':
+            break
+        target = args.get('target')
+        pending = target.get('image_ref') if isinstance(target, dict) else None
+        if not pending:
+            break
+    if route:
+        route[retrieval] = recalled
+    return route
+
+
+def prune_stale_images(payload, keep_latest_items=1, *, distinct_camera_returns=False, keep_recalled_approach=False):
     """Mutate the request copy; zero keeps all images for matched controls."""
     items = payload.get('input') if isinstance(payload, dict) else None
     stats = {'image_items': 0, 'kept_images': 0, 'dropped_images': 0}
@@ -163,13 +223,13 @@ def prune_stale_images(payload, keep_latest_items=1, *, distinct_camera_returns=
     counts = [count_images(item) for item in items]
     bearing = [(i, count) for i, count in enumerate(counts) if count]
     stats['image_items'] = len(bearing)
-    retired, recalls, cameras = camera_history(items) if keep_latest_items and bearing else (set(), {}, set())
+    retired, recalls, cameras = camera_history(items) if keep_latest_items and bearing else (set(), {}, {})
     available = [index for index, _ in bearing if index not in retired]
     keep = set(available[-keep_latest_items:]) if keep_latest_items else set(available)
     if distinct_camera_returns and keep_latest_items > 1:
         keep = distinct_recent_items(items, available, cameras, counts, keep_latest_items)
     # Multiple actor-selected references retrieved against the same live views form one comparison.
-    retained_photos = {}
+    retained_photos = recalled_approach(items, cameras, recalls, retired) if keep_recalled_approach else {}
     if available and available[-1] in recalls:
         observation = recalls[available[-1]][0]
         seen = set()
