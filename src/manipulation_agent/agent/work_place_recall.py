@@ -1,6 +1,7 @@
 """Keep an actor's placement selection with its immediately following DAG completion report."""
 from __future__ import annotations
 
+from .action_outcome import accepted, recorded_request
 import base64
 import hashlib
 import json
@@ -57,7 +58,7 @@ def capture(planner, arguments, result, before):
     body = json.loads(result.content[0].text)
     after = body.get('observation') or {}
     if (observation.get('revision') != revision or after.get('revision') != revision + 1
-            or not body.get('ok') or (body.get('effect') or {}).get('status') != 'request_processed'):
+            or not accepted(body) or not recorded_request(body.get('effect') or {})):
         return
     target = arguments.get('target') or {}
     if not valid_point(target.get('point')):
@@ -135,7 +136,7 @@ def grasp_context(planner, arguments, result, mode):
     if arguments.get('primitive') != 'grasp' or type(arguments.get('revision')) is not int:
         return []
     body = json.loads(result.content[0].text)
-    if (not body.get('ok') or (body.get('effect') or {}).get('status') != 'request_processed'
+    if (not accepted(body) or not recorded_request(body.get('effect') or {})
             or (body.get('observation') or {}).get('revision') != arguments['revision'] + 1):
         return []
     plan = planner.plan or {}

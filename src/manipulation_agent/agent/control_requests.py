@@ -1,6 +1,7 @@
 """Public command receipts retained across selections in the original work DAG."""
 from __future__ import annotations
 
+from .action_outcome import accepted, recorded_request
 from .control_review import CONTROLS
 from ..runtime.elapsed_clock import elapsed_seconds
 
@@ -19,8 +20,8 @@ def receipt(name, arguments, body, previous_revision, before_seconds, active):
             or type(previous_revision) is not int or type(arguments.get('revision')) is not int
             or arguments['revision'] != previous_revision
             or type(after) is not int or after != previous_revision + 1
-            or observation.get('observation_mode') != 'rgb_only' or body.get('ok') is not True
-            or (body.get('effect') or {}).get('status') != 'request_processed'):
+            or observation.get('observation_mode') != 'rgb_only' or not accepted(body)
+            or not recorded_request(body.get('effect') or {})):
         return None
     target = arguments.get('target') or {}
     if not isinstance(target.get('image_ref'), str) or not isinstance(target.get('point'), (tuple, list)):

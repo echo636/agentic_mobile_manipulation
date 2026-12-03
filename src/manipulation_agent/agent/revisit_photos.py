@@ -1,4 +1,5 @@
 """Carry the robot's pre-close RGB from preparation to a scheduled inspection."""
+from .action_outcome import accepted, recorded_request
 import fcntl
 import hashlib
 import json
@@ -20,10 +21,10 @@ def _path(planner, row):
 def remember_close(planner, arguments, body, before):
     plan = planner.plan or {}
     revision = arguments.get('revision')
-    if (not before or not plan.get('revisits') or body.get('ok') is not True
+    if (not before or not plan.get('revisits') or not accepted(body)
             or type(revision) is not int or before[0].get('revision') != revision
             or (body.get('observation') or {}).get('revision') != revision + 1
-            or (body.get('effect') or {}).get('status') != 'request_processed'):
+            or not recorded_request(body.get('effect') or {})):
         return
     selected = (arguments.get('target') or {}).get('image_ref')
     image = next(((meta, part) for meta, part in camera_frames(*before).values()
@@ -56,10 +57,10 @@ def inspection(planner, arguments, body, mode, *, tool='act'):
     plan = planner.plan or {}
     active = plan.get('execution', {}).get('active')
     revision = (body.get('observation') or {}).get('revision')
-    if body.get('ok') is not True or type(revision) is not int:
+    if not accepted(body) or type(revision) is not int:
         return []
     opened = (tool == 'act' and arguments.get('primitive') == 'open' and arguments.get('revision') == revision - 1
-              and (body.get('effect') or {}).get('status') == 'request_processed')
+              and recorded_request(body.get('effect') or {}))
     inspected = tool == 'inspect_target' and mode == 'review-followup' and arguments.get('revision') == revision
     if not (opened or inspected):
         return []

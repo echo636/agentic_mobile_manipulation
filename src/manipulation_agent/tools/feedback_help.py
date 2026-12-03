@@ -27,10 +27,10 @@ def feedback_tool_description(tool, *, controller_feedback=False):
                                         'one call may leave some contents behind.',
                                         'One call may leave contents behind. Inspect the source and destination '
                                         'in the RGB to determine what moved.')
-    lines.append('The request_processed receipt acknowledges the command. Verify its physical effect in the returned images.')
     if controller_feedback:
-        lines.append('When the manipulation controller reports dispatch, the receipt says whether it started the operation. '
-                     'A not_executed operation may still have involved a base approach.')
+        lines.append('Read outcome and effect.message for the action result. An unconfirmed result needs observation.')
+    else:
+        lines.append('The request_processed receipt acknowledges the command. Verify its physical effect in the returned images.')
     return '\n'.join(lines)
 
 

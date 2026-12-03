@@ -1,4 +1,5 @@
 """Request scheduling advice when the actor keeps issuing similar state-setting commands."""
+from .action_outcome import accepted, recorded_request
 import base64
 import fcntl
 import io
@@ -106,7 +107,7 @@ class ControlReview:
                 or revision != (self.planner.observation or {}).get('revision')):
             return None
         sample = None
-        if body.get('ok') is True and body.get('evidence_id') and (body.get('effect') or {}).get('status') == 'request_processed':
+        if accepted(body) and body.get('evidence_id') and recorded_request(body.get('effect') or {}):
             selected = selection(arguments, body)
             if selected:
                 coords, frame = selected

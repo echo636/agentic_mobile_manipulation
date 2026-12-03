@@ -1,4 +1,5 @@
 """Give the actor a second visual opinion when its navigation revisits the same views."""
+from .action_outcome import accepted
 import fcntl
 import json
 from ..records import write_json
@@ -22,7 +23,7 @@ class NavigationRecovery:
         self.path = planner.output / "last_navigation_recovery.json"
 
     def claim(self, name, arguments, body):
-        if name != "act" or arguments.get("primitive") != "navigate_to" or not body.get("ok"):
+        if name != "act" or arguments.get("primitive") != "navigate_to" or not (accepted(body) or body.get('outcome') == 'failed'):
             return None
         evidence = (body.get("effect") or {}).get("visual_navigation_progress")
         revision = (body.get("observation") or {}).get("revision")

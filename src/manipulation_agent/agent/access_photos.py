@@ -1,4 +1,5 @@
 """Present previously observed open views to the existing DAG advisor on a repeated access sequence."""
+from .action_outcome import accepted
 from collections import OrderedDict
 
 from .subagent_review import AccessReview
@@ -20,7 +21,7 @@ class AccessPhotos:
         observation = body.get('observation') or {}
         revision = observation.get('revision')
         if (name != 'act' or type(revision) is not int or args.get('revision') != revision - 1
-                or not body.get('ok')):
+                or not accepted(body)):
             return None
         if args.get('primitive') == 'open':
             snapshot = tuple((m['view'], m['image_ref'], m['sha256'], im) for m, im in frames)

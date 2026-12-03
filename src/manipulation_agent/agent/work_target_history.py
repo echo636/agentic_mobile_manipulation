@@ -1,4 +1,5 @@
 """Recall the first public target of a repeated operation when its DAG work is replanned."""
+from .action_outcome import accepted, recorded_request
 import base64
 import fcntl
 import hashlib
@@ -56,8 +57,8 @@ class WorkTargetHistory:
         target = arguments.get('target') or {}
         after = body.get('observation') or {}
         effect = body.get('effect') or {}
-        if (not owner or not before or body.get('ok') is not True or not primitive
-                or effect.get('primitive') != primitive or effect.get('status') != 'request_processed'
+        if (not owner or not before or not accepted(body) or not primitive
+                or effect.get('primitive') != primitive or not recorded_request(effect)
                 or not valid_point(target.get('point')) or type(rev) is not int
                 or before[0].get('revision') != rev or after.get('revision') != rev + 1):
             return

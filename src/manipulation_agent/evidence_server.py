@@ -15,6 +15,7 @@ import tempfile
 from mcp import types
 from PIL import Image
 
+from .agent.action_outcome import COMMAND_PROBLEMS, accepted, classify
 from .agent.navigation_memory import NavigationMemory, NAVIGATION_MEMORY_TOOLS
 from .agent.navigation_progress import panorama, public_progress, update_progress
 from .tools.feedback_help import feedback_tool_description, with_action_intent
@@ -59,11 +60,18 @@ def public_hand(raw):
     return value if value in ('holding', 'empty') else 'unavailable'
 
 
-def public_result(name, args, raw, *, controller_feedback=False):
+def public_result(name, args, raw, *, controller_feedback=False, previous_hand=None):
     if name == 'act' or name == 'look':
         code = (raw.get('error') or {}).get('code')
         if code in PROTOCOL_ERRORS:
-            message = 'Check the request and the current revision.'
+            message = {
+                'stale_observation': 'The observation is out of date.',
+                'stale_image_ref': 'The target image is out of date.',
+                'unknown_image_ref': 'The requested image is unavailable.',
+                'invalid_arguments': 'Invalid tool arguments.',
+                'invalid_target': 'Invalid action target.',
+                'invalid_request_id': 'Invalid request identifier.',
+            }.get(code, code.replace('_', ' ').capitalize() + '.')
             if name == 'look' and code == 'invalid_arguments':
                 message = 'Use the current revision and a yaw_degrees value from -90 to +90.'
             return {'ok': False, 'error': {'code': code, 'message': message}}
@@ -72,24 +80,25 @@ def public_result(name, args, raw, *, controller_feedback=False):
             effect = {'primitive': 'wipe', 'verification': 'inspect_returned_rgb'}
             if raw.get('ok') is True and motor.get('primitive') == 'wipe' and motor.get('wipe_command') == 'executed':
                 effect.update(status='completed', message='The controller executed the wipe command.')
-                return {'ok': True, 'effect': effect, 'hand': {'state': public_hand(raw)}}
+                return {**({'outcome': 'success'} if controller_feedback else {}), 'ok': True, 'effect': effect, 'hand': {'state': public_hand(raw)}}
             if raw.get('ok') is False:
                 command = raw.get('manipulation_command') or {}
                 if command.get('source') == 'manipulation_controller' and command.get('dispatched') is False:
                     effect.update(status='not_executed', message='The controller did not start the wipe command.')
                 else:
                     effect.update(status='not_completed', message='The controller did not complete the wipe command.')
-                return {'ok': False, 'effect': effect, 'hand': {'state': public_hand(raw)}}
+                if controller_feedback and code in COMMAND_PROBLEMS:
+                    effect['message'] = COMMAND_PROBLEMS[code]
+                return {**({'outcome': 'failed'} if controller_feedback else {}), 'ok': False,
+                        'effect': effect, 'hand': {'state': public_hand(raw)}}
         effect = {'primitive': args.get('primitive', name), 'status': 'request_processed',
                   'verification': 'inspect_returned_rgb'}
-        command = raw.get('manipulation_command')
-        if (controller_feedback and name == 'act' and args.get('target') is not None
-                and effect['primitive'] != 'navigate_to' and isinstance(command, dict)
-                and command.get('source') == 'manipulation_controller'):
-            if command.get('dispatched') is False:
-                effect.update(status='not_executed', message='The controller did not start the requested manipulation.')
-            elif command.get('dispatched') is True:
-                effect['message'] = 'The controller started the requested manipulation.'
+        if controller_feedback:
+            hand = public_hand(raw)
+            outcome, status, message = classify(effect['primitive'], raw, hand, previous_hand)
+            effect.update(status=status, message=message)
+            return {'outcome': outcome, 'ok': {'success': True, 'failed': False, 'unconfirmed': None}[outcome],
+                    'effect': effect, 'hand': {'state': hand}}
         return {'ok': True, 'effect': effect, 'hand': {'state': public_hand(raw)}}
     if name == 'initialize':
         if raw.get('initialized') is not True:
@@ -211,6 +220,7 @@ class Feedback:
         self.current = {}
         self.observation = None
         self.elapsed_robot_seconds = None
+        self.last_hand_before_action = None
         self.memory = EvidenceMemory(**self.memory_options)
         if self.path and self.path.exists():
             state = json.loads(self.path.read_text())
@@ -224,6 +234,7 @@ class Feedback:
             if self.visits is not None:
                 self.visits = RevisitMemory(state.get('revisit_memory'))
             self.elapsed_robot_seconds = elapsed_seconds(state.get('elapsed_robot_seconds'))
+            self.last_hand_before_action = state.get('last_hand_before_action')
             self.current = {f['image_ref']: f for f in state['current']}
             self.memory = EvidenceMemory(state['memory'], **self.memory_options)
             if self.placements is not None:
@@ -241,7 +252,8 @@ class Feedback:
         try:
             with os.fdopen(fd, 'w') as out:
                 state = dict(observation=self.observation, current=list(self.current.values()),
-                             memory=self.memory.state(), elapsed_robot_seconds=self.elapsed_robot_seconds)
+                             memory=self.memory.state(), elapsed_robot_seconds=self.elapsed_robot_seconds,
+                             last_hand_before_action=self.last_hand_before_action)
                 if self.places is not None:
                     state['navigation_memory'] = self.places.state
                 if self.observed_route is not None and self.observed_route.state:
@@ -266,7 +278,7 @@ class Feedback:
     def render(self, body, history=(), inspection=None, placement_revision=None):
         if body.get('observation') is not None and self.elapsed_robot_seconds is not None:
             body['elapsed_robot_seconds'] = self.elapsed_robot_seconds
-        if self.last_comparison and body.get('ok') and body.get('observation') == self.observation and not history:
+        if self.last_comparison and accepted(body) and body.get('observation') == self.observation and not history:
             frame = self.last_comparison['frame']
             history = [frame]
             body['reference_image'] = {'revision': self.last_comparison['revision'],
@@ -274,7 +286,7 @@ class Feedback:
             body['reference_context'] = ('Earlier camera image before your close request. A similar region changed '
                 'in reverse. Compare the subject in both views before reporting a change.')
         progress = public_progress(self.nav_state)
-        if progress and body.get('ok') and body.get('observation') == self.observation:
+        if progress and (accepted(body) or body.get('outcome') == 'failed') and body.get('observation') == self.observation:
             if 'effect' in body:
                 body['effect']['visual_navigation_progress'] = progress
             else:
@@ -303,7 +315,7 @@ class Feedback:
                 for label, data in zip(labels, photos[2*i:2*i+2]):
                     parts.extend((txt(PHOTO_LABEL + label), types.ImageContent(
                         type='image', mimeType='image/jpeg', data=data, _meta={'codex/imageDetail':'original'})))
-        return reply(body, parts, error=not body['ok'])
+        return reply(body, parts, error=not body['ok'] and 'outcome' not in body)
 
     def inspect(self, args):
         if not self.observation:
@@ -330,6 +342,7 @@ class Feedback:
         self.current = {}
         self.observation = None
         self.elapsed_robot_seconds = None
+        self.last_hand_before_action = None
         self.memory = EvidenceMemory(**self.memory_options)
         self.last_close = None
         self.last_comparison = None
@@ -340,7 +353,9 @@ class Feedback:
 
     def invalidate(self, code='observation_unavailable'):
         self.clear_observation()
-        return reply({'ok': False, 'error': {'code': code}}, error=True)
+        message = ('The action outcome is unknown because fresh camera views were unavailable.'
+                   if code == 'observation_unavailable' else code.replace('_', ' ').capitalize() + '.')
+        return reply({'ok': False, 'error': {'code': code, 'message': message}}, error=True)
 
     def receive(self, name, args, upstream):
         first = upstream.content[0] if upstream.content else None
@@ -349,14 +364,23 @@ class Feedback:
                 return self.invalidate()
             return reply({'ok': False, 'error': {'code': 'upstream_unavailable'}}, error=True)
         raw = json.loads(first.text)
-        body = public_result(name, args, raw, controller_feedback=self.enabled)
+        before_hand = None
+        previous_revision = (self.observation or {}).get('revision')
+        if name in {'act', 'look'}:
+            if args.get('revision') == previous_revision:
+                before_hand = self.memory.occupancy
+            elif (self.last_hand_before_action and
+                  self.last_hand_before_action['revision'] == args.get('revision')):
+                before_hand = self.last_hand_before_action['state']
+        body = public_result(name, args, raw, controller_feedback=self.enabled, previous_hand=before_hand)
+        action_receipt = 'effect' in body
         # Legacy motors can attach their pre-action image on interruption, including a
         # nominally successful motor return that raced with a request to finish.
         stopped = (raw.get('error') or {}).get('code') in {'episode_cancelled', 'episode_timeout', 'episode_closed'}
-        same_revision = (name in {'act', 'look'} and body['ok'] and
+        same_revision = (name in {'act', 'look'} and action_receipt and
                          isinstance(args.get('revision'), int) and
                          (raw.get('observation') or {}).get('revision') == args['revision'])
-        missing = 'observation' not in raw and body['ok']
+        missing = 'observation' not in raw and (body['ok'] or action_receipt)
         if name in CAMERA_TOOLS and (stopped or same_revision or missing):
             code = raw['error']['code'] if stopped else 'observation_unavailable'
             return self.invalidate(code)
@@ -373,14 +397,14 @@ class Feedback:
         current_receipt = receipt_id(name, args, obs)
         hand = public_hand(raw)
         if self.visits is not None and obs != self.observation:
-            if name == 'act' and prev is not None and args.get('revision') == prev and rev == prev + 1 and body['ok']:
+            if name == 'act' and prev is not None and args.get('revision') == prev and rev == prev + 1 and action_receipt:
                 note = self.visits.update(args, body['effect'], self.current, current, prev)
                 if note:
                     body['visual_history'] = note
             elif name != 'look' or prev is None or rev != prev + 1:
                 self.visits = RevisitMemory()
         if self.observed_route is not None and obs != self.observation:
-            if name == 'act' and prev is not None and prev == args.get('revision') == rev - 1 and body['ok']:
+            if name == 'act' and prev is not None and prev == args.get('revision') == rev - 1 and action_receipt:
                 note = self.observed_route.update(args, self.current, current, prev)
                 if note:
                     body.setdefault('visual_history', {})['repeated_navigation'] = note
@@ -395,8 +419,10 @@ class Feedback:
                 if self.placements is not None:
                     self.placements = PlacementHistory(self.path)
         if rev != prev:
+            self.last_hand_before_action = ({'revision': prev, 'state': before_hand}
+                                            if action_receipt and prev == args.get('revision') else None)
             if (name in ('act', 'look') and self.enabled and prev is not None and
-                    args.get('revision') == prev and rev == prev + 1 and body['ok']):
+                    args.get('revision') == prev and rev == prev + 1 and action_receipt):
                 if self.navigation_progress:
                     op = args.get('primitive', name)
                     if op == 'navigate_to' or self.nav_state and op in ('look', 'open', 'close'):
@@ -405,7 +431,7 @@ class Feedback:
                             panorama(self.current.values()), panorama(current), rev)
                     else:
                         self.nav_state = None
-                dispatched = body['effect']['status'] != 'not_executed'
+                dispatched = accepted(body) and body['effect']['status'] != 'not_executed'
                 primitive = args.get('primitive', name) if dispatched else None
                 target = args.get('target') if dispatched else None
                 if dispatched and self.placements is not None:
@@ -428,19 +454,18 @@ class Feedback:
                 if self.placements is not None:
                     self.placements = PlacementHistory(self.path)
         if self.places is not None and obs != self.observation:
-            self.places.observe(name, args, body['ok'], self.current, current, rev)
+            self.places.observe(name, args, accepted(body), self.current, current, rev)
         self.memory.observation(hand)
         # A crop or replay of this packet has the same sensor timestamp. Never
         # carry a reading onto a new revision or a different set of camera frames.
         if obs != self.observation:
             self.elapsed_robot_seconds = None
         elapsed = elapsed_seconds(raw.get('elapsed_robot_seconds'))
-        if elapsed is not None and (body['ok'] or
-                                    (name == 'act' and args.get('primitive') == 'wipe' and rev != prev)):
+        if elapsed is not None and (body['ok'] or (action_receipt and rev != prev)):
             self.elapsed_robot_seconds = elapsed
         self.current = {f['image_ref']: f for f in current}
         self.observation = obs
-        if self.placements is not None and body['ok'] and current_receipt == self.placement_grasp_receipt:
+        if self.placements is not None and accepted(body) and current_receipt == self.placement_grasp_receipt:
             earlier = self.placements.preceding(rev)
             if earlier:
                 # Auto-approach can bring the destination into a different camera.

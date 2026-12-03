@@ -1,0 +1,75 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from manipulation_agent.evidence_server import Feedback, public_result, txt
+from test_action_evidence import body, cmd, packet
+
+
+class PublicActionOutcomes(unittest.TestCase):
+    def test_navigation_reports_reached_and_incomplete_even_when_motor_ok(self):
+        for nav, expected in [('reached', 'success'), ('approached', 'success'), ('incomplete', 'failed'),
+                              ('already_at_closest_approach', 'failed'), ('endpoint_applied', 'unconfirmed')]:
+            with self.subTest(nav=nav):
+                f = Feedback('evidence')
+                f.receive('initialize', {}, packet(0))
+                motor = packet(1)
+                raw = json.loads(motor.content[0].text)
+                raw.update(effect={'primitive': 'navigate_to', 'navigation_status': nav},
+                           elapsed_robot_seconds=4.3)
+                motor.content[0] = txt(raw)
+                reply = f.receive('act', cmd('navigate_to', 0), motor)
+                value = body(reply)
+                self.assertEqual(value['outcome'], expected)
+                self.assertEqual(value['elapsed_robot_seconds'], 4.3)
+                self.assertEqual(sum(x.type == 'image' for x in reply.content), 4)
+                self.assertFalse(reply.isError)
+                self.assertEqual(value['ok'], {'success': True, 'failed': False, 'unconfirmed': None}[expected])
+
+    def test_controller_refusal_and_timeout_explain_the_failure(self):
+        for code, phrase in [('fixed_object', 'grasp'), ('same_placement_object', 'release'),
+                             ('action_timeout', 'timed out'), ('physics_instability', 'unstable')]:
+            motor = {'ok': False, 'error': {'code': code, 'message': 'PRIVATE_OBJECT'}}
+            result = public_result('act', cmd('grasp', 0), motor, controller_feedback=True)
+            self.assertEqual(result['outcome'], 'failed')
+            self.assertFalse(result['ok'])
+            self.assertIn(phrase, result['effect']['message'])
+            self.assertNotIn('PRIVATE', str(result))
+
+    def test_wipe_reports_execution_or_the_controller_problem(self):
+        args = cmd('wipe', 0)
+        motor = {'ok': True, 'effect': {'primitive': 'wipe', 'wipe_command': 'executed'}}
+        self.assertEqual(public_result('act', args, motor, controller_feedback=True)['outcome'], 'success')
+        motor = {'ok': False, 'error': {'code': 'action_timeout'}}
+        result = public_result('act', args, motor, controller_feedback=True)
+        self.assertEqual(result['outcome'], 'failed')
+        self.assertIn('timed out', result['effect']['message'])
+
+    def test_release_receipt_does_not_reveal_hidden_relation(self):
+        raw = {'ok': True, 'effect': {'primitive': 'place_inside', 'status': 'completed',
+               'verification': 'executor_operation_only', 'local_adjustment': {'operation_committed': True}},
+               'manipulation_command': {'source': 'manipulation_controller', 'dispatched': True}}
+        success = public_result('act', cmd('place_inside', 0), raw, controller_feedback=True)
+        raw.update(ok=False, error={'code': 'postcondition_error', 'stage': 'released_placement_unconfirmed'})
+        raw.pop('effect')
+        failure = public_result('act', cmd('place_inside', 0), raw, controller_feedback=True)
+        self.assertEqual(success, failure)
+        self.assertEqual(failure['outcome'], 'unconfirmed')
+        self.assertEqual(failure['effect']['status'], 'release_executed')
+
+    def test_grasp_requires_sensor_and_retry_reuses_before_reading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'state.json'
+            f = Feedback('evidence', path)
+            f.receive('initialize', {}, packet(0, 'empty'))
+            args = cmd('grasp', 0)
+            motor = packet(1, 'holding')
+            raw = json.loads(motor.content[0].text)
+            raw['manipulation_command'] = {'source': 'manipulation_controller', 'dispatched': True}
+            motor.content[0] = txt(raw)
+            first = f.receive('act', args, motor)
+            self.assertEqual(body(first)['outcome'], 'success')
+            self.assertEqual(Feedback('evidence', path).receive('act', args, motor), first)
+            raw['hand'].pop('source')
+            self.assertEqual(public_result('act', args, raw, controller_feedback=True)['outcome'], 'unconfirmed')

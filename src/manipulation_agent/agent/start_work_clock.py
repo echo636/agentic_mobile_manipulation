@@ -1,6 +1,7 @@
 """Retain public request times for the work that an actor reports as a process start."""
 from __future__ import annotations
 
+from .action_outcome import accepted, recorded_request
 import json
 
 from ..runtime.elapsed_clock import elapsed_seconds
@@ -13,8 +14,8 @@ def clock_field(planner, name, arguments, body, active):
     revision = arguments.get('revision')
     after = (body.get('observation') or {}).get('revision')
     clock = elapsed_seconds(body.get('elapsed_robot_seconds'))
-    if (type(revision) is not int or after != revision + 1 or clock is None or not body.get('ok')
-            or (body.get('effect') or {}).get('status') != 'request_processed'):
+    if (type(revision) is not int or after != revision + 1 or clock is None or not accepted(body)
+            or not recorded_request(body.get('effect') or {})):
         return {}
     work = next((node['work'] for node in plan['nodes'] if node['id'] == active), None)
     return {'public_start_work_clock': {'work': work, 'robot_s': clock}} if work else {}

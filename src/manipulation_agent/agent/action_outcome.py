@@ -1,0 +1,97 @@
+"""Public primitive outcomes from navigation, actuator commands and gripper measurements."""
+
+NAVIGATION = {
+    'reached': ('success', 'Reached the selected destination.'),
+    'approached': ('success', 'Reached an approach to the selected target.'),
+    'incomplete': ('failed', 'Did not reach the selected destination.'),
+    'already_at_closest_approach': ('failed', 'No closer approach was reached.'),
+    'endpoint_applied': ('unconfirmed', 'Navigation command applied. Arrival is unconfirmed.'),
+}
+# Report only controller problems a robot can observe when selecting or moving.
+COMMAND_PROBLEMS = {
+    'execution_error': 'The executor failed during the action. Its physical effect is unknown.',
+    'physics_instability': 'The simulator reported unstable physics during the action.',
+    'action_timeout': 'The executor timed out during the action.',
+    'sampling_error': 'The executor could not find a feasible pose for the action.',
+    'placement_surface_unavailable': 'No receiving surface was found at the selected point.',
+    'fixed_object': 'Cannot grasp the selected surface.',
+    'same_placement_object': 'The selected point is not a separate placement destination. No release was executed.',
+    'no_surface_at_point': 'No target surface was found at the selected pixel.',
+    'invalid_visual_target': 'The controller cannot use the selected target for this action.',
+    'needs_macro_navigation': 'The target is outside the local approach range.',
+    'local_adjustment_blocked': 'The local approach was blocked.',
+    'local_adjustment_exhausted': 'The local controller ran out of attempts.',
+    'look_rotation_blocked': 'The requested turn was blocked.',
+    'navigation_unreachable': 'The controller found no route to the selected target.',
+    'navigation_search_exhausted': 'Route search ended before a route was found.',
+    'navigation_invalid_start': 'The controller could not start from the current base position.',
+    'navigation_stalled': 'The base made no navigation progress.',
+    'navigation_path_blocked': 'The selected route was blocked.',
+}
+PLACEMENTS = {'place_on_top', 'place_inside', 'place_under', 'place_next_to'}
+AFTER_RELEASE = {
+    'released_placement_unconfirmed', 'released_supported_not_adjacent',
+    'released_supported_payload_unconfirmed', 'released_inside_payload_unconfirmed',
+}
+
+
+def accepted(body):
+    """An unconfirmed physical effect can still be a valid, issued request."""
+    return body.get('ok') is True or body.get('outcome') == 'unconfirmed'
+
+
+def recorded_request(effect):
+    # Remember the actor's request even when its motor supplied no dispatch
+    # telemetry. The DAG must not infer that the physical effect occurred.
+    return effect.get('status') in {'request_processed', 'unknown', 'started', 'release_executed',
+                                    'completed', 'approached', 'reached', 'endpoint_applied'}
+
+
+def classify(primitive, raw, hand, previous_hand):
+    motor = raw.get('effect') or {}
+    error = raw.get('error') or {}
+    command = raw.get('manipulation_command') or {}
+    dispatched = (command.get('dispatched') if command.get('source') == 'manipulation_controller'
+                  else None)
+    completed = (raw.get('ok') is True and motor.get('primitive') == primitive
+                 and motor.get('status') == 'completed'
+                 and motor.get('verification') == 'executor_operation_only')
+
+    problem = COMMAND_PROBLEMS.get(error.get('code'))
+    if raw.get('ok') is False and problem is not None:
+        return 'failed', ('not_executed' if dispatched is False else 'incomplete'), problem
+    if dispatched is False:
+        return 'failed', 'not_executed', 'The controller did not start the requested manipulation.'
+    if primitive == 'navigate_to':
+        if motor.get('primitive') == primitive and raw.get('ok') is True:
+            status = motor.get('navigation_status')
+            if status in NAVIGATION:
+                outcome, message = NAVIGATION[status]
+                return outcome, status, message
+            return 'unconfirmed', 'unknown', 'Arrival is unconfirmed.'
+        if raw.get('ok') is False:
+            return 'failed', 'incomplete', 'The navigation command did not complete.'
+    if primitive in {'look', 'wait'}:
+        if completed:
+            return 'success', 'completed', 'Turn completed.' if primitive == 'look' else 'Wait completed.'
+        if raw.get('ok') is False:
+            return 'failed', 'incomplete', 'The requested motion or wait did not complete.'
+    if primitive == 'grasp' and (dispatched is True or completed):
+        if hand == 'holding' and previous_hand == 'empty':
+            return 'success', 'completed', 'The gripper now holds an object.'
+        if hand == 'empty':
+            return 'failed', 'incomplete', 'The gripper is empty after the grasp.'
+    if primitive in PLACEMENTS:
+        # These motor paths all passed the release command. Suppress their
+        # simulator-only support, containment and payload checks on both paths.
+        if ((completed and (motor.get('local_adjustment') or {}).get('operation_committed') is True)
+                or (dispatched is True and error.get('code') == 'postcondition_error'
+                    and error.get('stage') in AFTER_RELEASE)):
+            return 'unconfirmed', 'release_executed', 'Released. Final placement unconfirmed.'
+    if primitive == 'release' and previous_hand == 'holding' and hand == 'empty':
+        return 'success', 'completed', 'The gripper released its load.'
+    if primitive == 'grasp' and dispatched is True:
+        return 'unconfirmed', 'started', 'Grasp attempted. Pickup unconfirmed.'
+    if dispatched is True:
+        return 'unconfirmed', 'started', 'Action started. Physical result unconfirmed.'
+    return 'unconfirmed', 'unknown', 'Physical result unconfirmed.'

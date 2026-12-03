@@ -1,6 +1,7 @@
 """Read-only second opinion on a proposed work completion in the original DAG."""
 from __future__ import annotations
 
+from .action_outcome import accepted
 import fcntl
 import hashlib
 import json
@@ -57,7 +58,7 @@ def review_work(planner, id, revision, evidence):
 
 def review_reopened_work(planner, name, arguments, body):
     """Review a matched earlier photo when the actor inspects scheduled work."""
-    if (name != 'act' or arguments.get('primitive') != 'open' or body.get('ok') is not True
+    if (name != 'act' or arguments.get('primitive') != 'open' or not accepted(body)
             or not body.get('reference_context') or not body.get('evidence_id')):
         return None
     observation = body.get('observation') or {}

@@ -1,4 +1,5 @@
 """Remember the robot's latest observed release for a later control review within the same work."""
+from .action_outcome import accepted, recorded_request
 import base64
 import hashlib
 
@@ -43,8 +44,8 @@ class PlacementPhotos:
         target = arguments.get('target') or {}
         request_rev = arguments.get('revision')
         if (not owner or not before or type(request_rev) is not int or rev != request_rev + 1
-                or (body.get('observation') or {}).get('revision') != rev or body.get('ok') is not True
-                or (body.get('effect') or {}).get('status') != 'request_processed' or not valid_point(target.get('point'))):
+                or (body.get('observation') or {}).get('revision') != rev or not accepted(body)
+                or not recorded_request(body.get('effect') or {}) or not valid_point(target.get('point'))):
             return
         old, previous_parts = before
         if old.get('revision') != request_rev:

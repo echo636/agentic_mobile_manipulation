@@ -1,6 +1,7 @@
 """Optional, advisory RGB-based review for the original single-actor DAG route."""
 from __future__ import annotations
 
+from .action_outcome import accepted
 import fcntl
 import hashlib
 import json
@@ -55,7 +56,7 @@ class AccessReview:
         self.state = planner.output / 'access_review_state.json'
 
     def claim(self, name, arguments, body):
-        if name not in ('act', 'look') or body.get('ok') is not True:
+        if name not in ('act', 'look') or not accepted(body):
             return False
         revision = (body.get('observation') or {}).get('revision')
         previous = arguments.get('revision')

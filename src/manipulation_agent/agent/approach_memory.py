@@ -1,6 +1,7 @@
 """Recall the approach to a previously reported placement from the robot's RGB."""
 from __future__ import annotations
 
+from .action_outcome import accepted, recorded_request
 import base64
 import io
 import json
@@ -80,7 +81,7 @@ def capture(planner, arguments, body, before):
     after = body.get('observation') or {}
     if (not owner or not before or not valid_point(selected.get('point')) or type(revision) is not int
             or before[0].get('revision') != revision or after.get('revision') != revision + 1
-            or not body.get('ok') or (body.get('effect') or {}).get('status') != 'request_processed'):
+            or not accepted(body) or not recorded_request(body.get('effect') or {})):
         return
     frames = zip(before[0]['images'], before[1])
     source = next(((m, p) for m, p in frames if m['image_ref'] == selected.get('image_ref')), None)
@@ -103,7 +104,7 @@ def capture(planner, arguments, body, before):
 
 
 def recall(planner, arguments, body):
-    if arguments.get('primitive') != 'navigate_to' or not body.get('ok'):
+    if arguments.get('primitive') != 'navigate_to' or not accepted(body):
         return []
     obs = body.get('observation') or {}
     if obs.get('revision') != (planner.observation or {}).get('revision'):

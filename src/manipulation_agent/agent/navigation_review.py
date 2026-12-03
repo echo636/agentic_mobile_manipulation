@@ -1,4 +1,5 @@
 """Ask for one observation suggestion when several navigation attempts keep yielding similar RGB."""
+from .action_outcome import accepted
 import base64
 import fcntl
 import io
@@ -69,7 +70,7 @@ class NavigationReview:
     def claim(self, name, args, body):
         observation = body.get('observation') or {}
         revision = observation.get('revision')
-        if (body.get('ok') is not True or not body.get('evidence_id') or
+        if (not (accepted(body) or body.get('outcome') == 'failed') or not body.get('evidence_id') or
                 type(revision) is not int or type(args.get('revision')) is not int or
                 revision != args['revision'] + 1):
             return None

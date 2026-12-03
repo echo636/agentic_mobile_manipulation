@@ -1,4 +1,5 @@
 """A second reading of actor-revised work after its first public motor observation."""
+from .action_outcome import accepted, recorded_request
 import hashlib
 import json
 import time
@@ -38,8 +39,8 @@ def review(planner, arguments, body):
     edit = plan.get("method_edits", {}).get(active)
     revision = (body.get("observation") or {}).get("revision")
     if (not edit or "attempted_revision" in edit or not planner.images
-            or body.get("ok") is not True or not body.get("evidence_id")
-            or (body.get("effect") or {}).get("status") != "request_processed"
+            or not accepted(body) or not body.get("evidence_id")
+            or not recorded_request(body.get("effect") or {})
             or type(arguments.get("revision")) is not int or type(revision) is not int
             or revision != arguments["revision"] + 1 or revision != (planner.observation or {}).get("revision")):
         return None

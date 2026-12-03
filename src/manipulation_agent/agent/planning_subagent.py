@@ -219,7 +219,7 @@ class PlanningSubagent:
             active = (self.plan or {}).get('execution', {}).get('active')
             self.feedback.append({'tool': name, 'arguments': arguments,
                 'actor_selected_work': active,
-                **{key: body[key] for key in ('ok', 'evidence_id', 'effect', 'error', 'runtime', 'hand') if key in body}})
+                **{key: body[key] for key in ('outcome', 'ok', 'evidence_id', 'effect', 'error', 'runtime', 'hand') if key in body}})
             self.feedback_count += 1
             self.action_seconds += body.get('runtime', {}).get('tool_seconds', 0.)
             clock_evidence = {}

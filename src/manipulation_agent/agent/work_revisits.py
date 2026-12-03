@@ -1,4 +1,5 @@
 """Advisor estimates for revisiting pending work, anchored to the actor's public report."""
+from .action_outcome import accepted, recorded_request
 from collections import deque
 import math
 
@@ -96,8 +97,8 @@ def install(plan, previous):
 def record_handoff(plan, name, arguments, body):
     """Anchor the first matching public request while its start work is selected."""
     primitive = arguments.get('primitive')
-    if (name != 'act' or not primitive or not body.get('ok')
-            or (body.get('effect') or {}).get('status') != 'request_processed'):
+    if (name != 'act' or not primitive or not accepted(body)
+            or not recorded_request(body.get('effect') or {})):
         return None
     active = plan.get('execution', {}).get('active')
     rows = plan.get('revisits', ())
@@ -396,7 +397,7 @@ def _command_stamp(name, arguments, body, previous_revision, previous_clock):
             or previous_revision != arguments['revision'] or type(revision) is not int
             or revision != previous_revision + 1 or observation.get('observation_mode') != 'rgb_only'
             or not _reading(previous_clock) or not _reading(clock) or clock < previous_clock
-            or body.get('ok') is not True):
+            or not accepted(body)):
         return None
     return {'command': arguments['primitive'] if name == 'act' else name, 'revision': revision,
             'request': previous_clock, 'reply': clock}
@@ -440,7 +441,7 @@ class PendingStartClock:
         self.last_observation = (stamp['revision'], stamp['reply'])
         command = stamp['command']
         if (command in ('open', 'close', 'toggle_on', 'toggle_off')
-                and (body.get('effect') or {}).get('status') == 'request_processed'):
+                and recorded_request(body.get('effect') or {})):
             group = self.controls.setdefault(command, {'first': stamp, 'count': 0})
             group.update(last=stamp, count=group['count'] + 1)
 
