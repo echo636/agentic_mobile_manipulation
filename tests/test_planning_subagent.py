@@ -102,6 +102,65 @@ class PlannerContracts(unittest.IsolatedAsyncioTestCase):
             self.assertIn('action_dispatched_during_consultation',kinds)
             self.assertIn('async_plan_delivered',kinds)
 
+    async def test_actor_can_save_opening_progress_and_request_fresh_advice(self):
+        from manipulation_agent.agent.async_planner import AsyncPlanner
+
+        # Cover both sides of the race between the first answer and the second request.
+        for delivery_before_request in (False, True):
+            with self.subTest(delivery_before_request=delivery_before_request), tempfile.TemporaryDirectory() as directory:
+                contexts = []
+                release = threading.Event()
+                def request(payload):
+                    contexts.append(json.loads(payload['input'][0]['content'][0]['text']))
+                    if not release.wait(5):
+                        raise TimeoutError('Opening consultation was never released')
+                    return response(PLAN if len(contexts) == 1 else {
+                        'nodes': [{'id': 'b', 'work': 'Deliver the tray.', 'after': []}],
+                        'next': ['b'], 'memory': []})
+
+                planner = PlanningSubagent(instruction='Serve cups.', model='test', effort='high',
+                    request=request, output=directory, capabilities='grasp, place')
+                self.addCleanup(planner.events.close)
+                upstream = SimpleNamespace(list_tools=AsyncMock(return_value=types.ListToolsResult(
+                    tools=[types.Tool(**spec) for spec in tool_specs('basic-skills')])),
+                    call_tool=AsyncMock(side_effect=lambda name, _: rgb_result(0 if name == 'initialize' else 1)))
+                bg = AsyncPlanner(planner)
+                server = await create_server(upstream, planner, background=bg)
+                async def call(name, **kwargs):
+                    return json.loads((await server.call_tool(name, kwargs))[0].text)
+
+                await server.call_tool('initialize', {})
+                await call('plan_task', progress='Starting.')
+                evidence = [{'id': 'a', 'evidence': 'Cups visible on tray.'}]
+                accepted = await call('update_plan', changes={'upsert': PLAN['nodes'], 'remove': []},
+                                      completed=evidence, active='b', progress='Tray loaded.')
+                self.assertTrue(accepted['ok'])
+                await server.call_tool('act', {'primitive': 'grasp', 'revision': 0})
+                opening = bg.task
+                if delivery_before_request:
+                    release.set()
+                    await opening
+                reply = await call('plan_task', progress='Calculate the return trip.')
+                if not delivery_before_request:
+                    self.assertEqual(reply['status'], 'queued')
+                    poll = await call('plan_task', progress='Checking status.')
+                    self.assertEqual(poll['call_id'], reply['call_id'])
+                    release.set()
+                    await opening
+                    reply = bg.collect()
+                self.assertEqual(reply['status'], 'superseded')
+                self.assertNotEqual(reply['call_id'], reply['followup']['call_id'])
+                self.assertEqual(planner.plan['execution']['active'], 'b')
+                self.assertEqual(planner.plan['execution']['completed']['a']['evidence'], evidence[0]['evidence'])
+                await bg.task
+                self.assertEqual(bg.collect()['status'], 'ready')
+                self.assertEqual(len(contexts), 2)
+                self.assertEqual(contexts[1]['progress_from_actor'], 'Calculate the return trip.')
+                self.assertEqual(contexts[1]['observation']['revision'], 1)
+                self.assertIn('a', contexts[1]['previous_plan']['execution']['completed'])
+                self.assertEqual(planner.plan['execution']['active'], 'b')
+                self.assertEqual([call.args[0] for call in upstream.call_tool.call_args_list], ['initialize', 'act'])
+
     async def test_async_late_replan_preserves_actor_edit_and_failed_opening_can_continue(self):
         from manipulation_agent.agent.async_planner import AsyncPlanner
         def broken(payload):

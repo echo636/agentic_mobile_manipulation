@@ -247,13 +247,16 @@ class PlanningSubagent:
                     self.events.append({'at': now(), 'kind': 'advisor_request_handoff',
                                         'plan_version': updated['version'], **updated['execution']['request_selection']})
 
-    def update(self, completed, active, progress, changes=None, memory=None, partial=None, *, inline_motor=False, control_observations=None):
+    def update(self, completed, active, progress, changes=None, memory=None, partial=None, *, inline_motor=False, control_observations=None, allow_initial_nodes=False):
         if control_observations is not None and not self.track_control_requests:
             return {'ok': False, 'error': 'Control request tracking is disabled.'}
         if partial is not None and not self.work_checkpoints:
             return {'ok': False, 'error': 'Partial work was not enabled for this episode.'}
         if self.plan is None and not self.actor_authored:
-            return {'ok': False, 'error': 'Call plan_task to obtain a work graph first.'}
+            if not allow_initial_nodes:
+                return {'ok': False, 'error': 'Call plan_task to obtain a work graph first.'}
+            if not (changes or {}).get('upsert'):
+                return {'ok': False, 'error': 'Supply your work nodes in changes.upsert to save an initial plan.'}
         current = self.plan or {'nodes': [], 'next': [], 'memory': [], 'version': 0}
         nodes = {node['id']: node for node in current['nodes']}
         changes = changes or {'upsert': [], 'remove': []}

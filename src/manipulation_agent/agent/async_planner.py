@@ -14,10 +14,11 @@ ACTOR_INSTRUCTION = SYNC_INSTRUCTION.replace(
 
 
 def describe_tool(spec):
-    if spec['name'] != 'plan_task':
-        return spec
-    return {**spec, 'description': spec['description'] + ' Returns immediately. Continue working while it runs. '
-            'Repeated calls during a pending consultation share the same request.'}
+    if spec['name'] == 'plan_task':
+        return {**spec, 'description': spec['description'] + ' Returns immediately. While a request is pending, asking again after a DAG edit queues a fresh consultation.'}
+    if spec['name'] == 'update_plan':
+        return {**spec, 'description': spec['description'] + ' While the first consultation runs, you may create nodes and record progress in the same update.'}
+    return spec
 
 
 class AsyncPlanner:
@@ -28,6 +29,7 @@ class AsyncPlanner:
         self.cancel = threading.Event()
         self.opening_requested = False
         self.closed = False
+        self.followup = None
 
     def _request(self, ticket):
         # The worker receives only the frozen provider payload. It cannot change the graph or command the robot.
@@ -42,6 +44,12 @@ class AsyncPlanner:
     def submit(self, progress):
         if self.closed:
             return {'ok': False, 'status': 'closed'}
+        if self.task is not None and self.planner.plan is not self.ticket.source_plan:
+            # Polls of the same DAG must not displace the actor's reason for replanning.
+            if self.followup is None or self.followup[0] is not self.planner.plan:
+                self.followup = (self.planner.plan, progress)
+            return {'ok': True, 'status': 'queued', 'call_id': self.ticket.call_id,
+                    'message': 'Your updated DAG and latest observation will be used when the current consultation finishes.'}
         if self.task is None:
             ticket = self.planner.prepare_consultation(progress)
             if isinstance(ticket, dict):
@@ -80,6 +88,10 @@ class AsyncPlanner:
                     'actions_since_request': actions}
         self.planner.events.append({'at': now(), 'kind': 'async_plan_delivered', **metadata,
             'provider_seconds': latency, 'delivery_lag_seconds': time.monotonic() - finished})
+        if self.followup is not None:
+            _, progress = self.followup
+            self.followup = None
+            metadata['followup'] = self.submit(progress)
         return {**metadata, 'result': result}
 
     def close(self):

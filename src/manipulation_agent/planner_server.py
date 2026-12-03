@@ -67,14 +67,15 @@ async def create_server(session, planner, *, review=None, navigation_review=None
                     if background is None:
                         result = await asyncio.to_thread(planner.consult, arguments['progress'])
                     else:
-                        result = background.collect() or background.submit(arguments['progress'])
+                        pending = background.submit(arguments['progress'])
+                        result = background.collect() or pending
                     return [types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
                 if name == 'update_plan':
                     if planner.work_boundary_handoff:
                         arguments.setdefault('progress', '')
                     previous_plan = planner.plan or {}
                     previous_active = previous_plan.get('execution', {}).get('active')
-                    result = planner.update(**arguments)
+                    result = planner.update(**{**arguments, 'allow_initial_nodes': bool(background and background.opening_work_allowed())})
                     result = await dispatch(result, arguments, previous_active, previous_plan.get('nodes', ()))
                     if work_turn:
                         result = work_turn.transfer(result, previous_active, arguments.get('partial') or ())
