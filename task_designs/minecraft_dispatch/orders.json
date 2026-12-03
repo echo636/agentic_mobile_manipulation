@@ -1,0 +1,76 @@
+[
+  {
+    "id": "dispatch_gallery", "title": "巡展藏品轮换", "focus": "整批轮转与就近换箱",
+    "waves": [
+      ["diamond emerald", "paper book", "feather quartz"],
+      ["paper book", "feather quartz", "diamond emerald"],
+      ["feather book", "diamond quartz", "paper emerald"],
+      ["diamond paper", "book emerald", "quartz feather"],
+      ["emerald quartz", "diamond feather", "paper book"],
+      ["book quartz", "paper feather", "diamond emerald"]
+    ]
+  },
+  {
+    "id": "dispatch_relay", "title": "跨站接力与归集", "focus": "分散、合并、再分发有限库存",
+    "waves": [
+      ["diamond emerald quartz", "paper book feather", "string flint"],
+      ["diamond book", "emerald quartz feather string", "paper flint"],
+      ["quartz string paper", "flint diamond", "book emerald feather"],
+      ["emerald feather", "book paper", "diamond quartz string flint"],
+      ["book flint string", "diamond emerald quartz", "paper feather"],
+      ["paper diamond", "flint feather quartz", "book string emerald"],
+      ["diamond emerald quartz", "paper book feather", "string flint"]
+    ]
+  },
+  {
+    "id": "dispatch_kiln", "title": "窑场分批交付", "focus": "两座共享熔炉、逐轮增长的熟料需求和运输重叠",
+    "waves": [
+      ["diamond paper", "emerald quartz", "book feather"],
+      ["stone:2 emerald", "diamond feather", "paper book quartz"],
+      ["glass:2 book", "stone:3 quartz", "diamond emerald feather"],
+      ["brick:2 diamond", "glass:3 emerald", "stone:4 paper"],
+      ["stone:5 book quartz", "brick:3 feather", "glass:4 diamond"],
+      ["brick:4 glass:2 paper", "glass:3 book emerald", "stone:6 diamond"],
+      ["glass:6 quartz", "stone:7 paper", "brick:5 book feather"]
+    ]
+  },
+  {
+    "id": "dispatch_exchange", "title": "三站精确拆单与回收", "focus": "有限同种货物跨站拆堆、差额回收",
+    "waves": [
+      ["paper:4 emerald", "paper:2 quartz:3", "book:3 diamond"],
+      ["paper:2 quartz:2", "book:2 emerald", "paper:4 book diamond quartz"],
+      ["book paper:3", "paper:3 diamond quartz", "book:2 emerald quartz:2"],
+      ["quartz:3 diamond", "paper:4 book", "paper:2 book:2 emerald"],
+      ["book:3 emerald", "quartz:2 paper:3", "paper:3 diamond quartz"],
+      ["diamond book:2", "paper:5 quartz", "emerald quartz:2 paper book"],
+      ["paper:4 emerald", "book:3 diamond", "quartz:3 paper:2"]
+    ]
+  },
+  {
+    "id": "dispatch_foundry", "title": "冶炼厂滚动备货", "focus": "铁、玻璃、石料、砖的炉位竞争和顺路发运",
+    "waves": [
+      ["quartz paper", "book diamond", "emerald feather"],
+      ["iron_ingot:2 emerald", "paper feather", "quartz diamond"],
+      ["glass:2 quartz", "iron_ingot:3 book", "emerald paper"],
+      ["stone:2 paper", "glass:3 diamond", "iron_ingot:4 feather"],
+      ["brick:2 book", "stone:3 quartz", "glass:4 iron_ingot:2"],
+      ["iron_ingot:5 feather", "brick:3 paper", "stone:4 diamond"],
+      ["glass:5 emerald", "stone:5 book", "brick:4 iron_ingot:3"],
+      ["brick:5 diamond", "iron_ingot:6 quartz", "glass:6 stone:6"]
+    ]
+  },
+  {
+    "id": "dispatch_network", "title": "四站联合轮班", "focus": "四目的地调拨、持续持有的货物与多炉加工",
+    "waves": [
+      ["diamond quartz", "book feather", "emerald paper", "flint string"],
+      ["book string", "emerald quartz", "flint diamond", "feather paper"],
+      ["glass:2 emerald", "flint book", "paper quartz", "string diamond"],
+      ["stone:2 paper", "glass:3 string", "diamond feather", "quartz book"],
+      ["brick:2 book", "diamond quartz", "stone:3 string", "glass:4 emerald"],
+      ["glass:5 feather", "stone:4 flint", "brick:3 paper", "diamond book"],
+      ["stone:5 quartz", "brick:4 string", "emerald flint", "glass:6 diamond"],
+      ["iron_ingot:2 diamond", "glass:7 paper", "stone:6 book", "brick:5 feather"],
+      ["brick:6 quartz", "iron_ingot:3 emerald", "glass:8 flint", "stone:7 string"]
+    ]
+  }
+]

@@ -40,6 +40,9 @@ def main(args):
     world.mkdir()
     (work/'frames').mkdir()
     cases=[*json.loads((HERE/'cases.json').read_text()),HANDOFF_CONTROL,MCU_BEEF]
+    if args.case.startswith('dispatch_'):
+        from dispatch_orders import load_dispatch_cases
+        cases.extend(load_dispatch_cases())
     case=next(c for c in cases if c['id']==args.case)
     required={j['output']:j['count'] for j in case['jobs']}
     instruction='Deliver '+', '.join(f'{n} {item}' for item,n in required.items())+' to the chest immediately beside your original spawn. Other chests hold supplies. Furnaces accept recipes and continue operating while you are elsewhere.'
@@ -51,6 +54,8 @@ def main(args):
         instruction='Deliver one diamond to the chest immediately beside your original spawn.'
     if any(j['skill']=='smelt' for j in case['jobs']):
         instruction+=' Available recipes are cobblestone to stone and sand to glass, ten seconds per item with coal as fuel.'
+    if case.get('score') == 'dispatch':
+        required = {'accepted_waves': len(case['waves'])}
     instruction=case.get('instruction',instruction)
     cuberite_world(args.install.resolve(),world,case,measure_work=args.measure_work)
     with socket.socket() as s:
