@@ -52,6 +52,15 @@ class PublicActionOutcomes(unittest.TestCase):
             self.assertIn(phrase, result['effect']['message'])
             self.assertNotIn('PRIVATE', str(result))
 
+    def test_closed_container_precondition_reaches_actor(self):
+        args = cmd('place_inside', 0)
+        raw = {'ok': False, 'error': {'code': 'container_closed', 'message': 'PRIVATE_NAME'},
+               'manipulation_command': {'source': 'manipulation_controller', 'dispatched': False}}
+        result = public_result('act', args, raw, controller_feedback=True)
+        self.assertEqual((result['outcome'], result['effect']['status']), ('failed', 'not_executed'))
+        self.assertIn('requires an open container', result['effect']['message'])
+        self.assertNotIn('PRIVATE_NAME', str(result))
+
     def test_attachment_refusal_reports_selection_problem_without_identifying_objects(self):
         raw = {'ok': False, 'error': {'code': 'unsupported_relation', 'message': 'PRIVATE_SOCKET'},
                'manipulation_command': {'source': 'manipulation_controller', 'dispatched': False},

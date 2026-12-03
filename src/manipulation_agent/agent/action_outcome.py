@@ -15,6 +15,7 @@ COMMAND_PROBLEMS = {
     'sampling_error': 'The executor could not find a feasible pose for the action.',
     'placement_surface_unavailable': 'No receiving surface was found at the selected point.',
     'fixed_object': 'Cannot grasp the selected surface.',
+    'container_closed': 'The controller requires an open container for this operation.',
     'same_placement_object': 'The selected point is not a separate placement destination. No release was executed.',
     'no_surface_at_point': 'No target surface was found at the selected pixel.',
     'invalid_visual_target': 'The controller cannot use the selected target for this action.',
