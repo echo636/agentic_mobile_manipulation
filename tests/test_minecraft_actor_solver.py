@@ -116,3 +116,19 @@ def test_replan_changes_next_at_equal_cost(tmp_path):
     ledger.observation.write_text('{"clock":5,"revision":1}')
     answer=ledger.apply({**base,'revision':1,'version':1,'work':[],'facts':facts('right')},solve)
     assert answer['previous_next']==['left'] and answer['next_work']==['right']
+
+
+def test_unranked_example_does_not_select_the_first_listed_zone(tmp_path):
+    from rolling_schedule import ScheduleLedger
+    rows=[dict(id='a',entry='east',active_s=None),dict(id='b',entry='west',active_s=None)]
+    for name, work in [('forward',rows),('back',list(reversed(rows)))]:
+        folder=tmp_path/name
+        folder.mkdir()
+        ledger=ScheduleLedger(folder,'rolling')
+        ledger.observation.write_text('{"clock":0,"revision":0}')
+        answer=ledger.apply(dict(start_zone='spawn',evidence='no measured routes',revision=0,
+                                 version=0,work=work),solve)
+        assert answer['status']=='ordering_unresolved'
+        assert answer['feasible_order']==[row['id'] for row in work]
+        assert answer['next_work']==[]
+        assert [(r['id'],r['entry']) for r in answer['first_choices']]==[('a','east'),('b','west')]

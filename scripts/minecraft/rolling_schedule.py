@@ -18,7 +18,9 @@ moving, using revision from the latest image and version 0. Use coarse milestone
 stable ids. Uncertain times can be null. Conditions let a row depend on a named fact
 matching a value. Record a provisional assumption explicitly in evidence. The long-term
 objective and physical verification still govern your actions. An input receipt alone
-does not verify a result. You can act on a better observation immediately.
+does not verify a result. You can act on a better observation immediately. If a comparison is
+unresolved, first_choices lists possible starts and what they depend on. Use current visual
+evidence to choose among them or refine the graph; feasible_order is only one legal example.
 """
     if policy == 'initial':
         return common + 'The solver will retain this opening estimate for reference throughout the episode.\n'
@@ -173,10 +175,22 @@ class ScheduleLedger:
         receipt = solve(dict(start_zone=args['start_zone'], evidence=args['evidence'], work=active,
                              transfers=state['transfers'], default_transfer_s=state['default_transfer_s']), running=underway)
         previous = state.get('receipt',{})
-        previous_order = previous.get('order') or previous.get('feasible_order') or []
-        order = receipt.get('order') or receipt.get('feasible_order') or []
+        previous_next = previous.get('next_work', [])
+        next_work = (receipt.get('order') or [])[:1]
+        if active and receipt.get('order') is None:
+            # The topological seed follows submission order and has no cost advantage.
+            # Expose only legal possible starts; in-flight dependencies may imply a wait.
+            choices = []
+            for row in sorted(active, key=lambda item:item['id']):
+                parents = set(row.get('after', []))
+                if parents <= underway.keys():
+                    choices.append(dict(id=row['id'],entry=row['entry'],
+                                        wait_for_result=sorted(parents-set(row.get('after_active', [])))))
+            receipt['first_choices'] = choices
+            if len(choices) == 1:
+                next_work = [choices[0]['id']]
         state['version'] += 1
         state.update(start_zone=args['start_zone'], **proof)
-        return dict(**receipt, version=state['version'], revision=obs['revision'], next_work=order[:1],
-                    previous_next=previous_order[:1], finished=list(finished), running=underway,
+        return dict(**receipt, version=state['version'], revision=obs['revision'], next_work=next_work,
+                    previous_next=previous_next, finished=list(finished), running=underway,
                     conditional_wait=sorted(blocked))
