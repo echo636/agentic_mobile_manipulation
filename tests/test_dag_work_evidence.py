@@ -20,6 +20,11 @@ except ModuleNotFoundError:
 
 @unittest.skipUnless(STAGED, 'Run in the staged original DAG actor with MCP')
 class WorkEvidenceReview(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def revisit_opinion(result):
+        return next(json.loads(part.text)['planner_revisit_opinion'] for part in result.content
+                    if part.type == 'text' and part.text.startswith('{"planner_revisit_opinion":'))
+
     async def asyncSetUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -53,7 +58,7 @@ class WorkEvidenceReview(unittest.IsolatedAsyncioTestCase):
         self.graph['execution']['completed'] = {'setup': {'work': 'Start the process'}}
         (self.folder / 'plan.json').write_text(json.dumps(self.graph))
         earlier = packet(0, front=scene(MIDDLE))
-        feedback = Feedback('evidence', reopen_reference=True)
+        feedback = Feedback('evidence', automatic_visual_history=True, reopen_reference=True)
         feedback.receive('initialize', {}, earlier)
         feedback.receive('act', cmd('close', 0), packet(1, front=scene()))
         result = feedback.receive('act', cmd('open', 1), packet(2, front=scene(MIDDLE), poison=True))
@@ -65,7 +70,7 @@ class WorkEvidenceReview(unittest.IsolatedAsyncioTestCase):
         planner, server = await self.connect(False, review_reopened_work=True)
         reviewed = await server.call_tool('act', args)
         self.assertEqual(reviewed.content[:len(result.content)], result.content)
-        opinion = json.loads(reviewed.content[-1].text)['planner_revisit_opinion']
+        opinion = self.revisit_opinion(reviewed)
         self.assertEqual((opinion['revision'], opinion['before_close_revision']), (2, 0))
         self.assertEqual(opinion['advisor_opinion'], self.answer)
         payload = self.request.call_args.args[0]
@@ -78,7 +83,7 @@ class WorkEvidenceReview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.motor.call_tool.await_count, 2)
         body = json.loads(result.content[0].text)
         self.assertTrue(review_reopened_work(planner, 'act', args, body)['reused'])
-        for edit in ({'reference_context': None}, {'ok': False}, {'reference_image': None}):
+        for edit in ({'reference_context': None}, {'ok': False, 'outcome': 'failed'}, {'reference_image': None}):
             self.assertIsNone(review_reopened_work(planner, 'act', args, {**body, **edit}))
         self.assertIsNone(review_reopened_work(planner, 'act', {**args, 'revision': 0}, body))
         self.assertIsNone(review_reopened_work(planner, 'look', args, body))
@@ -100,7 +105,7 @@ class WorkEvidenceReview(unittest.IsolatedAsyncioTestCase):
         self.graph['revisits'] = [revisit]
         (self.folder / 'plan.json').write_text(json.dumps(self.graph))
         planner, server = await self.connect(False, review_reopened_work=True)
-        feedback = Feedback('evidence', reopen_reference=True)
+        feedback = Feedback('evidence', automatic_visual_history=True, reopen_reference=True)
         feedback.receive('initialize', {}, packet(0, front=scene(MIDDLE)))
         feedback.receive('act', cmd('close', 0), packet(1, front=scene()))
         feedback.receive('act', cmd('toggle_on', 1), packet(2, front=scene()))
@@ -109,7 +114,7 @@ class WorkEvidenceReview(unittest.IsolatedAsyncioTestCase):
         self.motor.call_tool.return_value = original
         result = await server.call_tool('act', args)
         self.assertEqual(result.content[:len(original.content)], original.content)
-        reply = json.loads(result.content[-1].text)['planner_revisit_opinion']
+        reply = self.revisit_opinion(result)
         self.assertEqual(reply['node'], 'deliver')
         self.assertEqual(planner.plan, self.graph)
         packet_text = json.loads(self.request.call_args.args[0]['input'][0]['content'][0]['text'])
