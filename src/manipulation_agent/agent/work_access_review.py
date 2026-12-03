@@ -3,7 +3,7 @@ from collections import deque
 
 from .action_outcome import accepted
 from .placement_photos import active_work, camera_frames
-from .subagent_review import AccessReview
+from .subagent_review import AccessReview, reviewed_command
 
 GUIDANCE = (
     "Review the evidence for the currently selected work. Describe what is visible at each time, "
@@ -49,12 +49,12 @@ class WorkAccessReview:
             return None
         action = args.get('primitive') if name == 'act' else 'look'
         if self.first is not None:
-            self.commands.append({'tool': name, 'arguments': args, 'outcome': body.get('outcome')})
+            self.commands.append(reviewed_command(name, args, body))
             self.command_count += 1
         if action not in ('open', 'close', 'look'):
             self.opened, self.closed_passes = False, 0
             return None
-        if action == 'look' or not accepted(body):
+        if action == 'look' or not accepted(body) or (body.get('effect') or {}).get('status') == 'not_executed':
             return None
         if action == 'close':
             self.closed_passes += int(self.opened)

@@ -49,6 +49,21 @@ REVIEW_SCHEMA = {'type': 'object', 'additionalProperties': False,
                  'properties': {k: {'type': 'string'} for k in FIELDS}, 'required': list(FIELDS)}
 
 
+def reviewed_command(tool, arguments, receipt):
+    """Keep the result the actor saw alongside its command, including older RGB receipts."""
+    entry = {'tool': tool, 'arguments': arguments}
+    if receipt.get('outcome') is not None:
+        entry['outcome'] = receipt['outcome']
+    effect = receipt.get('effect') or {}
+    details = {key: effect[key] for key in ('status', 'message') if effect.get(key)}
+    if details:
+        entry['effect'] = details
+    error = receipt.get('error') or {}
+    if error.get('code'):
+        entry['error_code'] = error['code']
+    return entry
+
+
 class AccessReview:
     """Share a claim across native-client reconnects without holding a lock during inference."""
 
@@ -105,7 +120,7 @@ class AccessReview:
             'actor_reported_plan': planner.plan,
             'hand_sensor_reading': hand if hand in ('empty', 'holding') else 'unavailable',
             'recent_public_commands': [
-                {'tool': row['tool'], 'arguments': row['arguments']} for row in planner.feedback],
+                reviewed_command(row['tool'], row['arguments'], row) for row in planner.feedback],
         }
         if evidence is None:
             evidence = {'cycle_source_revisions': self.cycle_revisions}

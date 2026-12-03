@@ -168,6 +168,13 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
                 # Normal public evidence wrapper output, with unmeasured outcomes.
                 body = {k: body[k] for k in ('observation', 'elapsed_robot_seconds')}
                 body.update(ok=None, outcome='unconfirmed', evidence_id='view-'+str(len(calls)))
+                if len(calls) in (1, 2):
+                    # Older receipts mark the RPC accepted even when the actuator never started.
+                    body.pop('outcome')
+                    body.update(ok=True, effect={'status': 'not_executed', 'message': 'Controller did not start.',
+                                                 'hit': 'private-contents'})
+                elif len(calls) == 3:
+                    body['effect'] = {'status': 'incomplete', 'message': 'Destination not reached.'}
                 packet.content[0] = txt(body)
                 return packet
             upstream = SimpleNamespace(list_tools=AsyncMock(return_value=types.ListToolsResult(
@@ -185,8 +192,11 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
             parts = query['input'][0]['content']
             self.assertEqual(sum(p['type'] == 'input_image' for p in parts), 8)
             context = json.loads(parts[0]['text'])
-            self.assertEqual(context['earlier_revision'], 1)
-            self.assertEqual([r['arguments']['primitive'] for r in context['intervening_requests']], list(ops[1:8]))
+            self.assertEqual(context['earlier_revision'], 4)
+            self.assertEqual(context['recent_public_commands'][0]['effect'],
+                             {'status': 'not_executed', 'message': 'Controller did not start.'})
+            self.assertEqual(context['recent_public_commands'][2]['effect']['status'], 'incomplete')
+            self.assertEqual([r['arguments']['primitive'] for r in context['intervening_requests']], list(ops[4:8]))
             self.assertNotIn('private-contents', json.dumps(query))
 
     async def test_navigation_review_uses_delivered_images_and_adds_no_motor_actions(self):
