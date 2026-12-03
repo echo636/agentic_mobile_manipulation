@@ -187,11 +187,13 @@ from .agent.revisit_memory import RevisitMemory
 
 
 class Feedback:
-    def __init__(self, mode, path=None, *, revisit_memory=False, automatic_visual_history=False, jpeg_selection_images=False, reopen_reference=False, placement_history=False,
+    def __init__(self, mode, path=None, *, action_continuation=False, revisit_memory=False, automatic_visual_history=False, jpeg_selection_images=False, reopen_reference=False, placement_history=False,
                  retain_release_selections=False, earlier_close_views=False, immediate_access_views=False, navigation_progress=False, compare_route_observations=False, navigation_memory=False):
         if mode not in ('sensor_only', 'evidence'):
             raise ValueError('Unknown action feedback mode')
         self.navigation_progress = navigation_progress and mode == "evidence"
+        self.action_continuation = action_continuation
+        self.last_action_plan = None
         self.nav_state = None
         feature_dir = Path(path).with_suffix('.place-features') if path is not None else None
         self.places = NavigationMemory(feature_dir=feature_dir) if navigation_memory and mode == 'evidence' else None
@@ -229,6 +231,8 @@ class Feedback:
             if self.places is not None:
                 self.places = NavigationMemory(state.get('navigation_memory'), feature_dir)
             self.observation = state['observation']
+            if action_continuation:
+                self.last_action_plan = state.get('last_action_plan')
             if self.observed_route is not None:
                 self.observed_route.state = state.get('observed_route', {})
             if self.visits is not None:
@@ -262,6 +266,8 @@ class Feedback:
                     state['navigation_progress'] = self.nav_state
                 if self.visits is not None:
                     state['revisit_memory'] = self.visits.records
+                if self.last_action_plan:
+                    state['last_action_plan'] = self.last_action_plan
                 if self.last_close:
                     state['last_close'] = self.last_close
                 if self.last_comparison:
@@ -292,6 +298,8 @@ class Feedback:
             else:
                 body['visual_navigation_progress'] = progress
         parts = public_images(list(self.current.values()), history)
+        if self.last_action_plan and (body.get('observation') or {}).get('revision') == self.last_action_plan['step']:
+            parts.append(txt({'your_last_action_plan': self.last_action_plan}))
         if inspection is not None and self.enabled:
             # A deliberate zoom shows only the selected location. Keep earlier
             # selections as public references on ordinary replies.
@@ -332,6 +340,7 @@ class Feedback:
                            inspection=crop, placement_revision=args['revision'])
 
     def clear_observation(self):
+        self.last_action_plan = None
         if self.places is not None:
             self.places.disconnect()
         if self.observed_route is not None:
@@ -357,7 +366,7 @@ class Feedback:
                    if code == 'observation_unavailable' else code.replace('_', ' ').capitalize() + '.')
         return reply({'ok': False, 'error': {'code': code, 'message': message}}, error=True)
 
-    def receive(self, name, args, upstream):
+    def receive(self, name, args, upstream, *, authored_plan=None):
         first = upstream.content[0] if upstream.content else None
         if first is None or first.type != 'text' or not first.text.startswith('{'):
             if name in CAMERA_TOOLS:
@@ -394,6 +403,12 @@ class Feedback:
         placement_revision = reference['revision'] if reference else None
         if prev is not None and rev < prev:
             return self.render({'ok': False, 'error': {'code': 'stale_observation'}, 'observation': self.observation})
+        if obs != self.observation:
+            self.last_action_plan = None
+            if (self.action_continuation and authored_plan and name == 'act' and action_receipt
+                    and prev == args.get('revision') == rev - 1 and body.get('outcome') != 'failed'):
+                self.last_action_plan = {'step': rev, 'primitive': args['primitive'],
+                                         'selected_in': (args.get('target') or {}).get('image_ref'), **authored_plan}
         current_receipt = receipt_id(name, args, obs)
         hand = public_hand(raw)
         if self.visits is not None and obs != self.observation:
@@ -493,8 +508,9 @@ async def create_server(session, config):
     catalog = list((await session.list_tools()).tools)
     if not {t.name for t in catalog} <= BASIC_TOOLS:
         raise ValueError('Feedback requires a minimal or basic-skills robot endpoint')
-    if config.get('action_intent'):
-        catalog = [tool.model_copy(update={'inputSchema': with_action_intent(tool.inputSchema)})
+    continuation = config.get('action_continuation', False)
+    if config.get('action_intent') or continuation:
+        catalog = [tool.model_copy(update={'inputSchema': with_action_intent(tool.inputSchema, continuation=continuation)})
                    if tool.name == 'act' else tool for tool in catalog]
     if config['mode'] == 'evidence':
         catalog.append(types.Tool(**INSPECT_TOOL))
@@ -517,7 +533,8 @@ async def create_server(session, config):
         async with lock:
             with state.with_suffix('.lock').open('a') as lock_file:
                 await asyncio.to_thread(fcntl.flock, lock_file, fcntl.LOCK_EX)
-                yield Feedback(config['mode'], state, revisit_memory=config.get('revisit_memory', False), automatic_visual_history=config.get('automatic_visual_history', False),
+                yield Feedback(config['mode'], state, action_continuation=continuation,
+                               revisit_memory=config.get('revisit_memory', False), automatic_visual_history=config.get('automatic_visual_history', False),
                                jpeg_selection_images=config.get('jpeg_selection_images', False),
                                reopen_reference=config.get('reopen_reference', False),
                                placement_history=config.get('placement_history', False),
@@ -530,10 +547,13 @@ async def create_server(session, config):
 
     def wrap(name):
         async def invoke(**args):
-            if name == 'act' and config.get('action_intent'):
-                # Codex already recorded this field in the actor's own call.
-                # The motor and sensor receipt use only physical arguments.
-                args.pop('intended_effect', None)
+            authored_plan = None
+            if name == 'act' and (config.get('action_intent') or continuation):
+                effect = args.pop('intended_effect', None)
+                if continuation:
+                    followup = args.pop('next_if_observed', None)
+                    if isinstance(effect, str) and isinstance(followup, str):
+                        authored_plan = {'intended_effect': effect, 'next_if_observed': followup}
             if name == 'finish':
                 # Send closure immediately so it can interrupt an action holding the lock.
                 # Once it returns, local inspection must no longer serve that action's RGB.
@@ -559,7 +579,7 @@ async def create_server(session, config):
                     return feedback.inspect(args)
                 try:
                     upstream = await session.call_tool(name, args)
-                    return feedback.receive(name, args, upstream)
+                    return feedback.receive(name, args, upstream, authored_plan=authored_plan)
                 except asyncio.CancelledError:
                     feedback.invalidate()
                     raise

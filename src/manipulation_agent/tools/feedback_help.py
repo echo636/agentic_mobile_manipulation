@@ -34,13 +34,18 @@ def feedback_tool_description(tool, *, controller_feedback=False):
     return '\n'.join(lines)
 
 
-def with_action_intent(schema):
+def with_action_intent(schema, *, continuation=False):
     """Expose the actor's intended physical result in its own tool-call history."""
-    return {
-        **schema,
-        'properties': {'intended_effect': {
+    fields = {}
+    if continuation:
+        fields['next_if_observed'] = {
             'type': 'string',
-            'description': 'Briefly state the physical result this request is intended to produce for the current task.',
-        }, **schema['properties']},
-        'required': ['intended_effect', *schema['required']],
+            'description': ('Name the next concrete task action you intend to take if you see the intended '
+                            'effect. Include the relevant target or landmark when visible. Revise it if the observation differs.'),
+        }
+    fields['intended_effect'] = {
+        'type': 'string',
+        'description': 'Briefly state the physical result this request is intended to produce for the current task.',
     }
+    return {**schema, 'properties': {**fields, **schema['properties']},
+            'required': [*fields, *schema['required']]}

@@ -164,6 +164,8 @@ def main(argv=None, *, allow_client=False):
                    help='Attach selection panels and enabled history photos to ordinary replies')
     p.add_argument('--action-feedback', choices=['off', 'sensor_only', 'evidence'], default='off',
                    help='Select the RGB feedback contract for a minimal/basic-skills episode')
+    p.add_argument('--action-continuation', action='store_true',
+                   help='Carry the actor’s conditional next action across observations of the same motor result')
     p.add_argument('--action-intent', action='store_true',
                    help='Include the actor-authored intended physical result in RGB-feedback act calls')
     p.add_argument('--subagent-review', action='store_true',
@@ -327,6 +329,8 @@ def main(argv=None, *, allow_client=False):
     if args.navigation_progress and args.action_feedback != 'evidence':
         p.error('--navigation-progress requires evidence feedback')
     feedback_mode = args.action_feedback
+    if args.action_continuation:
+        args.action_intent = True
     if args.action_intent and feedback_mode == 'off':
         p.error('--action-intent uses the RGB feedback tool interface (--action-feedback sensor_only or evidence)')
     if (args.retain_release_selections or args.earlier_close_views or args.immediate_access_views) and feedback_mode != 'evidence':
@@ -367,10 +371,11 @@ def main(argv=None, *, allow_client=False):
         from manipulation_agent.agent.action_evidence import INSPECT_TOOL, SENSOR_INSTRUCTION, EVIDENCE_INSTRUCTION
         if args.action_intent:
             from manipulation_agent.tools.feedback_help import with_action_intent
-            catalog = [{**spec, 'inputSchema': with_action_intent(spec['inputSchema'])}
+            catalog = [{**spec, 'inputSchema': with_action_intent(spec['inputSchema'], continuation=args.action_continuation)}
                        if spec['name'] == 'act' else spec for spec in catalog]
         feedback_path = (args.output / 'feedback_config.json').resolve()
-        write_json(feedback_path, dict(mode=feedback_mode, action_intent=args.action_intent, navigation_memory=args.navigation_memory, compare_route_observations=args.compare_route_observations, revisit_memory=args.revisit_memory, automatic_visual_history=args.automatic_visual_history,
+        write_json(feedback_path, dict(mode=feedback_mode, action_intent=args.action_intent, action_continuation=args.action_continuation,
+                                       navigation_memory=args.navigation_memory, compare_route_observations=args.compare_route_observations, revisit_memory=args.revisit_memory, automatic_visual_history=args.automatic_visual_history,
                                        jpeg_selection_images=args.model_provider_profile == 'yyf',
                                        navigation_progress=args.navigation_progress, reopen_reference=args.reopen_reference,
                                        placement_history=args.placement_history,
@@ -545,6 +550,7 @@ def main(argv=None, *, allow_client=False):
                 "model_reasoning_effort": args.reasoning_effort, "observation_mode": "rgb_only", "action_feedback": feedback_mode,
                 "episode_deadline_unix":deadline.unix,"requested_timeout_seconds":args.timeout,
                 "agent_profile": args.agent_profile, "goal_skill": args.goal_skill, "action_intent": args.action_intent,
+                "action_continuation": args.action_continuation,
                 "rgb_reference_review": args.rgb_reference_review, "navigation_memory": args.navigation_memory,
                 "host": os.uname().nodename, "controller": client + "_cli", "command": command,
                 "instruction": args.instruction, "source": source_version(),

@@ -14,7 +14,7 @@ try:
     from mcp import types
     from PIL import Image
     from manipulation_agent.agent.action_evidence import crop_at, digest, INSPECT_TOOL, repeated_access
-    from manipulation_agent.evidence_server import Feedback, create_server, planner_parts, txt
+    from manipulation_agent.evidence_server import Feedback, create_server, planner_parts, receipt_id, txt
 except ImportError:
     types = None
 
@@ -79,6 +79,33 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
                 result = await server.call_tool('act', args)
                 upstream.call_tool.assert_awaited_with('act', request)
                 self.assertNotIn('Close the closet', str(result))
+
+    async def test_conditional_plan_follows_its_own_observation_and_never_reaches_the_motor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            upstream = SimpleNamespace(list_tools=AsyncMock(return_value=types.ListToolsResult(
+                tools=[types.Tool(**s) for s in tool_specs('basic-skills')])),
+                call_tool=AsyncMock(side_effect=[packet(0), packet(1), packet(1), packet(2)]))
+            path = Path(tmp) / 'state.json'
+            server = await create_server(upstream, dict(mode='evidence', state=str(path), action_continuation=True))
+            catalog = {t.name: t.inputSchema for t in await server.list_tools()}
+            self.assertIn('next_if_observed', catalog['act']['required'])
+            self.assertNotIn('next_if_observed', catalog['look']['properties'])
+            await server.call_tool('initialize', {})
+            physical = cmd('close', 0)
+            authored = dict(intended_effect='The compartment is closed.', next_if_observed='Approach the bench.')
+            result = await server.call_tool('act', {**physical, **authored})
+            upstream.call_tool.assert_awaited_with('act', physical)
+            plan = json.loads(result.content[-1].text)['your_last_action_plan']
+            self.assertEqual(plan, {**authored, 'selected_in': 'front-0', 'primitive': 'close', 'step': 1})
+            self.assertEqual(body(result)['evidence_id'], receipt_id('act', physical, body(result)['observation']))
+            for name, args in [('initialize', {}), ('inspect_target', dict(revision=1, image_ref='front-1', point=[.5,.5]))]:
+                seen = await server.call_tool(name, args)
+                cameras, _ = planner_parts(seen)
+                self.assertEqual(json.loads(cameras.content[-1].text)['your_last_action_plan'], plan)
+                self.assertEqual(sum(p.type == 'image' for p in cameras.content), 4)
+            changed = await server.call_tool('look', dict(revision=1, yaw_degrees=15))
+            self.assertNotIn('your_last_action_plan', changed.model_dump_json())
+            self.assertIsNone(Feedback('evidence', path, action_continuation=True).last_action_plan)
 
     def test_base_turn_range_is_visible_in_tool_text_and_rejected_request(self):
         spec = next(tool for tool in tool_specs('basic-skills') if tool['name'] == 'look')
