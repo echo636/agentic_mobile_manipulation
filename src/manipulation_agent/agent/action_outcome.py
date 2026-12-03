@@ -61,6 +61,8 @@ def classify(primitive, raw, hand, previous_hand):
     if raw.get('ok') is False and problem is not None:
         return 'failed', ('not_executed' if dispatched is False else 'incomplete'), problem
     if dispatched is False:
+        if raw.get('ok') is False and error.get('code') == 'unsupported_relation' and primitive in {'attach', 'hang'}:
+            return 'failed', 'not_executed', 'The controller rejected this attachment as incompatible with the selection.'
         return 'failed', 'not_executed', 'The controller did not start the requested manipulation.'
     if primitive == 'navigate_to':
         if motor.get('primitive') == primitive and raw.get('ok') is True:

@@ -37,6 +37,23 @@ class PublicActionOutcomes(unittest.TestCase):
             self.assertIn(phrase, result['effect']['message'])
             self.assertNotIn('PRIVATE', str(result))
 
+    def test_attachment_refusal_reports_selection_problem_without_identifying_objects(self):
+        raw = {'ok': False, 'error': {'code': 'unsupported_relation', 'message': 'PRIVATE_SOCKET'},
+               'manipulation_command': {'source': 'manipulation_controller', 'dispatched': False},
+               'hand': {'state': 'holding'}}
+        for primitive in ('attach', 'hang'):
+            with self.subTest(primitive=primitive):
+                result = public_result('act', cmd(primitive, 0), raw, controller_feedback=True)
+                self.assertEqual((result['outcome'], result['effect']['status']), ('failed', 'not_executed'))
+                self.assertIn('incompatible with the selection', result['effect']['message'])
+                self.assertEqual(result['hand'], {'state': 'unavailable'})
+                self.assertNotIn('PRIVATE', str(result))
+        other = public_result('act', cmd('spray', 0), raw, controller_feedback=True)
+        self.assertNotIn('attachment', other['effect']['message'])
+        raw['manipulation_command']['dispatched'] = True
+        result = public_result('act', cmd('attach', 0), raw, controller_feedback=True)
+        self.assertEqual(result['outcome'], 'unconfirmed')
+
     def test_wipe_reports_execution_or_the_controller_problem(self):
         args = cmd('wipe', 0)
         motor = {'ok': True, 'effect': {'primitive': 'wipe', 'wipe_command': 'executed'}}
