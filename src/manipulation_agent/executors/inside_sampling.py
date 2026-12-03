@@ -282,10 +282,7 @@ def closure_preference_available(backend):
     remaining = (local.limits.max_sampling_steps -
                  (backend.sampling_physics_steps-local.start_sampling))
     reserve = math.ceil(2./backend.og.sim.get_physics_dt())+10
-    active_route = 0. if local.route_started is None else local.clock()-local.route_started
-    work_seconds = local.clock()-local.started-local.route_wall_seconds-active_route
-    return (remaining > reserve and local.step_limit-(backend.steps-local.start_steps) > 50
-            and local.limits.wall_seconds-work_seconds > 30.)
+    return remaining > reserve and local.step_limit-(backend.steps-local.start_steps) > 50
 
 
 def sample_assembly_inside(backend, held, target, contents, *, point=None, residents=(),

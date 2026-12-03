@@ -19,7 +19,6 @@ class LocalLimits:
     floor_click_snap_m: float = 2.0
     max_env_steps: int = 600  # Atomic manipulation allowance, separate from episode policy.
     max_sampling_steps: int = 1200
-    wall_seconds: float = 300.0
 
     def __post_init__(self):
         if any(not math.isfinite(v) or v <= 0 for v in asdict(self).values()):
@@ -52,9 +51,7 @@ class LocalOperation:
         used = self.backend.steps-self.start_steps
         sampled = getattr(self.backend, 'sampling_physics_steps', 0)-self.start_sampling
         self.changed |= changed or used > 0 or sampled > 0
-        work_seconds = self.clock()-self.started
-        if (work_seconds >= self.limits.wall_seconds or used >= self.step_limit
-                or sampled >= self.limits.max_sampling_steps):
+        if used >= self.step_limit or sampled >= self.limits.max_sampling_steps:
             raise SkillError('local_adjustment_exhausted', 'Local operation work limit reached',
                              changed=self.changed, stage='local_work_budget')
 

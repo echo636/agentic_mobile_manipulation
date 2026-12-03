@@ -782,8 +782,7 @@ class AssemblySamplingTests(unittest.TestCase):
         held.set_position_orientation(*original)
         b.steps=0;b.sampling_physics_steps=960
         b._local_operation=SimpleNamespace(start_sampling=0,start_steps=0,step_limit=600,
-            clock=lambda:10.,started=0.,route_started=None,route_wall_seconds=0.,
-            limits=SimpleNamespace(max_sampling_steps=1200,wall_seconds=300.))
+            limits=SimpleNamespace(max_sampling_steps=1200))
         with patch.dict('sys.modules',modules), patch(
                 'manipulation_agent.executors.particle_payload.restore_particle_state') as restore_particles:
             self.assertTrue(sample_assembly_inside(b,held,target,contents,open_fallback=fallback))

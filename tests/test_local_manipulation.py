@@ -38,6 +38,33 @@ class Motor:
 
 
 class CoordinationTests(unittest.TestCase):
+    def test_slow_host_preserves_manipulation_result(self):
+        for primitive in ('grasp', 'place_on_top'):
+            for error in (None, 'postcondition_error'):
+                with self.subTest(primitive=primitive, error=error):
+                    motor = Motor()
+                    motor.operation_error = error
+                    now = 0.
+                    op = LocalOperation(motor, primitive, motor.binding, 100, {}, clock=lambda: now)
+                    execute = motor._execute_bound_manipulation
+
+                    def slow_execute(*args, **kwargs):
+                        nonlocal now
+                        now += 420.
+                        op.check(changed=True)
+                        return execute(*args, **kwargs)
+
+                    motor._execute_bound_manipulation = slow_execute
+                    if error:
+                        with self.assertRaises(SkillError) as caught:
+                            op.run()
+                        self.assertEqual(caught.exception.code, error)
+                    else:
+                        result = op.run()
+                        self.assertEqual(result['postcondition'], 'checked')
+                        self.assertEqual(result['local_manipulation']['wall_seconds'], 420.)
+                    self.assertEqual(len(motor.executions), 1)
+
     def test_same_target_once_and_no_post_operation_departure(self):
         for distance in (1.,1.6,6.):
             with self.subTest(distance=distance):
