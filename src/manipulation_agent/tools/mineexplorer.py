@@ -12,15 +12,28 @@ from PIL import Image
 from mcp import types
 from mcp.server.fastmcp import FastMCP
 
-INSTRUCTIONS = """Play one continuous first-person Minecraft episode. Call initialize for its public objective and RGB.
-Use act to hold player keys for a duration in simulation ticks. A camera delta is [pitch down, yaw right] in degrees;
-it applies once at the start of a call. Attack and use are the mouse buttons. The inventory key opens the player's
-inventory. Observe the resulting GUI and move the cursor with camera inputs. You may review a previous screen.
-Finish when you have visual evidence of completion, or after explaining a persistent obstacle."""
+INSTRUCTIONS = """Call initialize for the task and current first-person screen. For each act, use the latest
+revision and primitive="player_input". intent records what you are trying to do. The game executes the
+keys, camera and ticks you supply. An ok receipt means your input was accepted. Check the new screen
+to see what actually happened before deciding your next input. Use initialize to refresh a stale revision.
+
+keys lists the buttons held together for the whole action. In hold mode, leaving a button out releases it.
+Repeating a button in consecutive calls keeps it down. To press the right mouse button twice starting
+with it up, send keys=["use"], then keys=[], then keys=["use"], one tick each with camera=[0,0] and
+each new revision. Reading a screen between calls does not release a button. attack is left mouse,
+use is right mouse, and inventory opens or closes the player's inventory.
+
+camera=[pitch,yaw] applies one relative mouse movement on the first tick. In the world, [0,15] turns
+15 degrees right and [-10,0] looks 10 degrees up. In an open inventory or container the mouse moves
+the cursor. Choose 1–100 ticks until you next want to observe. For example, keys=["forward"], camera=[0,0],
+ticks=5 holds W for five game steps and returns the final screen. You can choose a short action to check
+an uncertain result, change course, or replan. Finish after observing completion or explaining a persistent obstacle."""
 
 
-INPUT_FEEDBACK = """Consecutive holds keep a button down. For a single click or key tap, use tap_keys.
-game_ticks reports elapsed and remaining native steps. Choose a duration until you next need to see the screen."""
+INPUT_FEEDBACK = """When initialize advertises tap, you can send a single right click in one act with
+keys=[], tap_keys=["use"], camera=[0,0], ticks=2 if use was up. Allow 3 ticks if it was held so it
+can be released before the new press. Put a held modifier in keys and the button to click in tap_keys.
+game_ticks shows elapsed and remaining steps. input_receipt reports how many ticks actually ran."""
 
 
 def server(address=None, root=None, *, input_feedback=False):
@@ -53,18 +66,21 @@ def server(address=None, root=None, *, input_feedback=False):
 
     @app.tool()
     def initialize():
-        """Observe the current screen and public objective without advancing the environment."""
+        """Read the current task, RGB and revision. This does not advance time or change key states."""
         return present(request(dict(kind='initialize')))
 
     def act(intent: str, revision: int, primitive: Literal['player_input'], keys: list[str], camera: list[float], ticks: int):
-        """Hold any of forward, back, left, right, jump, sprint, sneak, attack, use, drop, inventory, ESC,
-        pickItem, swapHands, hotbar.1 through hotbar.9, or no keys. Camera is [pitch,yaw]. Use 1-100 ticks."""
+        """Apply native input at the latest revision and return the screen at the end. keys is the full list
+        to hold for 1–100 ticks. Repeating a held button keeps it down. In hold mode keys=[] releases all.
+        Choose forward, back, left, right, jump, sprint, sneak, attack (left mouse), use (right mouse), drop,
+        inventory, ESC, pickItem, swapHands or hotbar.1 through hotbar.9. camera=[pitch,yaw] is a relative
+        mouse delta applied once. Positive pitch looks down and positive yaw turns right in the world."""
         return present(request(dict(kind='act',intent=intent,revision=revision,keys=keys,camera=camera,ticks=ticks)))
 
     if input_feedback:
         @app.tool(name='act', description=act.__doc__ + """
-        Optional tap_keys presses and releases those buttons once within ticks. Allow 2 ticks, or 3 if previously
-        held. Put modifiers in keys to hold them throughout the tap. Attack is left click and use is right click.""")
+        tap_keys presses and releases its buttons once within ticks. Use distinct buttons in keys and tap_keys.
+        Allow at least 2 ticks, or 3 if any tapped button was already held. Check input_receipt for release.""")
         def act_with_taps(intent: str, revision: int, primitive: Literal['player_input'], keys: list[str],
                           camera: list[float], ticks: int, tap_keys: list[str] | None = None):
             if not tap_keys:
@@ -78,7 +94,8 @@ def server(address=None, root=None, *, input_feedback=False):
 
     @app.tool()
     def look(revision:int):
-        """Retrieve a previously observed screen by revision without advancing the game."""
+        """Read the current screen and optionally a past revision for comparison. Use the current revision for
+        the next act. Looking does not turn the camera, advance time or release held buttons."""
         latest=request(dict(kind='initialize'))
         blocks=present(latest)
         if revision==latest['revision']:return blocks

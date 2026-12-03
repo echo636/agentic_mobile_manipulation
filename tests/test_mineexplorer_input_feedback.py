@@ -45,6 +45,16 @@ def act(game, ticks, held=(), taps=(), feedback=True, camera=(0, 0)):
                           revision=game.revision, ticks=ticks, input_feedback=feedback))
 
 
+def test_hold_mode_second_press_requires_a_release_tick(game):
+    act(game, 1, held=['use'], feedback=False)
+    game.call(dict(kind='initialize'))
+    act(game, 1, held=['use'], feedback=False)
+    act(game, 1, feedback=False)
+    act(game, 1, held=['use'], feedback=False)
+    assert [call.args[0]['use'] for call in game.step.call_args_list] == [1, 1, 0, 1]
+    assert game.revision == 4
+
+
 def test_edge_and_modifier_across_calls(game):
     act(game, 2, held=['use'], feedback=False)
     assert [c.args[0]['use'] for c in game.step.call_args_list] == [1, 1]
