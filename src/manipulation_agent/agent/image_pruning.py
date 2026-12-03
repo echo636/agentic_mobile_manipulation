@@ -122,21 +122,52 @@ def camera_history(items):
                      and error['code'] in INVALID_CAMERA_ERRORS)):
                 retired_through = index
             break
-    return {index for index in camera_items if index <= retired_through}, recalls
+    return {index for index in camera_items if index <= retired_through}, recalls, set(camera_items)
 
 
-def prune_stale_images(payload, keep_latest_items=1):
+def current_rgb_parts(item):
+    """Use the published frame labels and their actual pixels as the camera identity."""
+    parts = item.get('output')
+    if not isinstance(parts, list):
+        return ()
+    frames = []
+    for label, photo in zip(parts, parts[1:]):
+        text = label.get('text') if isinstance(label, dict) else None
+        if isinstance(text, str) and text.startswith('RGB view=') and ', image_ref=' in text and is_image(photo):
+            frames.append((text, photo))
+    return tuple(frames)
+
+
+def distinct_recent_items(items, available, cameras, counts, limit):
+    keep = set()
+    following = ()
+    for index in reversed(available):
+        frames = current_rgb_parts(items[index]) if index in cameras else ()
+        # Only skip a pure repeat. Crops, selected historical photos and other
+        # attachments still receive their ordinary place in the window.
+        if frames and frames == following and len(frames) == counts[index]:
+            continue
+        keep.add(index)
+        if len(keep) == limit:
+            break
+        following = frames
+    return keep
+
+
+def prune_stale_images(payload, keep_latest_items=1, *, distinct_camera_returns=False):
     """Mutate the request copy; zero keeps all images for matched controls."""
     items = payload.get('input') if isinstance(payload, dict) else None
     stats = {'image_items': 0, 'kept_images': 0, 'dropped_images': 0}
     if not isinstance(items, list):
         return stats
-    counts = [(i, count_images(item)) for i, item in enumerate(items)]
-    bearing = [(i, count) for i, count in counts if count]
+    counts = [count_images(item) for item in items]
+    bearing = [(i, count) for i, count in enumerate(counts) if count]
     stats['image_items'] = len(bearing)
-    retired, recalls = camera_history(items) if keep_latest_items and bearing else (set(), {})
+    retired, recalls, cameras = camera_history(items) if keep_latest_items and bearing else (set(), {}, set())
     available = [index for index, _ in bearing if index not in retired]
     keep = set(available[-keep_latest_items:]) if keep_latest_items else set(available)
+    if distinct_camera_returns and keep_latest_items > 1:
+        keep = distinct_recent_items(items, available, cameras, counts, keep_latest_items)
     # Multiple actor-selected references retrieved against the same live views form one comparison.
     retained_photos = {}
     if available and available[-1] in recalls:

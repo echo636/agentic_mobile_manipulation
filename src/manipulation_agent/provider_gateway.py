@@ -73,7 +73,7 @@ class RequestQueue:
 
 
 def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max_attempts=3,
-                keep_latest_image_items=0):
+                keep_latest_image_items=0, distinct_camera_returns=False):
     endpoint = urlsplit(upstream)
     if (endpoint.scheme not in {'http', 'https'} or not endpoint.netloc
             or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment):
@@ -135,7 +135,8 @@ def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max
                 except (ValueError, UnicodeDecodeError):
                     pass  # Preserve upstream handling of malformed requests.
                 else:
-                    image_stats = prune_stale_images(payload, keep_latest_image_items)
+                    image_stats = prune_stale_images(payload, keep_latest_image_items,
+                                                    distinct_camera_returns=distinct_camera_returns)
                     if image_stats['dropped_images']:
                         body = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()
             if len(body) > MAX_FORWARDED_BYTES:
@@ -227,9 +228,12 @@ def main():
     p.add_argument('--ca-file')
     p.add_argument('--keep-latest-image-items', type=int, default=0,
                    help='Keep this many newest image-bearing input items; 0 preserves all images')
+    p.add_argument('--distinct-camera-returns', action='store_true',
+                   help='Keep the previous camera observation when a review returns identical live views')
     args = p.parse_args()
     server = make_server(('127.0.0.1', args.port), args.upstream, args.max_inflight, ca_file=args.ca_file,
-                         keep_latest_image_items=args.keep_latest_image_items)
+                         keep_latest_image_items=args.keep_latest_image_items,
+                         distinct_camera_returns=args.distinct_camera_returns)
     print(json.dumps(dict(status='ready', port=args.port, max_inflight=args.max_inflight)), flush=True)
     server.serve_forever()
 

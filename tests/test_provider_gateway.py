@@ -129,6 +129,46 @@ class ProviderGatewayTests(unittest.TestCase):
         self.assertEqual(prune_stale_images(next_action)['kept_images'], 4)
         self.assertEqual(next_action['input'][-1], self.observation(3))
 
+    def test_review_can_keep_the_previous_distinct_observation_without_losing_the_zoom(self):
+        def camera(call_id, tool, revision):
+            call = dict(type='function_call', name=tool, namespace='mcp__manipulation', call_id=call_id)
+            result = dict(self.observation(revision), call_id=call_id)
+            receipt, *images = result['output']
+            result['output'] = [receipt]
+            for view, image in zip(('front', 'back', 'left', 'right'), images):
+                result['output'].extend([dict(type='input_text', text=f'RGB view={view}, image_ref={revision}-{view}'), image])
+            return [call, result]
+
+        before = camera('before', 'act', 8)
+        current = camera('current', 'act', 9)
+        review = camera('review', 'inspect_target', 9)
+        review[1]['output'].append(dict(type='input_image', image_url='requested zoom'))
+        source = {'input': before + current + review}
+
+        def filtered(payload, distinct):
+            result = copy.deepcopy(payload)
+            stats = prune_stale_images(result, 2, distinct_camera_returns=distinct)
+            self.assertEqual(stats['kept_images'], count_images(result))
+            return result
+
+        legacy = filtered(source, False)
+        self.assertEqual(count_images(legacy['input'][1]), 0)
+        candidate = filtered(source, True)
+        self.assertEqual(candidate['input'][:2], before)
+        self.assertEqual(count_images(candidate['input'][3]), 0)
+        self.assertEqual(candidate['input'][-2:], review)
+        self.assertEqual(filtered(candidate, True), candidate)
+        self.assertEqual(count_images(legacy), count_images(candidate))
+        # Different pixels, or a second requested crop, cannot be discarded as a pure repeat.
+        for index, change in ((-1, dict(type='input_image', image_url='changed')),
+                              (0, dict(type='input_image', image_url='another crop'))):
+            changed = copy.deepcopy(source)
+            if index == -1:
+                changed['input'][3]['output'][-1] = change
+            else:
+                changed['input'][3]['output'].append(change)
+            self.assertEqual(filtered(changed, True), filtered(changed, False))
+
     def test_image_pruning_on_actual_http_preserves_current_views_and_response(self):
         seen = []
         response = b'data: {"type":"response.completed","response":{"usage":{"input_tokens":42}}}\n\n'
