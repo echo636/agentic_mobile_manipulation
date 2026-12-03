@@ -77,10 +77,15 @@ def classify(primitive, raw, hand, previous_hand):
         if raw.get('ok') is False:
             return 'failed', 'incomplete', 'The requested motion or wait did not complete.'
     if primitive == 'grasp' and (dispatched is True or completed):
-        if hand == 'holding' and previous_hand == 'empty':
-            return 'success', 'completed', 'The gripper now holds an object.'
         if hand == 'empty':
             return 'failed', 'incomplete', 'The gripper is empty after the grasp.'
+        if raw.get('ok') is False and error.get('code') == 'postcondition_error':
+            return 'failed', 'incomplete', 'The grasp controller reported failure.'
+        if hand == 'holding' and previous_hand == 'empty':
+            return 'success', 'completed', 'The gripper now holds an object.'
+        if completed:
+            return 'success', 'completed', 'Grasp command succeeded.'
+        return 'unconfirmed', 'started', 'Grasp attempted. Pickup unconfirmed.'
     if primitive in PLACEMENTS:
         # These motor paths all passed the release command. Suppress their
         # simulator-only support, containment and payload checks on both paths.
@@ -90,8 +95,6 @@ def classify(primitive, raw, hand, previous_hand):
             return 'unconfirmed', 'release_executed', 'Released. Final placement unconfirmed.'
     if primitive == 'release' and previous_hand == 'holding' and hand == 'empty':
         return 'success', 'completed', 'The gripper released its load.'
-    if primitive == 'grasp' and dispatched is True:
-        return 'unconfirmed', 'started', 'Grasp attempted. Pickup unconfirmed.'
     if dispatched is True:
         return 'unconfirmed', 'started', 'Action started. Physical result unconfirmed.'
     return 'unconfirmed', 'unknown', 'Physical result unconfirmed.'

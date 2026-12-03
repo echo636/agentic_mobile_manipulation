@@ -58,7 +58,29 @@ class PublicActionOutcomes(unittest.TestCase):
         self.assertEqual(failure['outcome'], 'unconfirmed')
         self.assertEqual(failure['effect']['status'], 'release_executed')
 
-    def test_grasp_requires_sensor_and_retry_reuses_before_reading(self):
+    def test_grasp_uses_terminal_controller_result_without_an_occupancy_sensor(self):
+        args = cmd('grasp', 0)
+        raw = {'ok': True, 'effect': {'primitive': 'grasp', 'status': 'completed',
+                                      'verification': 'executor_operation_only'},
+               'manipulation_command': {'source': 'manipulation_controller', 'dispatched': True},
+               'hand': {'state': 'holding', 'grasp_source': {'entity': 'PRIVATE'}}}
+        result = public_result('act', args, raw, controller_feedback=True)
+        self.assertEqual((result['outcome'], result['ok']), ('success', True))
+        self.assertEqual(result['hand'], {'state': 'unavailable'})
+        self.assertNotIn('PRIVATE', str(result))
+        self.assertNotIn('holding', str(result))
+
+        raw['hand'] = {'source': 'gripper_sensor', 'state': 'empty'}
+        self.assertEqual(public_result('act', args, raw, controller_feedback=True)['outcome'], 'failed')
+        raw.pop('hand')
+        raw.pop('effect')
+        self.assertEqual(public_result('act', args, raw, controller_feedback=True)['outcome'], 'unconfirmed')
+        raw.update(ok=False, error={'code': 'postcondition_error', 'message': 'PRIVATE'})
+        failed = public_result('act', args, raw, controller_feedback=True)
+        self.assertEqual(failed['outcome'], 'failed')
+        self.assertNotIn('PRIVATE', str(failed))
+
+    def test_grasp_sensor_transition_and_retry_reuses_before_reading(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'state.json'
             f = Feedback('evidence', path)
