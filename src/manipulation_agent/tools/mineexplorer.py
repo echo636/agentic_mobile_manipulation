@@ -5,6 +5,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import socket
 from pathlib import Path
 from typing import Literal
@@ -36,10 +37,43 @@ can be released before the new press. Put a held modifier in keys and the button
 game_ticks shows elapsed and remaining steps. input_receipt reports how many ticks actually ran."""
 
 
-def server(address=None, root=None, *, input_feedback=False):
+VISUAL_CONTROL = """You may use point_input on the latest original RGB. Supply the target [x,y] in
+screen pixels measured from the top left. In first person, omit cursor to turn the crosshair
+toward that point. In an open GUI, supply the visible mouse cursor [x,y] to move it to a
+slot or button. Use no keys to hover and inspect a tooltip, or supply the same normal
+keys, taps and ticks as act. These are regular mouse movements. Check the actual crosshair,
+tooltip, inventory, or changed world before treating the intended interaction as complete.
+At work boundaries, carry forward what is visibly settled and the remaining public objectives."""
+
+
+def pixel_camera(width, height, target, cursor=None):
+    """Translate RGB measurements into an ordinary MineRL camera input."""
+    def xy(point):
+        if len(point)!=2 or any(not math.isfinite(x) for x in point):
+            raise ValueError('Expected a finite pixel pair [x,y].')
+        x,y=point
+        if not (0<=x<width and 0<=y<height):
+            raise ValueError('Pixel outside the original RGB frame.')
+        return x,y
+    x,y=xy(target)
+    if cursor is not None:
+        cx,cy=xy(cursor)
+        # MineStudio's native mouse translation uses 360 / 2400 degrees per pixel.
+        pitch,yaw=(y-cy)*0.15,(x-cx)*0.15
+    else:
+        # Default Minecraft vertical field of view. Sprinting or view bob may change it.
+        focal=(height/2)/math.tan(math.radians(70/2))
+        dx,dy=x-width/2,y-height/2
+        yaw=math.degrees(math.atan2(dx,focal))
+        pitch=math.degrees(math.atan2(dy,math.hypot(focal,dx)))
+    return [max(-90,min(90,pitch)),max(-180,min(180,yaw))]
+
+
+def server(address=None, root=None, *, input_feedback=False, visual_control=False):
     app=FastMCP('mineexplorer-player',log_level='WARNING')
 
     input_modes = set()
+    current = {}
 
     def request(body):
         if input_feedback:
@@ -59,6 +93,7 @@ def server(address=None, root=None, *, input_feedback=False):
         (root/f'{rev:04}.jpg').write_bytes(blob)
         sha=hashlib.sha256(blob).hexdigest()
         with Image.open(io.BytesIO(blob)) as pic:w,h=pic.size
+        current.update(revision=rev,width=w,height=h)
         frame=dict(image_ref=f'{rev}-{sha[:12]}',view='front',width=w,height=h,mime_type='image/jpeg',sha256=sha)
         body['observation']=dict(revision=rev,images=[frame],observation_mode='rgb_only')
         return [types.TextContent(type='text',text=json.dumps(body)),
@@ -92,6 +127,26 @@ def server(address=None, root=None, *, input_feedback=False):
     else:
         app.tool()(act)
 
+    if visual_control:
+        @app.tool()
+        def point_input(intent: str, revision: int, target: list[float], keys: list[str], ticks: int,
+                        cursor: list[float] | None = None, tap_keys: list[str] | None = None):
+            """Aim or hover at target [x,y] pixels on the latest full RGB, with ordinary player inputs.
+            Include cursor=[x,y] in menus. Omit cursor in first person. Empty keys and one tick aim only.
+            For a click use tap_keys and the same duration rules as act. Returns the actual screen."""
+            if current.get('revision') != revision:
+                return present(dict(ok=False,error='Initialize and measure the target on the latest frame.'))
+            try:
+                delta = pixel_camera(current['width'],current['height'],target,cursor)
+            except ValueError as exc:
+                return present(dict(ok=False,error=str(exc)))
+            if tap_keys and 'tap' not in input_modes:
+                return present(dict(ok=False,error='Tap is unavailable for this observation.'))
+            response=request(dict(kind='act',intent=intent,revision=revision,camera=delta,keys=keys,
+                                  ticks=ticks,tap_keys=tap_keys or []))
+            response['requested_camera']=delta
+            return present(response)
+
     @app.tool()
     def look(revision:int):
         """Read the current screen and optionally a past revision for comparison. Use the current revision for
@@ -117,13 +172,14 @@ def server(address=None, root=None, *, input_feedback=False):
         return present(request(dict(kind='finish',reason=reason)))
     return app
 
-def catalog(input_feedback=False):
-    return [t.model_dump() for t in asyncio.run(server(input_feedback=input_feedback).list_tools())]
+def catalog(input_feedback=False, visual_control=False):
+    return [t.model_dump() for t in asyncio.run(server(input_feedback=input_feedback,visual_control=visual_control).list_tools())]
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--port',required=True,type=int)
     parser.add_argument('--output',required=True,type=Path)
     parser.add_argument('--input-feedback', action='store_true')
+    parser.add_argument('--visual-control',action='store_true')
     args=parser.parse_args()
-    server(args.port,args.output,input_feedback=args.input_feedback).run()
+    server(args.port,args.output,input_feedback=args.input_feedback,visual_control=args.visual_control).run()

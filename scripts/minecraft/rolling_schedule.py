@@ -80,6 +80,8 @@ class ScheduleLedger:
             if type(revision) != int:
                 continue
             clock = (body.get('player') or {}).get('game_seconds')
+            if clock is None and isinstance((body.get('game_ticks') or {}).get('elapsed'),int):
+                clock = body['game_ticks']['elapsed']/20
             if clock is None:
                 clock = (obs.get('capture') or {}).get('sim_time_seconds')
             with self.locked():

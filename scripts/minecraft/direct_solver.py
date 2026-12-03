@@ -103,7 +103,7 @@ def solver_tools(config, upstream_specs, session):
     async def invoke(name, args):
         if name != TOOL['name']:
             reply = await session.call_tool(name,args)
-            if ledger and name in ('initialize','act','look','observe'):
+            if ledger and name in ('initialize','act','point_input','look','observe'):
                 ledger.observe(reply)
             return reply
         started = perf_counter()

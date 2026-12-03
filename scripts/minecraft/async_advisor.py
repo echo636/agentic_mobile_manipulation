@@ -230,10 +230,10 @@ def advisor_tools(config, specs, session):
             return [block(advice.start(**args))]
         if name == 'update_plan':
             return [block(advice.update(**args))]
-        if name in ('act','look') and not advice.allows_action():
+        if name in ('act','point_input','look') and not advice.allows_action():
             return [block({'ok':False,'error':'Select a ready node in the current graph with update_plan.'})]
         reply = await session.call_tool(name,args)
-        return advice.receipt(name,args,reply)
+        return advice.receipt('act' if name=='point_input' else name,args,reply)
 
     try:
         yield catalog(), invoke

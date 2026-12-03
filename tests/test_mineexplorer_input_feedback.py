@@ -128,7 +128,7 @@ def test_stdio_to_native_worker(game, tmp_path):
     async def exercise(port):
         src = str(Path(__file__).resolve().parents[1] / 'src')
         cmd = StdioServerParameters(command=sys.executable, args=['-B','-m','manipulation_agent.tools.mineexplorer',
-            '--output',str(tmp_path),'--port',str(port),'--input-feedback'], env={**os.environ,'PYTHONPATH':src})
+            '--output',str(tmp_path),'--port',str(port),'--input-feedback','--visual-control'], env={**os.environ,'PYTHONPATH':src})
         async with stdio_client(cmd) as streams, ClientSession(*streams) as session:
             await session.initialize()
             init = await session.call_tool('initialize', {})
@@ -144,6 +144,13 @@ def test_stdio_to_native_worker(game, tmp_path):
             assert 'PRIVATE' not in result.content[0].text
             stale = await session.call_tool('act', params)
             assert not json.loads(stale.content[0].text)['ok']
+            point=dict(intent='Hover the visible control',revision=2,target=[6,4],cursor=[4,4],keys=[],ticks=1)
+            moved=await session.call_tool('point_input',point)
+            feedback=json.loads(moved.content[0].text)
+            assert feedback['requested_camera']==pytest.approx([0,0.3])
+            assert feedback['revision']==3 and feedback['input_receipt']['applied_ticks']==1
+            rejected=await session.call_tool('point_input',point)
+            assert not json.loads(rejected.content[0].text)['ok']
 
     with socketserver.TCPServer(('127.0.0.1', 0), Handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -153,4 +160,16 @@ def test_stdio_to_native_worker(game, tmp_path):
         finally:
             server.shutdown()
             thread.join()
-    assert [c.args[0]['use'] for c in game.step.call_args_list] == [1,1,0,1,0]
+    assert [c.args[0]['use'] for c in game.step.call_args_list] == [1,1,0,1,0,0]
+
+
+def test_pixel_control_uses_native_mouse_and_actor_image():
+    from manipulation_agent.tools.mineexplorer import pixel_camera, catalog
+    assert pixel_camera(640,360,[284,186],[320,180]) == pytest.approx([0.9,-5.4])
+    assert pixel_camera(640,360,[320,180]) == [0,0]
+    assert pixel_camera(640,360,[320,0]) == pytest.approx([-35,0])
+    assert pixel_camera(640,360,[500,180])[1] > 0
+    with pytest.raises(ValueError):
+        pixel_camera(640,360,[640,180])
+    assert 'point_input' not in {t['name'] for t in catalog(True)}
+    assert 'point_input' in {t['name'] for t in catalog(True,True)}
