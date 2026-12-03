@@ -41,6 +41,10 @@ def catalog():
                               'reviewed_revision. An existing plan changes only through explicit edits.')
     update['inputSchema']['properties'].update(advice_id={'type': 'string'},
                                               reviewed_revision={'type': 'integer'})
+    # Public call intent is transport metadata, independent of DAG progress.
+    for tool in (start, update):
+        tool['inputSchema']['properties']['intent'] = dict(type='string', minLength=1, maxLength=600,
+                                                          description='Public purpose of this tool call.')
     return [start, update]
 
 
@@ -118,7 +122,7 @@ class BackgroundAdvice:
     def allows_action(self):
         return self.live.plan is None or self.ticket is not None or self.live.selected_work_ready()
 
-    def start(self, progress, refresh=False):
+    def start(self, progress, refresh=False, *, intent=None):
         self.poll()
         if self.closed or self.revision is None:
             return {'ok': False, 'error': 'Initialize an open episode before requesting advice.'}
@@ -153,10 +157,10 @@ class BackgroundAdvice:
         self.process, self.ticket, self.proposal, self.notified = proc, ticket, None, False
         self.request_feedback_count = live.feedback_count
         self.request_action_seconds = live.action_seconds
-        self.event('advisor_submitted', **ticket, pid=proc.pid)
+        self.event('advisor_submitted', **ticket, pid=proc.pid, intent=intent)
         return {'ok': True, **self.message()}
 
-    def update(self, advice_id=None, reviewed_revision=None, **args):
+    def update(self, advice_id=None, reviewed_revision=None, *, intent=None, **args):
         self.poll()
         if advice_id is None:
             return self.live.update(**args)
@@ -175,7 +179,7 @@ class BackgroundAdvice:
                 self.live.plan = None
         if result.get('ok'):
             self.event('advisor_reconciled', id=advice_id, source_revision=self.ticket['source_revision'],
-                       reviewed_revision=self.revision, seeded=previous is None, plan_version=result['version'])
+                       reviewed_revision=self.revision, seeded=previous is None, plan_version=result['version'], intent=intent)
             self.live.feedback_count -= self.request_feedback_count
             self.live.action_seconds -= self.request_action_seconds
             while len(self.live.feedback) > self.live.feedback_count:

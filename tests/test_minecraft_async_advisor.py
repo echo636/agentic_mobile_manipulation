@@ -29,7 +29,7 @@ def exercise():
             launcher = patch.object(module.subprocess,'Popen',return_value=self.proc)
             self.launch = launcher.start()
             self.addCleanup(launcher.stop)
-            self.ticket = self.actor.start('exploring')
+            self.ticket = self.actor.start(progress='exploring', intent='Request a dispatch workflow while locating stock.')
 
         def ready(self):
             graph=dict(nodes=[dict(id='get',work='get stone',after=[]),
@@ -55,7 +55,7 @@ def exercise():
             self.assertFalse(self.actor.update(reviewed_revision=3,**args)['ok'])
             self.assertIsNone(self.actor.live.plan)
             args['completed']=[dict(id='get',evidence='stone visible in inventory')]
-            self.assertTrue(self.actor.update(reviewed_revision=3,**args)['ok'])
+            self.assertTrue(self.actor.update(reviewed_revision=3,intent='Select delivery after visual verification.',**args)['ok'])
             self.assertEqual([n['id'] for n in self.actor.live.plan['nodes']],['put'])
             self.assertIsNone(self.actor.proposal)
             self.assertFalse(self.actor.update(reviewed_revision=3,**args)['ok'])
