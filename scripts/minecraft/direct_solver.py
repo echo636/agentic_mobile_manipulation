@@ -9,6 +9,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from advisor_ordering import COST_MODEL, STRING, array, simulate_orders
+from rolling_schedule import ScheduleLedger, extend_spec, schedule_guidance
 
 GUIDANCE = """
 Use solve_schedule directly when choosing among competing orders of remaining work.
@@ -34,26 +35,28 @@ TOOL = dict(name='solve_schedule', description=(
     annotations=dict(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
 
 
-def tool_spec(require_intent=False):
+def tool_spec(require_intent=False, policy=None):
     from manipulation_agent.tools.intent import INTENT_SCHEMA
     spec = deepcopy(TOOL)
+    if policy:
+        extend_spec(spec)
     spec['inputSchema']['properties']['intent'] = deepcopy(INTENT_SCHEMA)
     if require_intent:
         spec['inputSchema']['required'].append('intent')
     return spec
 
 
-def solve(arguments):
+def solve(arguments, *, running=None):
     rows = arguments['work']
     pending = {row['id']:set(row.get('after', ())) for row in rows}
     if len(pending) != len(rows):
         raise ValueError('Work ids must be unique')
     for key, parents in pending.items():
-        if not key.strip() or not parents <= pending.keys():
+        if not key.strip() or not parents <= (pending.keys() | (running or {}).keys()):
             raise ValueError('Use nonempty work ids and existing parent ids')
     # Give the search a feasible seed even when the actor supplies nodes out of order.
     seed = []
-    done = set()
+    done = set(running or ())
     while pending:
         key = next((key for key, parents in pending.items() if parents <= done), None)
         if key is None:
@@ -67,7 +70,7 @@ def solve(arguments):
     model = dict(start_zone=arguments['start_zone'], evidence=arguments['evidence'], work=work,
                  default_transfer_s=arguments.get('default_transfer_s'), transfers=arguments.get('transfers',[]))
     comparison = simulate_orders(dict(nodes=[dict(id=r['id'],after=r.get('after',[])) for r in rows],
-                                      next=seed,cost_model=model))
+                                      next=seed,cost_model=model), running=running)
     candidate = comparison.get('solver')
     receipt = dict(ok=True,status=comparison['status'],order=candidate['order'] if candidate else None)
     if candidate:
@@ -89,20 +92,26 @@ def solver_tools(config, upstream_specs, session):
     from jsonschema import Draft202012Validator
     from manipulation_agent.records import now, write_json
     from planner_proxy import block
-    spec = tool_spec(config.get('require_tool_intent',False))
+    policy = config.get('schedule_policy')
+    spec = tool_spec(config.get('require_tool_intent',False), policy)
     validator = Draft202012Validator(spec['inputSchema'])
     output = Path(config['output'])
     output.mkdir(exist_ok=True, parents=True)
 
+    ledger = ScheduleLedger(output.parent, policy) if policy else None
+
     async def invoke(name, args):
         if name != TOOL['name']:
-            return await session.call_tool(name,args)
+            reply = await session.call_tool(name,args)
+            if ledger and name in ('initialize','act','look','observe'):
+                ledger.observe(reply)
+            return reply
         started = perf_counter()
         error = next(validator.iter_errors(args), None)
         try:
             if error:
                 raise ValueError(error.message)
-            receipt = solve(args)
+            receipt = ledger.apply(args, solve) if ledger else solve(args)
         except (TypeError, KeyError, ValueError) as exc:
             receipt = dict(ok=False, error=str(exc))
         write_json(output/(uuid4().hex+'.json'), dict(arguments=args, result=receipt, returned_at=now(),
@@ -117,9 +126,10 @@ if __name__=='__main__':
     group.add_argument('--config',type=Path)
     group.add_argument('--catalog',action='store_true')
     p.add_argument('--require-tool-intent',action='store_true')
+    p.add_argument('--schedule-policy', choices=('initial','rolling'))
     a=p.parse_args()
     if a.catalog:
-        print(json.dumps([GUIDANCE,tool_spec(a.require_tool_intent)]))
+        print(json.dumps([GUIDANCE + schedule_guidance(a.schedule_policy),tool_spec(a.require_tool_intent,a.schedule_policy)]))
     else:
         from planner_proxy import serve_tools
         asyncio.run(serve_tools(json.loads(a.config.read_text()),solver_tools,'manipulation-with-local-scheduler'))

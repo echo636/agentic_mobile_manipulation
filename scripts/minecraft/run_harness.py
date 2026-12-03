@@ -32,6 +32,8 @@ def serve(args, game):
                       source=os.environ.get('MC_RELEASE'),model='gpt-6.2-sol',player_executor=args.control, motor=None if direct else 'gpt-6-astra')
         if args.advisor_ordering:
             config['advisor_ordering'] = args.advisor_ordering
+        if args.schedule_policy:
+            config['schedule_policy'] = args.schedule_policy
         recorder = Recorder(args.output/'harness',config)
         harness = VisionHarness(backend,recorder,Budget(wall_seconds=None),unbounded_episode=True,
             profile='basic-skills' if front else 'goal-tree' if full else 'minimal',goal_skill='tree' if full else 'none',
@@ -47,6 +49,8 @@ def episode(args, game):
     root.mkdir(parents=True,exist_ok=False)
     env={**os.environ,'MAS_CLIENT_STATE_ROOT':str(root/'model_state')}
     service_cmd=[sys.executable,'-B',str(HERE),'--serve','--control',args.control,'--output',str(root),'--tier',args.tier,'--rolling-handoff-steps',str(args.rolling_handoff_steps),'--',*game]
+    if args.schedule_policy:
+        service_cmd[service_cmd.index('--'):service_cmd.index('--')] = ['--schedule-policy', args.schedule_policy]
     if args.advisor_ordering:
         service_cmd[service_cmd.index('--'):service_cmd.index('--')] = ['--advisor-ordering', args.advisor_ordering]
     with (root/'service.log').open('w') as errors:
@@ -81,8 +85,10 @@ def episode(args, game):
                 cmd[cmd.index('--mcp-command') + 1] = '/usr/bin/env'
                 cmd[cmd.index('--mcp-args-json') + 1] = json.dumps(
                     ['PYTHONPATH=' + str(REPO / 'src'), sys.executable, *mcp])
-                if args.tier == 'actor-solver':
+                if args.tier == 'actor-solver' or args.schedule_policy:
                     cmd.append('--actor-solver')
+                if args.schedule_policy:
+                    cmd += ['--schedule-policy', args.schedule_policy]
                 if args.tier in ('advisor-on', 'advisor-async'):
                     cmd += ['--planner-release', str(args.planner_release.resolve()),
                             '--planner-model', 'gpt-6-astra', '--planner-reasoning-effort', 'xhigh']
@@ -113,12 +119,15 @@ if __name__=='__main__':
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--control',choices=('direct','motor'),default='direct')
     parser.add_argument('--tier',choices=('minimal','a','ab',*FRONT_TIERS),required=True)
+    parser.add_argument('--schedule-policy',choices=('initial','rolling'))
     parser.add_argument('--advisor-ordering', choices=('model', 'solver'))
     parser.add_argument('--planner-release',type=Path)
     parser.add_argument('--rolling-handoff-steps',type=int,default=6,
                         help='Player inputs per scheduled context handoff for A and A+B (0 disables periodic handoffs).')
     parser.add_argument('game',nargs=argparse.REMAINDER)
     args=parser.parse_args()
+    if args.schedule_policy and args.tier not in ('actor-solver','advisor-async'):
+        parser.error('--schedule-policy requires actor-solver or advisor-async')
     if args.advisor_ordering and args.tier != 'advisor-async':
         parser.error('--advisor-ordering requires --tier advisor-async')
     if args.tier in FRONT_TIERS and args.control != 'direct':

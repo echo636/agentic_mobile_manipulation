@@ -60,13 +60,16 @@ def label(value):
     return value
 
 
-def simulate_orders(plan, *, budget=40_000):
+def simulate_orders(plan, *, budget=40_000, running=None):
     """Branch and bound over legal orders; prove a schedule no slower across the supplied time ranges."""
     order = plan['next']
     nodes = {node['id']: set(node['after']) for node in plan['nodes']}
     if len(nodes) != len(plan['nodes']) or len(order) != len(nodes) or set(order) != nodes.keys():
         raise ValueError('next must cover every unique work id')
-    seen = set()
+    running = running or {}
+    if nodes.keys() & running.keys():
+        raise ValueError('An in-flight item cannot be scheduled for launch again')
+    seen = set(running)
     choices = []
     for key in order:
         if not nodes[key] <= seen:
@@ -75,7 +78,7 @@ def simulate_orders(plan, *, budget=40_000):
         if len(ready) > 1:
             choices.append(dict(selected=key, available=ready))
         seen.add(key)
-    if not order:
+    if not order and not running:
         return {'status': 'empty', 'chosen_order': []}
     model = plan['cost_model']
     work = {row['id']: row for row in model['work']}
@@ -133,8 +136,20 @@ def simulate_orders(plan, *, budget=40_000):
         return (item['actor_free_s'], work[key]['exit'], {**finished, key:item['done_s']},
                 {**occupied, resource:item['done_s']} if resource is not None else occupied)
 
+    underway = {}
+    occupied_now = {}
+    for key, item in running.items():
+        remaining = domain.duration(['remaining', key], bounds(item['remaining_s']))
+        underway[key] = remaining
+        resource = item.get('resource')
+        if resource is not None:
+            if resource in occupied_now:
+                raise ValueError('Two running items claim the same exclusive resource')
+            occupied_now[label(resource)] = remaining
+    start_state = (0, start, underway, occupied_now)
+
     def score(sequence):
-        state = (0, start, {}, {})
+        state = start_state
         timeline = []
         for key in sequence:
             item = step(key, *state)
@@ -198,7 +213,7 @@ def simulate_orders(plan, *, budget=40_000):
                         return False
             return True
 
-        initial = (0, start, {}, {}, sum(active_min.values()))
+        initial = (*start_state, sum(active_min.values()))
         search(*initial, verify=False)
         certified = not truncated and (not ambiguous or search(*initial, verify=True))
         if domain.parameters and not certified:

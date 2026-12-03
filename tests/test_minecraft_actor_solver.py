@@ -63,3 +63,56 @@ m.run()
             assert json.loads(error.content[0].text)['ok'] is False
     asyncio.run(exercise())
     assert len(list(logs.glob('*.json')))==2
+
+
+def test_rolling_revision_resource_and_conditional_repair(tmp_path):
+    from rolling_schedule import ScheduleLedger
+    from types import SimpleNamespace
+    ledger = ScheduleLedger(tmp_path, 'rolling')
+    def observe(rev, t):
+        ledger.observe(SimpleNamespace(content=[SimpleNamespace(type='text', text=json.dumps(
+            dict(observation=dict(revision=rev), player=dict(game_seconds=t))))]))
+    def call(v, r, **fields):
+        return ledger.apply(dict(version=v,revision=r,start_zone='shop',evidence='visible signal and inventory',
+                                 **fields),solve)
+    def row(key, **kwargs):
+        return dict(id=key, entry='shop',active_s=1, **kwargs)
+    observe(0, 5)
+    opening = call(0,0, work=[row('start', passive_s=20,resource='oven'),
+                              row('old',conditions=[dict(name='color',value='red')]),
+                              row('new',conditions=[dict(name='color',value='blue')]),
+                              row('collect',after=['start']),row('load',resource='oven'),
+                              row('deliver',after=['old'])], facts=[dict(name='color',value='red')])
+    assert opening['conditional_wait']==['new']
+    observe(4, 13)
+    repaired = call(1,4, work=[],facts=[dict(name='color',value='blue')],finished=['new'],
+                    running=[dict(id='start',remaining_s=8,resource='oven')])
+    assert repaired['conditional_wait']==['deliver','old']
+    assert set(repaired['order'])=={'load','collect'} and repaired['estimated_s']==10
+    state=ledger.path.read_bytes()
+    ledger=ScheduleLedger(tmp_path, 'rolling')
+    observe(5, 16.7)
+    assert not call(1,4,work=[])['ok']
+    with pytest.raises(ValueError):
+        call(2,5,work=[row('start')])
+    assert state==ledger.path.read_bytes()
+    update=call(2,5,work=[row('pack',after=['start'],after_active=['start'])])
+    assert update['running']['start']['remaining_s']==5
+    assert update['order'][0]=='pack' and update['estimated_s']==7
+    assert update['finished']==['new']
+    archived=ScheduleLedger(tmp_path, 'initial').apply(dict(revision=5,version=3), solve)
+    assert archived['opening']==update
+
+
+def test_replan_changes_next_at_equal_cost(tmp_path):
+    from rolling_schedule import ScheduleLedger
+    ledger=ScheduleLedger(tmp_path,'rolling')
+    ledger.observation.write_text('{"clock":0,"revision":0}')
+    base=dict(start_zone='hub',evidence='public work order',revision=0,version=0)
+    facts=lambda v:[dict(name='priority',value=v)]
+    work=[dict(id=v,entry='hub',active_s=1,conditions=facts(v)) for v in ('left','right')]
+    first=ledger.apply(dict(**base,work=work,facts=facts('left')),solve)
+    assert first['next_work']==['left']
+    ledger.observation.write_text('{"clock":5,"revision":1}')
+    answer=ledger.apply({**base,'revision':1,'version':1,'work':[],'facts':facts('right')},solve)
+    assert answer['previous_next']==['left'] and answer['next_work']==['right']
