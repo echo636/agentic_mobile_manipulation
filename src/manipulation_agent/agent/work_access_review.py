@@ -1,4 +1,4 @@
-"""Compare the first opening of the selected work with a later reopening."""
+"""Compare openings in the same uninterrupted sequence of access attempts."""
 from collections import deque
 
 from .action_outcome import accepted
@@ -48,12 +48,13 @@ class WorkAccessReview:
         if not work or self.reviewed:
             return None
         action = args.get('primitive') if name == 'act' else 'look'
+        if action not in ('open', 'close', 'look'):
+            # Later passes start a new comparison. A broad DAG node can span several rooms.
+            self.reset()
+            return None
         if self.first is not None:
             self.commands.append(reviewed_command(name, args, body))
             self.command_count += 1
-        if action not in ('open', 'close', 'look'):
-            self.opened, self.closed_passes = False, 0
-            return None
         if action == 'look' or not accepted(body) or (body.get('effect') or {}).get('status') == 'not_executed':
             return None
         if action == 'close':

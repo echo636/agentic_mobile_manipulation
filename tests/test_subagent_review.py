@@ -48,6 +48,30 @@ def camera(revision, brightness, secret):
     return types.CallToolResult(content=[txt(body),*images])
 
 
+class AccessReviewHistory(unittest.TestCase):
+    def test_comparison_starts_with_the_opening_after_travel(self):
+        from manipulation_agent.agent.work_access_review import WorkAccessReview
+
+        review = WorkAccessReview()
+        planner = SimpleNamespace(plan={'nodes': [{'id': 'work', 'work': 'Check supplies'}],
+                                        'execution': {'active': 'work'}})
+        ops = ('open', 'navigate_to', 'open', 'close', 'open', 'close', 'open',
+               'navigate_to', 'open', 'close', 'open', 'close', 'open')
+        comparisons = []
+        for revision, op in enumerate(ops, 1):
+            packet = camera(revision, revision * 10, 'private')
+            body = json.loads(packet.content[0].text)
+            body['evidence_id'] = str(revision)
+            planner.images = packet.content[1:]
+            result = review.observe(planner, 'act', {'revision': revision - 1, 'primitive': op}, body)
+            if result:
+                comparisons.append(result[0])
+        self.assertEqual(len(comparisons), 1)
+        self.assertEqual(comparisons[0]['earlier_revision'], 3)
+        self.assertEqual([r['arguments']['revision'] for r in comparisons[0]['intervening_requests']],
+                         [3, 4, 5, 6])
+
+
 @unittest.skipUnless(HAS_GATED_REVIEW, 'Run against the staged original gated actor and its MCP dependency')
 class ReviewContract(unittest.IsolatedAsyncioTestCase):
     def test_inspection_recovers_only_the_time_on_its_own_camera_packet(self):
