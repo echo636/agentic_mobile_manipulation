@@ -117,7 +117,7 @@ def main(argv=None, *, allow_client=False):
     probing = allow_client and '--probe' in argv
     p = argparse.ArgumentParser()
     if allow_client:
-        p.add_argument('--client', choices=['codex', 'opencode', 'kimi'], default='codex')
+        p.add_argument('--client', choices=['codex', 'claude', 'opencode', 'kimi'], default='codex')
         p.add_argument('--probe', action='store_true', help='Report installed CLI capabilities; does not call a model')
     p.add_argument("--model", default='gpt-6.1-sol')
     p.add_argument("--instruction", required=not probing)
@@ -138,6 +138,8 @@ def main(argv=None, *, allow_client=False):
     p.add_argument('--reasoning-effort', choices=['low','medium','high','xhigh','max','ultra'])
     p.add_argument('--model-provider-profile', help='Use only this provider from the existing Codex config')
     p.add_argument('--model-provider-gateway', help='Optional loopback request queue for this provider')
+    p.add_argument('--planner-provider-profile', help='Provider profile for the planning advisor; defaults to the actor profile')
+    p.add_argument('--planner-provider-gateway', help='Request gateway for the planning advisor; defaults to the actor gateway')
     p.add_argument('--planner-model', help='Optional independent visual planning model; basic-skills profile only')
     p.add_argument('--async-planner', action='store_true',
                    help='Continue operating the robot while the planning advisor prepares a DAG')
@@ -359,8 +361,9 @@ def main(argv=None, *, allow_client=False):
         p.error('Rate-limit resume is supported only for Codex')
     if args.permanent_route_forks < 0 or (args.permanent_route_forks and client != 'codex'):
         p.error('Permanent route forks require Codex and a nonnegative count')
-    if args.planner_model and (args.agent_profile != 'basic-skills' or not args.model_provider_profile
-                              or not args.model_provider_gateway):
+    planner_provider = args.planner_provider_profile or args.model_provider_profile
+    planner_gateway = args.planner_provider_gateway or args.model_provider_gateway
+    if args.planner_model and (args.agent_profile != 'basic-skills' or not planner_provider or not planner_gateway):
         p.error('The planning subagent requires basic-skills and an explicit provider/gateway')
     if args.actor_dag and (args.agent_profile != 'basic-skills' or args.planner_model):
         p.error('--actor-dag requires basic-skills without --planner-model')
@@ -409,10 +412,10 @@ def main(argv=None, *, allow_client=False):
         mcp_env_vars = ('PYTHONPATH', 'CODEX_HOME', 'MAS_CLIENT_STATE_ROOT', 'no_proxy', 'NO_PROXY')
         if args.planner_model:
             provider_path = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))) / 'config.toml'
-            provider = tomllib.loads(provider_path.read_text())['model_providers'][args.model_provider_profile]
+            provider = tomllib.loads(provider_path.read_text())['model_providers'][planner_provider]
             if provider.get('env_key'):
                 mcp_env_vars += (provider['env_key'],)
-            if args.model_provider_profile == 'task_chatgpt':
+            if planner_provider == 'task_chatgpt':
                 mcp_env_vars += ('MAS_TASK_RESPONSE_RELAY', 'http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY')
         place_recall = args.work_place_recall
         if place_recall and not args.automatic_visual_history:
@@ -441,7 +444,7 @@ def main(argv=None, *, allow_client=False):
             plan_observable_progress=args.plan_observable_progress,
             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
             plan_trip_handoffs=args.plan_trip_handoffs, continue_ready_work=args.continue_ready_work,
-            instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+            instruction=args.instruction, provider=planner_provider, gateway=planner_gateway,
             upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json),
             output=str((args.output / 'planner').resolve()))
         planner_path = (args.output / 'planner_config.json').resolve()

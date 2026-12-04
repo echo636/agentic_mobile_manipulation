@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 from uuid import UUID
 
@@ -49,26 +50,17 @@ class ClaudeAdapter(ClientAdapter):
         )
 
     def prepare_project(self, config, instructions: str, tool_names: list[str]) -> PreparedProject:
-        if config.isolate_client_storage:
-            raise ValueError("Claude storage isolation via bwrap is optional; run without --isolate-client-storage")
-        executable = self.resolve_executable() or self.name
+        executable = shutil.which(self.name) or self.name
         workspace = (config.output / "claude_project").resolve()
         workspace.mkdir()
-
-        mcp_env = {}
-        if pythonpath := os.environ.get("PYTHONPATH"):
-            mcp_env["PYTHONPATH"] = pythonpath
-        for key in config.mcp_env_vars:
-            if val := os.environ.get(key):
-                mcp_env[key] = val
-
-        mcp_server_spec: dict = {
-            "type": "stdio",
-            "command": config.mcp_command,
-            "args": config.mcp_args,
+        mcp_server_spec = {
+            "type": "stdio", "command": config.mcp_command, "args": config.mcp_args,
         }
-        if mcp_env:
-            mcp_server_spec["env"] = mcp_env
+        # Claude Code expands these references at launch. Never persist a provider key.
+        names = set(config.mcp_env_vars) | {"PYTHONPATH"}
+        scoped_env = {name: "${" + name + "}" for name in sorted(names) if os.environ.get(name)}
+        if scoped_env:
+            mcp_server_spec["env"] = scoped_env
 
         mcp_path = workspace / "mcp.json"
         mcp_path.write_text(json.dumps({"mcpServers": {"manipulation": mcp_server_spec}}, indent=2) + "\n")
@@ -95,13 +87,24 @@ class ClaudeAdapter(ClientAdapter):
             "--mcp-config", str(mcp_path),
             "--allowedTools", ",".join(allowed),
             "--disable-slash-commands",
-            "--setting-sources", "user",
+            "--setting-sources", "",
             "--append-system-prompt", policy_banner,
             "--model", config.model,
-            "--dangerously-skip-permissions",
+            "--permission-mode", "dontAsk",
         ]
         if config.reasoning_effort is not None:
             effort = "max" if config.reasoning_effort in {"xhigh", "max", "ultra"} else config.reasoning_effort
             command += ["--effort", effort]
 
-        return PreparedProject(command, workspace, config.prompt)
+        env = {"ENABLE_TOOL_SEARCH": "false", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+        storage = None
+        if config.isolate_client_storage:
+            if not os.environ.get("ANTHROPIC_API_KEY"):
+                raise ValueError("Isolated Claude sessions require ANTHROPIC_API_KEY")
+            session_dir = (config.output / "claude_state").resolve()
+            session_dir.mkdir(mode=0o700)
+            env["CLAUDE_CONFIG_DIR"] = str(session_dir)
+            storage = {"config_directory": str(session_dir)}
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            command.append("--bare")
+        return PreparedProject(command, workspace, config.prompt, env_overlay=env, client_storage=storage)

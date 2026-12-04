@@ -142,19 +142,19 @@ def _text(content):
     return ""
 
 
-def successful_finish_event(event):
-    """Only a completed successful receipt closes the policy, never its request."""
-    if not isinstance(event, dict) or event.get('type') != 'item.completed':
-        return False
-    item = event.get('item') or {}
-    if not isinstance(item, dict) or item.get('type') != 'mcp_tool_call':
-        return False
-    if (item.get('server'), item.get('tool')) != ('manipulation', 'finish') or item.get('error'):
-        return False
-    result = item.get('result') or {}
-    if not isinstance(result, dict) or result.get('isError'):
-        return False
-    for block in result.get('content') or []:
+def _claude_usage(usage):
+    if not isinstance(usage, dict):
+        return {}
+    read = usage.get("cache_read_input_tokens", 0)
+    added = usage.get("cache_creation_input_tokens", 0)
+    raw = usage.get("input_tokens", 0)
+    total = raw + read + added
+    return {**usage, "unbinned_input_tokens": raw, "input_tokens": total,
+            "cached_input_tokens": read, "total_tokens": total + usage.get("output_tokens", 0)}
+
+
+def _closed_receipt_in_blocks(blocks):
+    for block in blocks or []:
         if isinstance(block, dict) and block.get('type') == 'text':
             value = _object(block.get('text'))
             if isinstance(value, dict) and value.get('ok') is True and value.get('closed') is True:
@@ -162,8 +162,37 @@ def successful_finish_event(event):
     return False
 
 
+def successful_finish_event(event):
+    """Only a completed successful receipt closes the policy, never its request."""
+    if not isinstance(event, dict):
+        return False
+    # Codex / compat format
+    if event.get('type') == 'item.completed':
+        item = event.get('item') or {}
+        if not isinstance(item, dict) or item.get('type') != 'mcp_tool_call':
+            return False
+        if (item.get('server'), item.get('tool')) != ('manipulation', 'finish') or item.get('error'):
+            return False
+        result = item.get('result') or {}
+        if not isinstance(result, dict) or result.get('isError'):
+            return False
+        return _closed_receipt_in_blocks(result.get('content'))
+    # Claude raw stream-json user tool_result (standalone stateless check when full context has single finish)
+    if event.get('type') == 'user':
+        msg = event.get('message') or {}
+        for block in msg.get('content') or []:
+            if isinstance(block, dict) and block.get('type') == 'tool_result' and not block.get('is_error'):
+                content = block.get('content')
+                blocks = content if isinstance(content, list) else [{'type': 'text', 'text': str(content or '')}]
+                if _closed_receipt_in_blocks(blocks):
+                    return True
+    return False
+
+
 def parse_events(path: Path, client: str) -> ParsedEvents:
     rows = []; invalid = []; canonical = []; compat = []
+    claude_pending_turn_usages = []
+    claude_seen_msg_ids = set()
     calls = {}; emitted = set(); completed = set(); turn = 0
 
     def emit(kind, line, at, **values):
@@ -235,6 +264,50 @@ def parse_events(path: Path, client: str) -> ParsedEvents:
                     tool_result(call_id, item.get("result"), line_no, at, item.get("error"))
             if typ == "thread.started":
                 emit("session_started", line_no, at, content={"thread_id": data.get("thread_id")})
+        elif client == "claude":
+            if typ == "system" and data.get("subtype") == "init":
+                sid = data.get("session_id")
+                emit("session_started", line_no, at, content={"session_id": sid})
+            elif typ == "assistant":
+                msg = data.get("message") or {}
+                mid = str(msg.get("id") or data.get("uuid") or line_no)
+                if mid not in claude_seen_msg_ids and isinstance(msg.get("usage"), dict):
+                    claude_seen_msg_ids.add(mid)
+                    nu = _claude_usage(msg["usage"])
+                    if nu:
+                        claude_pending_turn_usages.append(nu)
+                blocks = msg.get("content") or []
+                text_blocks = [b for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
+                if text_blocks:
+                    message(text_blocks, line_no, at)
+                for b in blocks:
+                    if isinstance(b, dict) and b.get("type") == "tool_use":
+                        turn += 1
+                        tool_call(b.get("id"), b.get("name"), b.get("input"), line_no, at)
+            elif typ == "user":
+                msg = data.get("message") or {}
+                for b in msg.get("content") or []:
+                    if isinstance(b, dict) and b.get("type") == "tool_result":
+                        err = {"message": _text(b.get("content")) or "tool_error"} if b.get("is_error") else None
+                        content = b.get("content")
+                        if isinstance(content, list):
+                            content = [({"type": "image", "mimeType": x["source"]["media_type"],
+                                         "data": x["source"]["data"]}
+                                        if x.get("type") == "image" and x.get("source", {}).get("type") == "base64"
+                                        else x) for x in content]
+                        tool_result(b.get("tool_use_id"), content, line_no, at, err)
+            elif typ == "result":
+                u = _claude_usage(data.get("usage"))
+                if u:
+                    claude_pending_turn_usages.clear()
+                    emit("usage", line_no, at, usage=u)
+                    compat.append({"type": "turn.completed", "at": at, "source": "claude_adapter", "usage": u})
+                if data.get("is_error"):
+                    err_msg = data.get("result") or data.get("error") or "claude_result_error"
+                    emit("client_error", line_no, at, error=err_msg)
+                    compat.append({"type": "turn.failed", "at": at, "source": "claude_adapter", "message": str(err_msg)})
+                emit("run_finished", line_no, at)
+            continue
         elif client == "opencode":
             part = data.get("part") or {}; state = part.get("state") or {}
             if typ == "step_start":
@@ -286,6 +359,16 @@ def parse_events(path: Path, client: str) -> ParsedEvents:
             emit("client_error", line_no, at, error=data.get("error", data.get("message")))
         if typ in {"turn.completed", "step_finish", "step.end", "done", "result"}:
             emit("run_finished" if typ in {"done", "result"} else "turn_finished", line_no, at)
+
+    if client == "claude" and claude_pending_turn_usages:
+        totals = {"input_tokens": 0, "cached_input_tokens": 0, "unbinned_input_tokens": 0,
+                  "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0,
+                  "output_tokens": 0, "total_tokens": 0}
+        for nu in claude_pending_turn_usages:
+            for k in totals:
+                totals[k] += int(nu.get(k) or 0)
+        emit("usage", len(rows), None, usage=totals)
+        compat.append({"type": "turn.completed", "at": None, "source": "claude_adapter_partial", "usage": totals})
 
     tools = []; closed = False
     for event in compat:

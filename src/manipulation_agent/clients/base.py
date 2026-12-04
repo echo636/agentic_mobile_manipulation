@@ -38,18 +38,38 @@ def run_process(project: PreparedProject, output: Path, timeout: float | None,
         # stdout remains the unmodified evidence file. Tail complete lines once,
         # without reparsing all previous RGB payloads on each poll.
         with (output / 'model_events.jsonl').open('rb') as stream:
+            claude_finish_ids = set()
             while True:
                 try:
                     process.wait(timeout=0.1)
                 except subprocess.TimeoutExpired:
                     pass
-                if event_client == 'codex' and finish_at is None:
+                if event_client in ('codex', 'claude') and finish_at is None:
                     while True:
                         offset = stream.tell()
                         line = stream.readline()
                         if not line or not line.endswith(b'\n'):
                             stream.seek(offset)
                             break
+                        if event_client == 'claude':
+                            if b'mcp__manipulation__finish' not in line and not claude_finish_ids:
+                                continue
+                            try:
+                                event = json.loads(line)
+                            except (ValueError, UnicodeError):
+                                continue
+                            for part in (event.get('message') or {}).get('content') or ():
+                                if not isinstance(part, dict):
+                                    continue
+                                if part.get('type') == 'tool_use' and part.get('name') == 'mcp__manipulation__finish':
+                                    claude_finish_ids.add(part['id'])
+                                if part.get('type') == 'tool_result' and part.get('tool_use_id') in claude_finish_ids:
+                                    claude_finish_ids.discard(part['tool_use_id'])
+                                    if successful_finish_event({'type': 'user', 'message': {'content': [part]}}):
+                                        finish_at, finish_monotonic = time.time(), time.monotonic()
+                            if finish_at is not None:
+                                break
+                            continue
                         if b'"update_plan"' in line and b'work_boundary_transfer' in line:
                             from ..agent.work_handoff import transferred_work_event
                             try:

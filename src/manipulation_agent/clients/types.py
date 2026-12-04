@@ -46,7 +46,7 @@ class ClientConfig:
     mcp_env_vars: tuple[str, ...] = ()
 
     def __post_init__(self):
-        if self.client not in {"codex", "opencode", "kimi"}:
+        if self.client not in {"codex", "opencode", "kimi", "claude"}:
             raise ValueError(f"Unsupported client: {self.client}")
         if self.timeout is not None and self.timeout <= 0:
             raise ValueError("timeout must be positive")
@@ -56,8 +56,10 @@ class ClientConfig:
             raise ValueError("model and mcp_command must be nonempty")
         if self.reasoning_effort is not None and self.reasoning_effort not in {'low','medium','high','xhigh','max','ultra'}:
             raise ValueError('Unsupported reasoning effort')
-        if self.client != 'codex' and (self.reasoning_effort is not None or self.model_provider_profile is not None):
-            raise ValueError('Model provider and reasoning effort overrides are supported only for Codex')
+        if self.client not in {'codex', 'claude'} and self.reasoning_effort is not None:
+            raise ValueError('Reasoning effort is supported only for Codex and Claude')
+        if self.client != 'codex' and self.model_provider_profile is not None:
+            raise ValueError('Codex provider profiles apply only to the Codex client')
         if self.model_provider_gateway is not None and (self.client != 'codex' or not self.model_provider_profile):
             raise ValueError('A provider gateway requires an explicit Codex provider profile')
 
