@@ -15,13 +15,29 @@ class PublicActionOutcomes(unittest.TestCase):
         raw = {'ok': True, 'effect': motor,
                'manipulation_command': {'source': 'manipulation_controller', 'dispatched': True}}
         result = public_result('act', args, raw, controller_feedback=True)
-        self.assertEqual((result['outcome'], result['effect']['status']), ('unconfirmed', 'started'))
+        self.assertEqual((result['outcome'], result['effect']['status']), ('unconfirmed', 'command_completed'))
         self.assertIn('only the selected part', result['effect']['message'])
         self.assertNotIn('PRIVATE', str(result))
         for override in ({'opening': None}, {'opening': {'other_panels_not_operated': False}},
                          {'primitive': 'close'}, {'status': 'unknown'}):
             result = public_result('act', args, {**raw, 'effect': {**motor, **override}}, controller_feedback=True)
             self.assertNotIn('only the selected part', result['effect']['message'])
+
+    def test_closing_command_completion_and_dispatch_are_distinct(self):
+        from manipulation_agent.agent.action_outcome import recorded_request
+
+        args = cmd('close', 0)
+        raw = {'ok': True, 'manipulation_command': {'source': 'manipulation_controller', 'dispatched': True},
+               'effect': {'primitive': 'close', 'status': 'completed', 'verification': 'executor_operation_only'}}
+        result = public_result('act', args, raw, controller_feedback=True)
+        self.assertIsNone(result['ok'])
+        self.assertEqual(result['effect']['status'], 'command_completed')
+        self.assertIn('can shut several panels', result['effect']['message'])
+        self.assertTrue(recorded_request(result['effect']))
+        raw.pop('effect')
+        self.assertEqual(public_result('act', args, raw, controller_feedback=True)['effect']['status'], 'started')
+        raw['manipulation_command']['dispatched'] = False
+        self.assertEqual(public_result('act', args, raw, controller_feedback=True)['effect']['status'], 'not_executed')
 
     def test_navigation_reports_reached_and_incomplete_even_when_motor_ok(self):
         for nav, expected in [('reached', 'success'), ('approached', 'success'), ('incomplete', 'failed'),

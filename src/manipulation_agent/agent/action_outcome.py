@@ -45,7 +45,7 @@ def recorded_request(effect):
     # Remember the actor's request even when its motor supplied no dispatch
     # telemetry. The DAG must not infer that the physical effect occurred.
     return effect.get('status') in {'request_processed', 'unknown', 'started', 'release_executed',
-                                    'completed', 'approached', 'reached', 'endpoint_applied'}
+                                    'completed', 'command_completed', 'approached', 'reached', 'endpoint_applied'}
 
 
 def classify(primitive, raw, hand, previous_hand):
@@ -82,7 +82,10 @@ def classify(primitive, raw, hand, previous_hand):
     if primitive == 'open' and completed:
         opening = motor.get('opening')
         if isinstance(opening, dict) and opening.get('other_panels_not_operated') is True:
-            return 'unconfirmed', 'started', 'The opening command targeted only the selected part of the object.'
+            return 'unconfirmed', 'command_completed', 'Opening command completed on only the selected part of the object.'
+        return 'unconfirmed', 'command_completed', 'Opening command completed. Check the returned views for access.'
+    if primitive == 'close' and completed:
+        return 'unconfirmed', 'command_completed', 'Closing command completed. This command can shut several panels of the selected object together.'
     if primitive == 'grasp' and (dispatched is True or completed):
         if hand == 'empty':
             return 'failed', 'incomplete', 'The gripper is empty after the grasp.'
