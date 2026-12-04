@@ -185,3 +185,16 @@ def test_versioned_item_reference_has_no_scene_inputs():
     assert not reference_entry(table,'absent')['ok'] and not reference_entry(table,'sample block',2)['ok']
     assert 'item_reference' in {tool['name'] for tool in catalog(manual=True)}
     assert 'item_reference' not in {tool['name'] for tool in catalog()}
+
+
+def test_task_reference_uses_longest_public_names_and_retains_task_order():
+    from manipulation_agent.tools.mineexplorer import task_reference
+    table = dict(source='game manual', game_version='test', entries={
+        'brick': {'harvest_tools':['tool']},
+        'stone_brick': {'crafting':[{'count':2,'grid':[['stone', None], ['stone','stone']]}]},
+        'oak_boat': {'harvest_tools':['axe']},
+        'hidden_block': {'harvest_tools':['tool']}})
+    notes = task_reference(table, 'Take oak boats, stone bricks, and an oak boat. Check brickwork.')
+    assert list(notes['items']) == ['oak_boat', 'stone_brick']
+    assert notes['items']['stone_brick']['one_recipe'] == dict(inputs={'stone':3}, yields=2)
+    assert task_reference(table, 'Oak. Boat.')['items'] == {}

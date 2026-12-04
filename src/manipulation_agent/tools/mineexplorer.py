@@ -6,6 +6,8 @@ import hashlib
 import io
 import json
 import math
+import re
+from collections import Counter
 import socket
 from pathlib import Path
 from typing import Literal
@@ -90,7 +92,47 @@ def reference_entry(catalog, name, page=0):
     return result
 
 
-def server(address=None, root=None, *, input_feedback=False, visual_control=False, manual=None):
+def task_reference(catalog, task):
+    """Look up whole item names in the public instruction, in order of mention."""
+    entries = catalog['entries']
+    phrases = {}
+    for key in entries:
+        words = tuple(key.split('_'))
+        phrases[words] = key
+        last = words[-1]
+        plural = (last[:-1] + 'ies' if last.endswith('y') and last[-2:-1] not in 'aeiou'
+                  else last + 'es' if last.endswith(('s', 'sh', 'ch', 'x', 'z')) else last + 's')
+        phrases.setdefault((*words[:-1], plural), key)
+    longest = max(map(len, phrases), default=0)
+    tokens = re.findall(r"[a-z0-9]+|[^\w\s]", task.lower().replace('_', ' '))
+    notes = {}
+    i = 0
+    while i < len(tokens):
+        for n in range(min(longest, len(tokens)-i), 0, -1):
+            key = phrases.get(tuple(tokens[i:i+n]))
+            if key is None:
+                continue
+            row = entries[key]
+            facts = {}
+            if row.get('harvest_tools'):
+                facts['tools_for_drops'] = row['harvest_tools']
+            recipes = row.get('crafting', [])
+            if recipes:
+                recipe = recipes[0]
+                ingredients = recipe.get('ingredients', []) or [
+                    item for line in recipe.get('grid', []) for item in line if item]
+                if ingredients:
+                    facts['one_recipe'] = dict(inputs=dict(Counter(ingredients)), yields=recipe['count'])
+            if facts:
+                notes[key] = facts
+            break
+        else:
+            n = 1
+        i += n
+    return dict(source=catalog['source'], version=catalog['game_version'], items=notes)
+
+
+def server(address=None, root=None, *, input_feedback=False, visual_control=False, manual=None, task_notes=False):
     app=FastMCP('mineexplorer-player',log_level='WARNING')
 
     if manual:
@@ -131,7 +173,10 @@ def server(address=None, root=None, *, input_feedback=False, visual_control=Fals
     @app.tool()
     def initialize():
         """Read the current task, RGB and revision. This does not advance time or change key states."""
-        return present(request(dict(kind='initialize')))
+        body = request(dict(kind='initialize'))
+        if task_notes and manual and body.get('task'):
+            body['public_item_notes'] = task_reference(manual, body['task'])
+        return present(body)
 
     def act(intent: str, revision: int, primitive: Literal['player_input'], keys: list[str], camera: list[float], ticks: int):
         """Apply native input at the latest revision and return the screen at the end. keys is the full list
@@ -211,6 +256,9 @@ if __name__=='__main__':
     parser.add_argument('--input-feedback', action='store_true')
     parser.add_argument('--visual-control',action='store_true')
     parser.add_argument('--item-reference',type=Path)
+    parser.add_argument('--task-reference', action='store_true')
     args=parser.parse_args()
+    if args.task_reference and not args.item_reference:
+        parser.error('--task-reference requires --item-reference')
     manual=json.loads(args.item_reference.read_text()) if args.item_reference else None
-    server(args.port,args.output,input_feedback=args.input_feedback,visual_control=args.visual_control,manual=manual).run()
+    server(args.port,args.output,input_feedback=args.input_feedback,visual_control=args.visual_control,manual=manual,task_notes=args.task_reference).run()

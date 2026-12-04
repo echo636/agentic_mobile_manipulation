@@ -232,6 +232,7 @@ def main(argv=None, *, allow_client=False):
     p.add_argument("--minecraft-control", choices=("direct", "motor"), default="direct")
     p.add_argument("--mineexplorer", action="store_true", help="Use the MineExplorer raw player interface")
     p.add_argument("--mineexplorer-item-reference", type=Path, help="Public version-matched Minecraft item reference JSON")
+    p.add_argument("--mineexplorer-task-reference", action="store_true", help="Show public item facts matched against the task on initialize")
     p.add_argument("--mineexplorer-visual-control", action="store_true", help="Enable RGB point-to-mouse input in MineExplorer")
     p.add_argument("--mineexplorer-input-feedback", action="store_true",
                    help="Enable MineExplorer press/release inputs and the native episode clock")
@@ -340,6 +341,8 @@ def main(argv=None, *, allow_client=False):
         p.error('Permanent route forks require Codex and a nonnegative count')
     if args.mineexplorer_item_reference and not args.mineexplorer:
         p.error('--mineexplorer-item-reference requires MineExplorer')
+    if args.mineexplorer_task_reference and not args.mineexplorer_item_reference:
+        p.error('--mineexplorer-task-reference requires a public item reference')
     if args.mineexplorer_visual_control and not (args.mineexplorer and args.mineexplorer_input_feedback):
         p.error('--mineexplorer-visual-control requires MineExplorer with native input feedback')
     if args.mineexplorer_input_feedback and not args.mineexplorer:
@@ -412,7 +415,8 @@ def main(argv=None, *, allow_client=False):
     raw_mcp_args = json.loads(args.mcp_args_json)
     if isinstance(raw_mcp_args, list) and 'manipulation_agent.tools.mineexplorer' in raw_mcp_args:
         for enabled, flag in ((args.mineexplorer_input_feedback,'--input-feedback'),
-                              (args.mineexplorer_visual_control,'--visual-control')):
+                              (args.mineexplorer_visual_control,'--visual-control'),
+                              (args.mineexplorer_task_reference,'--task-reference')):
             if enabled and flag not in raw_mcp_args:
                 raw_mcp_args.append(flag)
         if args.mineexplorer_item_reference and '--item-reference' not in raw_mcp_args:
@@ -534,6 +538,7 @@ def main(argv=None, *, allow_client=False):
         metadata['actor_solver'] = dict(tool='solve_schedule', graph_author='actor', execution='local_cpu', policy=args.schedule_policy)
     if args.mineexplorer:
         metadata['mineexplorer_input_feedback'] = args.mineexplorer_input_feedback
+        metadata['mineexplorer_task_reference'] = args.mineexplorer_task_reference
         metadata['mineexplorer_visual_control'] = args.mineexplorer_visual_control
         metadata['mineexplorer_item_reference'] = str(args.mineexplorer_item_reference) if args.mineexplorer_item_reference else None
     if planner_config is not None:
