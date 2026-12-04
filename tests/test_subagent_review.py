@@ -121,7 +121,7 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
                 if payload['text']['format']['name'] == 'observation_advice':
                     if provider_error:
                         raise RuntimeError('provider unavailable')
-                    answer = dict.fromkeys(FIELDS, 'A visible distinction')
+                    answer = dict.fromkeys(payload['text']['format']['schema']['required'], 'A visible distinction')
                 return {'output':[{'type':'message','content':[{'type':'output_text','text':json.dumps(answer)}]}]}
             planner=PlanningSubagent(instruction='Locate the requested item.',model='test',effort='low',
                                      request=request,output=folder,capabilities='open, close, look')
@@ -247,10 +247,10 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
         _, _, consecutive = await self.replay(True, navigation=True, alternating=True)
         self.assertEqual(consecutive, [])
         calls, _, reviews = await self.replay(True, navigation=True, navigation_history=True, alternating=True)
-        self.assertEqual(reviews, [5])
+        self.assertEqual(reviews, [4])
         packet = calls[-1]['input'][0]['content']
-        self.assertEqual(json.loads(packet[0]['text'])['similar_navigation_revisions'], [1, 3, 5])
-        self.assertIn('revision 1', packet[1]['text'])
+        self.assertEqual(json.loads(packet[0]['text'])['similar_navigation_revisions'], [2, 4])
+        self.assertIn('revision 2', packet[1]['text'])
         self.assertNotIn('private-A', json.dumps(packet))
 
     def test_alternating_navigation_survives_camera_yaw_and_resets_after_a_work_change(self):

@@ -54,7 +54,7 @@ class NavigationReview:
         self.history = history
         self.path = planner.output / ('navigation_history_state.json' if history else 'navigation_review_state.json')
 
-    def repeated_views(self, old, revision, sample):
+    def repeated_views(self, old, revision, sample, previous_camera=None):
         """Compare a navigation view to earlier ones in the same uninterrupted work."""
         work = (self.planner.plan or {}).get('execution', {}).get('active')
         state = {'last': revision}
@@ -66,7 +66,16 @@ class NavigationReview:
         earlier = old.get('samples', [])[-7:] if continuing else []
         current = {'revision': revision, **sample}
         state.update(work=work, samples=[*earlier, current])
-        if len(earlier) < 2:
+        if not earlier:
+            if previous_camera:
+                observation, images = previous_camera
+                if observation and observation.get('revision') == revision - 1:
+                    departure = self.sample(observation, images)
+                    if departure:
+                        state['departure_signatures'] = departure['signatures']
+            return state, None
+        two_moves_ago = earlier[-2]['signatures'] if len(earlier) >= 2 else old.get('departure_signatures')
+        if two_moves_ago is None:
             return state, None
         matches = [row for row in earlier if all(
             distance(row['signatures'][view], sample['signatures'][view]) <= 8 for view in VIEWS)]
@@ -76,7 +85,7 @@ class NavigationReview:
 
         current_view = panorama(sample['signatures'])
         adjacent = aligned_difference(current_view, panorama(earlier[-1]['signatures']))
-        returned = aligned_difference(current_view, panorama(earlier[-2]['signatures']))
+        returned = aligned_difference(current_view, panorama(two_moves_ago))
         if adjacent >= 12 and returned < .55 * adjacent:
             state['alternating'] = old.get('alternating', 0) + 1
             if state['alternating'] >= 3:
@@ -84,18 +93,17 @@ class NavigationReview:
                 return reviewed, ([anchor['revision'], revision], {**anchor, 'alternating': True})
         return state, None
 
-    def sample(self, observation):
+    def sample(self, observation, images=None):
         frames = observation['images']
         if len(frames) != 4 or {f['view'] for f in frames} != set(VIEWS):
             return None
-        delivered = {f['image_ref']: part for (f, _), part in
-                     zip(self.planner.labeled_frames, self.planner.images)}
+        # The planner binds the current camera attachments in metadata order before any recalled photo.
+        delivered = self.planner.images if images is None else images
+        if len(delivered) < len(frames):
+            return None
         signatures = {}
         strip = Image.new('RGB', (4 * 160, 160))
-        for f in frames:
-            part = delivered.get(f['image_ref'])
-            if part is None:
-                return None
+        for f, part in zip(frames, delivered):
             with Image.open(io.BytesIO(base64.b64decode(part.data))) as image:
                 signatures[f['view']] = signature(image)
                 thumb = ImageOps.contain(image.convert('RGB'), (160, 160))
@@ -106,7 +114,7 @@ class NavigationReview:
         return {'signatures': signatures, 'strip': base64.b64encode(buffer.getvalue()).decode(),
                 'images': [f['sha256'] for v in VIEWS for f in frames if f['view'] == v]}
 
-    def claim(self, name, args, body):
+    def claim(self, name, args, body, previous_camera=None):
         observation = body.get('observation') or {}
         revision = observation.get('revision')
         if (not (accepted(body) or body.get('outcome') == 'failed') or not body.get('evidence_id') or
@@ -122,7 +130,7 @@ class NavigationReview:
             if last >= revision:
                 return None
             if self.history:
-                state, claim = self.repeated_views(old, revision, sample)
+                state, claim = self.repeated_views(old, revision, sample, previous_camera)
                 write_json(self.path, state)
                 return claim
             state = {'last': revision}
