@@ -48,13 +48,15 @@ class WorkAccessReview:
         if not work or self.reviewed:
             return None
         action = args.get('primitive') if name == 'act' else 'look'
+        self.commands.append(reviewed_command(name, args, body))
+        self.command_count += 1
         if action not in ('open', 'close', 'look'):
-            # Later passes start a new comparison. A broad DAG node can span several rooms.
-            self.reset()
+            # The next access sequence needs a new reference photo. Earlier actions still
+            # describe work the robot performed, including transfers between the two places.
+            self.first = None
+            self.opened = False
+            self.closed_passes = 0
             return None
-        if self.first is not None:
-            self.commands.append(reviewed_command(name, args, body))
-            self.command_count += 1
         if action == 'look' or not accepted(body) or (body.get('effect') or {}).get('status') == 'not_executed':
             return None
         if action == 'close':
@@ -78,9 +80,16 @@ class WorkAccessReview:
                 {'type': 'input_text', 'text': f"Earlier {meta['view']} camera after an open request: {meta['image_ref']}."},
                 {'type': 'input_image', 'image_url': f'data:{photo.mimeType};base64,{photo.data}', 'detail': 'original'},
             ])
-        return {'selected_work': work, 'earlier_revision': first_revision,
-                'intervening_requests': list(self.commands),
-                'older_intervening_requests_omitted': self.command_count - len(self.commands)}, content
+        after_count = revision - first_revision
+        history = list(self.commands)
+        split = max(0, len(history) - after_count)
+        comparison = {'selected_work': work, 'earlier_revision': first_revision,
+                      'intervening_requests': history[split:],
+                      'older_intervening_requests_omitted': max(0, after_count - len(history))}
+        if split:
+            comparison['requests_through_earlier_image'] = history[:split]
+            comparison['older_work_requests_omitted'] = self.command_count - len(history)
+        return comparison, content
 
     def advise(self, planner, body, comparison):
         evidence, content = comparison

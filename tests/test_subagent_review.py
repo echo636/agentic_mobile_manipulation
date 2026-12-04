@@ -68,6 +68,8 @@ class AccessReviewHistory(unittest.TestCase):
                 comparisons.append(result[0])
         self.assertEqual(len(comparisons), 1)
         self.assertEqual(comparisons[0]['earlier_revision'], 3)
+        self.assertEqual([r['arguments']['primitive'] for r in comparisons[0]['requests_through_earlier_image']],
+                         ['open', 'navigate_to', 'open'])
         self.assertEqual([r['arguments']['revision'] for r in comparisons[0]['intervening_requests']],
                          [3, 4, 5, 6])
 
