@@ -18,6 +18,14 @@ GUIDANCE = """Review the actor's recent navigation attempts against its selected
 HISTORY_GUIDANCE = GUIDANCE.replace('have remained similar across several requests',
                                     'resemble earlier views during the same work')
 
+RETURN_OBSERVATION = (
+    "Compare the earlier and current robot views. Describe the landmarks that match or differ, "
+    "and what evidence for the selected work was visible in the area already visited. "
+    "State any uncertainty about the place or the target. Keep the observation to two sentences."
+)
+RETURN_SCHEMA = {'type': 'object', 'additionalProperties': False,
+                 'properties': {'visible_cue': {'type': 'string'}}, 'required': ['visible_cue']}
+
 
 def panorama(signatures):
     """Resample the four 16-pixel pinhole views at uniform yaw, ignoring sky and chassis."""
@@ -144,6 +152,9 @@ class NavigationReview:
             evidence['visual_pattern'] = (
                 'On three successive moves the surrounding views resembled two moves ago more than '
                 'one move ago after aligning camera headings. Check whether the return serves the current work.')
+            return AccessReview(self.planner).advise(
+                body, evidence=evidence, earlier_images=earlier, guidance=RETURN_OBSERVATION,
+                event='navigation_review', schema=RETURN_SCHEMA)
         return AccessReview(self.planner).advise(
             body, evidence=evidence, earlier_images=earlier,
             guidance=HISTORY_GUIDANCE if self.history else GUIDANCE, event='navigation_review')

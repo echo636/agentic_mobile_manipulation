@@ -276,6 +276,34 @@ class ReviewContract(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(review.repeated_views(before, 5, sample(5))[1])
             self.assertIsNone(review.repeated_views(before, 6, sample(6))[1])
 
+    def test_return_to_a_view_reports_the_visible_evidence(self):
+        from manipulation_agent.agent.navigation_review import NavigationReview
+
+        calls = []
+        def request(payload):
+            calls.append(payload)
+            return {'output': [{'type': 'message', 'content': [{'type': 'output_text',
+                    'text': json.dumps({'visible_cue': 'The same window is visible.'})}]}]}
+
+        with tempfile.TemporaryDirectory() as folder:
+            planner = PlanningSubagent(instruction='Find the requested item.', model='test', effort='low',
+                                       request=request, output=folder, capabilities='navigate_to, look')
+            self.addCleanup(planner.events.close)
+            reader = NavigationReview(planner, history=True)
+            fb = Feedback('evidence')
+            for revision in (3, 5):
+                rendered = fb.receive('initialize', {}, camera(revision, 60, 'private-A'))
+                planner.observe('initialize', {}, rendered)
+                body = json.loads(rendered.content[0].text)
+                if revision == 3:
+                    anchor = {**reader.sample(body['observation']), 'alternating': True}
+            observation = reader.advise(body, ([3, 5], anchor))
+            self.assertEqual(observation, {'revision': 5, 'visible_cue': 'The same window is visible.'})
+            schema = calls[0]['text']['format']['schema']
+            self.assertEqual(schema['required'], ['visible_cue'])
+            self.assertEqual(len([p for p in calls[0]['input'][0]['content'] if p['type']=='input_image']), 5)
+            self.assertNotIn('private-A', json.dumps(calls[0]))
+
     async def test_rising_edge_adds_one_tool_free_review_and_no_robot_action(self):
         calls, _, advice=await self.replay(True)
         self.assertEqual(advice,[4])
