@@ -92,6 +92,8 @@ def reference_entry(catalog, name, page=0):
                   recipe_count=len(recipes),page=page,crafting=recipes[page*4:page*4+4])
     if 'harvest_tools' in row:
         result.update(harvest_tools=row['harvest_tools'],hardness=row['hardness'])
+    if 'break_ticks' in row:
+        result.update(break_ticks=row['break_ticks'], break_time_source=catalog['break_time_source'])
     return result
 
 
@@ -123,6 +125,12 @@ def task_reference(catalog, task):
     notes = {}
     for key, row in mentioned.items():
         facts = {}
+        if 'break_ticks' in row:
+            times = row['break_ticks']
+            # The opening card stays short. The full versioned table is available by name.
+            facts['break_ticks'] = {tool:value for tool,value in times.items()
+                                   if tool == 'empty_hand' or tool.startswith(('wooden_', 'stone_'))
+                                   or tool == 'shears'}
         if row.get('harvest_tools'):
             facts['tools_for_drops'] = row['harvest_tools']
         recipes = row.get('crafting', [])
@@ -138,7 +146,10 @@ def task_reference(catalog, task):
             facts['recipe_count'] = len(recipes)
         if facts:
             notes[key] = facts
-    return dict(source=catalog['source'], version=catalog['game_version'], items=notes)
+    result = dict(source=catalog['source'], version=catalog['game_version'], items=notes)
+    if 'break_time_source' in catalog:
+        result['break_time_source'] = catalog['break_time_source']
+    return result
 
 
 def server(address=None, root=None, *, input_feedback=False, visual_control=False, manual=None, task_notes=False):

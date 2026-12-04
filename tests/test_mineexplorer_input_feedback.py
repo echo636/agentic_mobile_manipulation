@@ -221,3 +221,15 @@ def test_native_camera_accepts_full_relative_pitch_and_rejects_bad_input_before_
     with pytest.raises(ValueError, match='Unknown native button: backspace'):
         act(game, 1, taps=['backspace'])
     assert game.step.call_count == count
+
+
+def test_public_break_costs_are_conditioned_and_only_appear_with_new_catalog():
+    from manipulation_agent.tools.mineexplorer import reference_entry, task_reference
+    table = dict(source='manual', game_version='test', entries={'sample':{'harvest_tools':['stone_pickaxe'],'hardness':2}})
+    assert 'break_time_source' not in task_reference(table, 'Mine sample.')
+    table['break_time_source'] = {'conditions':'dry and grounded'}
+    table['entries']['sample']['break_ticks'] = {'empty_hand':200, 'stone_pickaxe':15,'diamond_pickaxe':8}
+    notes = task_reference(table, 'Mine sample.')
+    assert notes['items']['sample']['break_ticks'] == {'empty_hand':200, 'stone_pickaxe':15}
+    assert notes['break_time_source'] == table['break_time_source']
+    assert reference_entry(table, 'sample')['break_ticks']['diamond_pickaxe'] == 8
