@@ -104,7 +104,8 @@ def test_mode_is_opt_in():
         assert ('tap_keys' in act_spec.inputSchema['properties']) == enabled
 
 
-def test_stdio_to_native_worker(game, tmp_path):
+@pytest.mark.parametrize('gui_readback', [False, True])
+def test_stdio_to_native_worker(game, tmp_path, gui_readback):
     import base64
     import io
     import os
@@ -128,7 +129,7 @@ def test_stdio_to_native_worker(game, tmp_path):
     async def exercise(port):
         src = str(Path(__file__).resolve().parents[1] / 'src')
         cmd = StdioServerParameters(command=sys.executable, args=['-B','-m','manipulation_agent.tools.mineexplorer',
-            '--output',str(tmp_path),'--port',str(port),'--input-feedback','--visual-control'], env={**os.environ,'PYTHONPATH':src})
+            '--output',str(tmp_path),'--port',str(port),'--input-feedback','--visual-control', *(['--gui-readback'] if gui_readback else [])], env={**os.environ,'PYTHONPATH':src})
         async with stdio_client(cmd) as streams, ClientSession(*streams) as session:
             await session.initialize()
             init = await session.call_tool('initialize', {})
@@ -151,6 +152,15 @@ def test_stdio_to_native_worker(game, tmp_path):
             assert feedback['revision']==3 and feedback['input_receipt']['applied_ticks']==1
             rejected=await session.call_tool('point_input',point)
             assert not json.loads(rejected.content[0].text)['ok']
+            clicked=await session.call_tool('point_input',{**point,'revision':3,'ticks':2,'tap_keys':['attack']})
+            final=json.loads(clicked.content[0].text)
+            assert final['input_receipt']['applied_ticks']==2
+            assert final['revision']==(5 if gui_readback else 4)
+            assert final['game_ticks']['elapsed']==(9 if gui_readback else 8)
+            if gui_readback:
+                assert final['gui_readback']==dict(ok=True,before_revision=4,applied_ticks=1)
+            else:
+                assert 'gui_readback' not in final
 
     with socketserver.TCPServer(('127.0.0.1', 0), Handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -160,7 +170,7 @@ def test_stdio_to_native_worker(game, tmp_path):
         finally:
             server.shutdown()
             thread.join()
-    assert [c.args[0]['use'] for c in game.step.call_args_list] == [1,1,0,1,0,0]
+    assert [c.args[0]['use'] for c in game.step.call_args_list] == [1,1,0,1,0,0,0,0] + ([0] if gui_readback else [])
 
 
 def test_pixel_control_uses_native_mouse_and_actor_image():

@@ -9,6 +9,7 @@ import math
 import re
 from collections import Counter
 import socket
+import time
 from pathlib import Path
 from typing import Literal
 from PIL import Image
@@ -49,6 +50,13 @@ slot or button. Use no keys to hover and inspect a tooltip, or supply the same n
 keys, taps and ticks as act. These are regular mouse movements. Check the actual crosshair,
 tooltip, inventory, or changed world before treating the intended interaction as complete.
 At work boundaries, carry forward what is visibly settled and the remaining public objectives."""
+
+
+GUI_READBACK = """For point_input menu clicks with a measured cursor, a released mouse tap and
+no held keys except optionally sneak, the adapter gives the GUI 200 ms to process the click and
+advances one extra native tick with the same modifier before returning RGB. The clock includes
+this tick. gui_readback reports its cost and the pre-readback image revision. A plain look
+reads an existing image without advancing the game."""
 
 
 def pixel_camera(width, height, target, cursor=None):
@@ -152,7 +160,7 @@ def task_reference(catalog, task):
     return result
 
 
-def server(address=None, root=None, *, input_feedback=False, visual_control=False, manual=None, task_notes=False):
+def server(address=None, root=None, *, input_feedback=False, visual_control=False, manual=None, task_notes=False, gui_readback=False):
     app=FastMCP('mineexplorer-player',log_level='WARNING')
 
     if manual:
@@ -240,8 +248,32 @@ def server(address=None, root=None, *, input_feedback=False, visual_control=Fals
                 return present(dict(ok=False,error='Tap is unavailable for this observation.'))
             response=request(dict(kind='act',intent=intent,revision=revision,camera=delta,keys=keys,
                                   ticks=ticks,tap_keys=tap_keys or []))
-            response['requested_camera']=delta
-            return present(response)
+            response['requested_camera'] = delta
+            first = present(response)
+            receipt = response.get('input_receipt', {})
+            if not (gui_readback and cursor is not None and receipt.get('released') and
+                    set(tap_keys or []) in ({'attack'}, {'use'}) and set(keys) <= {'sneak'} and
+                    not response.get('terminal')):
+                return first
+            before = response['revision']
+            time.sleep(0.2)
+            try:
+                after = request(dict(kind='act', intent='Observe the menu after the click', revision=before,
+                                     camera=[0, 0], keys=keys, ticks=1))
+            except (OSError, ValueError) as exc:
+                after = dict(ok=False, error=str(exc))
+            if not after.get('ok'):
+                body = json.loads(first[0].text)
+                body['gui_readback'] = dict(ok=False, before_revision=before,
+                    error='Click applied. Initialize to check the latest frame before further input.',
+                    detail=after.get('error'))
+                first[0] = types.TextContent(type='text', text=json.dumps(body))
+                return first
+            after['gui_readback'] = dict(ok=True, before_revision=before,
+                                         applied_ticks=after['input_receipt']['applied_ticks'])
+            after['input_receipt'] = receipt
+            after['requested_camera'] = delta
+            return present(after)
 
     @app.tool()
     def look(revision:int):
@@ -277,10 +309,13 @@ if __name__=='__main__':
     parser.add_argument('--output',required=True,type=Path)
     parser.add_argument('--input-feedback', action='store_true')
     parser.add_argument('--visual-control',action='store_true')
+    parser.add_argument('--gui-readback',action='store_true')
     parser.add_argument('--item-reference',type=Path)
     parser.add_argument('--task-reference', action='store_true')
     args=parser.parse_args()
     if args.task_reference and not args.item_reference:
         parser.error('--task-reference requires --item-reference')
+    if args.gui_readback and not (args.visual_control and args.input_feedback):
+        parser.error('--gui-readback requires --visual-control and --input-feedback')
     manual=json.loads(args.item_reference.read_text()) if args.item_reference else None
-    server(args.port,args.output,input_feedback=args.input_feedback,visual_control=args.visual_control,manual=manual,task_notes=args.task_reference).run()
+    server(args.port,args.output,input_feedback=args.input_feedback,visual_control=args.visual_control,manual=manual,task_notes=args.task_reference,gui_readback=args.gui_readback).run()
