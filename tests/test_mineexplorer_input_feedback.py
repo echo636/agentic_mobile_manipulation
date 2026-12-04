@@ -208,3 +208,16 @@ def test_task_reference_considers_public_materials_mentioned_after_product():
     assert task_reference(table, 'Prepare product using b.')['items']['product'] == {
         'recipe_count': 2, 'one_recipe': {'inputs':{'b':1}, 'yields':1}}
     assert task_reference(table, 'Prepare product.')['items']['product'] == {'recipe_count':2}
+
+
+def test_native_camera_accepts_full_relative_pitch_and_rejects_bad_input_before_step(game):
+    for camera in ([168, 0], [-180, 180], [180, -180]):
+        act(game, 1, camera=camera)
+        assert game.step.call_args.args[0]['camera'] == camera
+    count = game.step.call_count
+    for camera in ([181, 0], [0, -181], [float('nan'), 0], [True, 0], [0]):
+        with pytest.raises(ValueError, match='delta_pitch'):
+            act(game, 1, camera=camera)
+    with pytest.raises(ValueError, match='Unknown native button: backspace'):
+        act(game, 1, taps=['backspace'])
+    assert game.step.call_count == count

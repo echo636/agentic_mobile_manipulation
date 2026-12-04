@@ -4,6 +4,7 @@ import base64
 from collections import Counter
 import io
 import json
+import math
 import os
 from pathlib import Path
 import socketserver
@@ -96,8 +97,14 @@ class Game:
 
     @staticmethod
     def action(keys, camera):
-        if not set(keys) <= set(KEYS) or len(camera) != 2 or abs(camera[0])>90 or abs(camera[1])>180:
-            raise ValueError('Invalid native input')
+        unknown = set(keys) - set(KEYS)
+        if unknown:
+            raise ValueError('Unknown native button: ' + ', '.join(sorted(unknown)) +
+                             '. Supported buttons: ' + ', '.join(KEYS))
+        if (not isinstance(camera, (tuple, list)) or len(camera) != 2 or
+                any(type(angle) not in (int, float) or not math.isfinite(angle)
+                    or not -180 <= angle <= 180 for angle in camera)):
+            raise ValueError('camera must be [delta_pitch, delta_yaw] in degrees, each from -180 to 180.')
         return {**{k:int(k in keys) for k in KEYS}, 'camera':camera}
 
     def capture(self):

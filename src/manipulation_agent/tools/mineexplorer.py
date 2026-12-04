@@ -26,7 +26,7 @@ with it up, send keys=["use"], then keys=[], then keys=["use"], one tick each wi
 each new revision. Reading a screen between calls does not release a button. attack is left mouse,
 use is right mouse, and inventory opens or closes the player's inventory.
 
-camera=[pitch,yaw] applies one relative mouse movement on the first tick. In the world, [0,15] turns
+camera=[pitch,yaw] applies one relative mouse movement on the first tick. Both deltas range from -180 to 180 degrees. In the world, [0,15] turns
 15 degrees right and [-10,0] looks 10 degrees up. In an open inventory or container the mouse moves
 the cursor. Choose 1–100 ticks until you next want to observe. For example, keys=["forward"], camera=[0,0],
 ticks=5 holds W for five game steps and returns the final screen. You can choose a short action to check
@@ -189,7 +189,7 @@ def server(address=None, root=None, *, input_feedback=False, visual_control=Fals
         to hold for 1–100 ticks. Repeating a held button keeps it down. In hold mode keys=[] releases all.
         Choose forward, back, left, right, jump, sprint, sneak, attack (left mouse), use (right mouse), drop,
         inventory, ESC, pickItem, swapHands or hotbar.1 through hotbar.9. camera=[pitch,yaw] is a relative
-        mouse delta applied once. Positive pitch looks down and positive yaw turns right in the world."""
+        mouse delta applied once, each component from -180 to 180 degrees. Positive pitch looks down and positive yaw turns right in the world."""
         return present(request(dict(kind='act',intent=intent,revision=revision,keys=keys,camera=camera,ticks=ticks)))
 
     if input_feedback:
