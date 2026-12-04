@@ -508,6 +508,12 @@ async def create_server(session, config):
     catalog = list((await session.list_tools()).tools)
     if not {t.name for t in catalog} <= BASIC_TOOLS:
         raise ValueError('Feedback requires a minimal or basic-skills robot endpoint')
+    for index, tool in enumerate(catalog):
+        if tool.name == 'finish':
+            # This is the policy-facing catalog. The supervisor still owns external cancellation.
+            actor_tool = tool.model_copy(deep=True)
+            actor_tool.inputSchema['properties']['outcome']['enum'] = ['achieved', 'blocked']
+            catalog[index] = actor_tool
     continuation = config.get('action_continuation', False)
     if config.get('action_intent') or continuation:
         catalog = [tool.model_copy(update={'inputSchema': with_action_intent(tool.inputSchema, continuation=continuation)})
@@ -555,6 +561,10 @@ async def create_server(session, config):
                     if isinstance(effect, str) and isinstance(followup, str):
                         authored_plan = {'intended_effect': effect, 'next_if_observed': followup}
             if name == 'finish':
+                if args.get('outcome') == 'aborted':
+                    return reply({'ok': False, 'closed': False,
+                                  'message': 'This episode is still open. Continue the remaining work. '
+                                             'Use blocked if an observed obstacle prevents all remaining work.'}, error=True)
                 # Send closure immediately so it can interrupt an action holding the lock.
                 # Once it returns, local inspection must no longer serve that action's RGB.
                 try:

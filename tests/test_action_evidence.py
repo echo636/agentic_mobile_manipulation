@@ -322,13 +322,29 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
             await actor.call_tool('initialize', {})
             action = asyncio.create_task(actor.call_tool('act', cmd('grasp', 0)))
             await asyncio.wait_for(entered.wait(), 2)
-            finish = asyncio.create_task(actor.call_tool('finish', dict(outcome='aborted', reason='fixture')))
+            finish = asyncio.create_task(actor.call_tool('finish', dict(outcome='blocked', reason='fixture')))
             _, closed = await asyncio.wait_for(asyncio.gather(action, finish), 2)
             self.assertTrue(body(closed)['closed'])
             resumed = await create_server(upstream, config)
             inspected = await resumed.call_tool('inspect_target', dict(revision=1, image_ref='front-1', point=[.5,.5]))
             self.assertTrue(inspected.isError)
             self.assertFalse(any(part.type == 'image' for part in inspected.content))
+
+    async def test_policy_cannot_declare_an_external_interruption(self):
+        upstream = AsyncMock()
+        upstream.list_tools.return_value.tools = [types.Tool(**s) for s in tool_specs('basic-skills')]
+        upstream.call_tool.return_value = packet(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            server = await create_server(upstream, dict(mode='evidence', state=str(Path(tmp) / 'state.json')))
+            finish = next(t for t in await server.list_tools() if t.name == 'finish')
+            self.assertEqual(finish.inputSchema['properties']['outcome']['enum'], ['achieved', 'blocked'])
+            await server.call_tool('initialize', {})
+            upstream.call_tool.reset_mock()
+            refused = await server.call_tool('finish', dict(outcome='aborted', reason='Execution interrupted.'))
+            self.assertFalse(body(refused)['closed'])
+            upstream.call_tool.assert_not_awaited()
+            await server.call_tool('look', dict(revision=0, yaw_degrees=30))
+            upstream.call_tool.assert_awaited_once_with('look', dict(revision=0, yaw_degrees=30))
 
     def test_only_selected_geometry_and_readonly(self):
         f=Feedback('evidence')
