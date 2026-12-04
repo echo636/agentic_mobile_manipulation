@@ -16,7 +16,7 @@ observation-job calls remain parseable in historical traces and are exposed only
 by the workflow profile.
 
 The existing `scripts/run_codex_controller.py` interface and Codex argv remain the
-batch default. `scripts/run_model_controller.py --client codex|opencode|kimi` uses
+batch default. `scripts/run_model_controller.py --client codex|claude|opencode|kimi` uses
 the same lifecycle and arguments. `--client kimi --probe` requires no model or MCP
 arguments and reports `available`, `unavailable`, or `unsupported` with exit 0 or 3.
 A probe establishes executable/version/required CLI flags only, not authentication,
@@ -59,3 +59,12 @@ Format references: the local Jinkai snapshot's `bench/tool/harness/{opencode,kim
 and [Kimi stream JSON](https://moonshotai.github.io/kimi-cli/en/customization/print-mode.html).
 The adapters reuse the interaction patterns; they do not import navigation code,
 copy authentication, or alter navigation environments.
+
+Claude Code uses `--client claude --model MODEL` with `ANTHROPIC_API_KEY` and the
+configured Messages endpoint. It receives robot MCP tools and image-bearing tool
+receipts. An independent DAG adviser can use `--planner-provider-profile` and
+`--planner-provider-gateway`. For a Messages relay that reads images only in
+user message content, start `python -m manipulation_agent.provider_gateway
+--claude-messages --upstream https://api.v3.cm --port 22938 --max-inflight 1
+--keep-latest-image-items 2` and point `ANTHROPIC_BASE_URL` at the loopback
+port. The relay preserves the original camera bytes and the associated view labels.

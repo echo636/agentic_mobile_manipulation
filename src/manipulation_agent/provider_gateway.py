@@ -14,6 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
 from .agent.image_pruning import prune_stale_images
+from .clients.claude_images import expose_robot_images
 
 
 HOP_HEADERS = {'host', 'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
@@ -73,7 +74,8 @@ class RequestQueue:
 
 
 def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max_attempts=3,
-                keep_latest_image_items=0, distinct_camera_returns=False, keep_recalled_approach=False):
+                keep_latest_image_items=0, distinct_camera_returns=False, keep_recalled_approach=False,
+                claude_messages=False):
     endpoint = urlsplit(upstream)
     if (endpoint.scheme not in {'http', 'https'} or not endpoint.netloc
             or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment):
@@ -112,7 +114,9 @@ def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max
 
         def do_POST(self):
             # This is a fixed provider proxy, never a general forward proxy.
-            if self.path not in {'/responses', '/responses/compact'}:
+            allowed = {'/v1/messages', '/v1/messages/count_tokens'} if claude_messages else {'/responses', '/responses/compact'}
+            path = urlsplit(self.path).path if claude_messages else self.path
+            if path not in allowed:
                 self.send_error(404)
                 return
             if self.headers.get('Transfer-Encoding') or not self.headers.get('Content-Length'):
@@ -129,16 +133,22 @@ def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max
                 self.close_connection = True
                 return
             image_stats = None
-            if keep_latest_image_items:
+            if claude_messages or keep_latest_image_items:
                 try:
                     payload = json.loads(body)
                 except (ValueError, UnicodeDecodeError):
                     pass  # Preserve upstream handling of malformed requests.
                 else:
-                    image_stats = prune_stale_images(payload, keep_latest_image_items,
-                                                    distinct_camera_returns=distinct_camera_returns,
-                                                    keep_recalled_approach=keep_recalled_approach)
-                    if image_stats['dropped_images']:
+                    if claude_messages:
+                        groups, dropped = expose_robot_images(payload.get('messages', []), keep_latest_image_items)
+                        image_stats = {'dropped_images': dropped, 'camera_tool_results': groups}
+                        changed = groups > 0
+                    else:
+                        image_stats = prune_stale_images(payload, keep_latest_image_items,
+                                                        distinct_camera_returns=distinct_camera_returns,
+                                                        keep_recalled_approach=keep_recalled_approach)
+                        changed = bool(image_stats['dropped_images'])
+                    if changed:
                         body = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()
             if len(body) > MAX_FORWARDED_BYTES:
                 self.send_error(413)
@@ -227,6 +237,8 @@ def main():
     p.add_argument('--port', type=int, required=True)
     p.add_argument('--max-inflight', type=int, required=True)
     p.add_argument('--ca-file')
+    p.add_argument('--claude-messages', action='store_true',
+                   help='Serve Anthropic Messages and expose MCP camera images as native user content')
     p.add_argument('--keep-latest-image-items', type=int, default=0,
                    help='Keep this many newest image-bearing input items; 0 preserves all images')
     p.add_argument('--distinct-camera-returns', action='store_true',
@@ -236,7 +248,8 @@ def main():
     args = p.parse_args()
     server = make_server(('127.0.0.1', args.port), args.upstream, args.max_inflight, ca_file=args.ca_file,
                          keep_latest_image_items=args.keep_latest_image_items,
-                         distinct_camera_returns=args.distinct_camera_returns, keep_recalled_approach=args.keep_recalled_approach)
+                         distinct_camera_returns=args.distinct_camera_returns, keep_recalled_approach=args.keep_recalled_approach,
+                         claude_messages=args.claude_messages)
     print(json.dumps(dict(status='ready', port=args.port, max_inflight=args.max_inflight)), flush=True)
     server.serve_forever()
 

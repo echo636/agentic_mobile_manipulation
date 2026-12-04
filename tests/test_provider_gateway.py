@@ -230,6 +230,34 @@ class ProviderGatewayTests(unittest.TestCase):
             self.assertEqual(forwarded['input'][-1], payload['input'][-1])
             self.assertEqual(forwarded['input'][0]['call_id'], payload['input'][0]['call_id'])
 
+    def test_claude_messages_stream_forwards_native_images_and_keeps_receipt(self):
+        seen = []
+        image = {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': 'AQI='}}
+        receipt = {'type': 'tool_result', 'tool_use_id': 'camera', 'content': [
+            {'type': 'text', 'text': 'receipt'}, {'type': 'text', 'text': 'front image_ref=1'}, image]}
+        payload = {'messages': [{'role': 'user', 'content': [receipt]}]}
+
+        class Provider(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                seen.append((self.path, json.loads(self.rfile.read(int(self.headers['Content-Length'])))))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'event: message_stop\n\n')
+
+        with serving(ThreadingHTTPServer(('127.0.0.1', 0), Provider)) as upstream:
+            with serving(make_server(('127.0.0.1', 0), upstream, 1, claude_messages=True)) as local:
+                for path in ('/v1/messages?beta=true', '/v1/messages/count_tokens'):
+                    with urlopen(Request(local + path, json.dumps(payload).encode()), timeout=5) as result:
+                        self.assertEqual(result.read(), b'event: message_stop\n\n')
+        for path, forwarded in seen:
+            self.assertTrue(path.startswith('/v1/messages'))
+            content = forwarded['messages'][0]['content']
+            self.assertEqual(content[0], dict(receipt, content=receipt['content'][:1]))
+            self.assertEqual(content[1:], receipt['content'][1:])
+
     def test_large_image_history_is_pruned_before_body_limit(self):
         seen = []
 
