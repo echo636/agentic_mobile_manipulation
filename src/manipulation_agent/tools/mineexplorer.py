@@ -160,6 +160,43 @@ def task_reference(catalog, task):
     return result
 
 
+def planning_mining_costs(manual, arguments):
+    """Price only block types the actor named in this edit of its public plan."""
+    work = arguments.get('work', [])
+    phrases = [arguments.get('evidence', ''), arguments.get('intent', '')]
+    phrases.extend(text for row in work for text in (row.get('id', ''), row.get('basis', '')))
+    matched = task_reference(manual, '. '.join(phrases))
+    costs = {}
+    for block in matched['items']:
+        row = manual['entries'][block]
+        times = row.get('break_ticks', {})
+        if 'empty_hand' not in times:
+            continue
+        compatible = row.get('harvest_tools') or []
+        # Show the common early-game choices and the first listed compatible tool for
+        # blocks requiring a higher tier. These are hypothetical player choices.
+        tools = [tool for tool in times if tool.startswith(('wooden_', 'stone_')) or tool == 'shears']
+        if compatible and compatible[0] in times and compatible[0] not in tools:
+            tools.append(compatible[0])
+        options = []
+        for tool in tools:
+            saved = times['empty_hand'] - times[tool]
+            if saved > 0:
+                options.append(dict(tool=tool, break_ticks=times[tool],
+                                    ticks_saved_per_block=saved,
+                                    meets_harvest_tool_requirement=not compatible or tool in compatible))
+        if options:
+            costs[block] = dict(empty_hand_ticks=times['empty_hand'],
+                                empty_hand_meets_harvest_tool_requirement=not compatible,
+                                options=options)
+    if not costs:
+        return None
+    return dict(blocks=costs, rules=manual['break_time_source'],
+                comparison='For N blocks, a tool saves time if preparing and obtaining it costs fewer '
+                           'than N times the ticks saved per block. Check actual inventory, reach '
+                           'and the intended drop. The scheduler has no observation of these costs.')
+
+
 def server(address=None, root=None, *, input_feedback=False, visual_control=False, manual=None, task_notes=False, gui_readback=False):
     app=FastMCP('mineexplorer-player',log_level='WARNING')
 

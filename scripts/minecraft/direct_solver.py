@@ -99,6 +99,12 @@ def solver_tools(config, upstream_specs, session):
     output.mkdir(exist_ok=True, parents=True)
 
     ledger = ScheduleLedger(output.parent, policy) if policy else None
+    manual = None
+    if config.get('mining_cost_reference'):
+        from manipulation_agent.tools.mineexplorer import planning_mining_costs
+        manual = json.loads(Path(config['mining_cost_reference']).read_text())
+        if 'break_time_source' not in manual:
+            raise ValueError('Planning cost reference must include versioned mining-time data')
 
     async def invoke(name, args):
         if name != TOOL['name']:
@@ -112,6 +118,10 @@ def solver_tools(config, upstream_specs, session):
             if error:
                 raise ValueError(error.message)
             receipt = ledger.apply(args, solve) if ledger else solve(args)
+            if manual is not None and receipt.get('ok'):
+                costs = planning_mining_costs(manual, args)
+                if costs:
+                    receipt = {**receipt, 'public_method_costs': costs}
         except (TypeError, KeyError, ValueError) as exc:
             receipt = dict(ok=False, error=str(exc))
         write_json(output/(uuid4().hex+'.json'), dict(arguments=args, result=receipt, returned_at=now(),

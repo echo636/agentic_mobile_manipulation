@@ -132,3 +132,22 @@ def test_unranked_example_does_not_select_the_first_listed_zone(tmp_path):
         assert answer['feasible_order']==[row['id'] for row in work]
         assert answer['next_work']==[]
         assert [(r['id'],r['entry']) for r in answer['first_choices']]==[('a','east'),('b','west')]
+
+
+def test_solver_receipt_can_price_named_methods_without_changing_the_schedule(tmp_path):
+    from direct_solver import solver_tools
+    catalog=tmp_path/'items.json'
+    catalog.write_text(json.dumps(dict(source='public',game_version='test',break_time_source={'source':'public'},
+        entries={'stone':{'harvest_tools':['stone_pickaxe'],'break_ticks':{'empty_hand':100,'stone_pickaxe':8}}})))
+    plan = {**arguments(), 'evidence':'Stone observed at the work area.'}
+    receipts = []
+    for use in (False, True):
+        cfg = dict(output=str(tmp_path/str(use)))
+        if use:
+            cfg['mining_cost_reference'] = str(catalog)
+        with solver_tools(cfg, [], None) as (_, invoke):
+            result = asyncio.run(invoke('solve_schedule', plan))
+            receipts.append(json.loads(result[0].text))
+    costs = receipts[1].pop('public_method_costs')
+    assert costs['blocks']['stone']['options'][0]['ticks_saved_per_block'] == 92
+    assert receipts[1] == receipts[0]

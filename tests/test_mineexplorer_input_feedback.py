@@ -243,3 +243,18 @@ def test_public_break_costs_are_conditioned_and_only_appear_with_new_catalog():
     assert notes['items']['sample']['break_ticks'] == {'empty_hand':200, 'stone_pickaxe':15}
     assert notes['break_time_source'] == table['break_time_source']
     assert reference_entry(table, 'sample')['break_ticks']['diamond_pickaxe'] == 8
+
+
+def test_planning_mining_costs_use_only_named_blocks_and_distinguish_tool_eligibility():
+    from manipulation_agent.tools.mineexplorer import planning_mining_costs
+    table = dict(source='manual', game_version='test', break_time_source={'conditions':'dry'},
+                 entries={k:{'harvest_tools':['diamond_pickaxe'], 'break_ticks':{
+                     'empty_hand':100,'stone_pickaxe':50,'diamond_pickaxe':10}} for k in ('block_a','hidden')})
+    result = planning_mining_costs(table, dict(evidence='observed block A', work=[]))
+    assert list(result['blocks']) == ['block_a']
+    b = result['blocks']['block_a']
+    assert not b['empty_hand_meets_harvest_tool_requirement']
+    assert b['options'] == [
+        dict(tool='stone_pickaxe',break_ticks=50,ticks_saved_per_block=50,meets_harvest_tool_requirement=False),
+        dict(tool='diamond_pickaxe',break_ticks=10,ticks_saved_per_block=90,meets_harvest_tool_requirement=True)]
+    assert planning_mining_costs(table, dict(evidence='a nearby door', work=[])) is None

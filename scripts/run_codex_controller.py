@@ -233,6 +233,7 @@ def main(argv=None, *, allow_client=False):
     p.add_argument("--mineexplorer", action="store_true", help="Use the MineExplorer raw player interface")
     p.add_argument("--mineexplorer-item-reference", type=Path, help="Public version-matched Minecraft item reference JSON")
     p.add_argument("--mineexplorer-task-reference", action="store_true", help="Show public item facts matched against the task on initialize")
+    p.add_argument("--mineexplorer-plan-costs", action="store_true", help="Quote public mining-method costs for block names in solver updates")
     p.add_argument("--mineexplorer-gui-readback", action="store_true", help="Read pending GUI updates with a charged native tick after RGB-targeted menu clicks")
     p.add_argument("--mineexplorer-visual-control", action="store_true", help="Enable RGB point-to-mouse input in MineExplorer")
     p.add_argument("--mineexplorer-input-feedback", action="store_true",
@@ -344,6 +345,8 @@ def main(argv=None, *, allow_client=False):
         p.error('--mineexplorer-item-reference requires MineExplorer')
     if args.mineexplorer_task_reference and not args.mineexplorer_item_reference:
         p.error('--mineexplorer-task-reference requires a public item reference')
+    if args.mineexplorer_plan_costs and not (args.actor_solver and args.mineexplorer_item_reference):
+        p.error('--mineexplorer-plan-costs requires the actor solver and a mining-cost item reference')
     if args.mineexplorer_gui_readback and not args.mineexplorer_visual_control:
         p.error('--mineexplorer-gui-readback requires --mineexplorer-visual-control')
     if args.mineexplorer_visual_control and not (args.mineexplorer and args.mineexplorer_input_feedback):
@@ -448,6 +451,7 @@ def main(argv=None, *, allow_client=False):
         solver_config = (args.output/'actor_solver_config.json').resolve()
         write_json(solver_config, dict(upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json),
                                        require_tool_intent=args.require_tool_intent, schedule_policy=args.schedule_policy,
+                                       mining_cost_reference=str(args.mineexplorer_item_reference.resolve(strict=True)) if args.mineexplorer_plan_costs else None,
                                        output=str((args.output/'actor_solver_calls').resolve())))
         export = [sys.executable, '-B', str(solver_script), '--catalog']
         if args.schedule_policy:
@@ -545,6 +549,7 @@ def main(argv=None, *, allow_client=False):
     if args.mineexplorer:
         metadata['mineexplorer_input_feedback'] = args.mineexplorer_input_feedback
         metadata['mineexplorer_task_reference'] = args.mineexplorer_task_reference
+        metadata['mineexplorer_plan_costs'] = args.mineexplorer_plan_costs
         metadata['mineexplorer_gui_readback'] = args.mineexplorer_gui_readback
         metadata['mineexplorer_visual_control'] = args.mineexplorer_visual_control
         metadata['mineexplorer_item_reference'] = str(args.mineexplorer_item_reference) if args.mineexplorer_item_reference else None
