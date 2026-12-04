@@ -36,7 +36,10 @@ an uncertain result, change course, or replan. Finish after observing completion
 INPUT_FEEDBACK = """When initialize advertises tap, you can send a single right click in one act with
 keys=[], tap_keys=["use"], camera=[0,0], ticks=2 if use was up. Allow 3 ticks if it was held so it
 can be released before the new press. Put a held modifier in keys and the button to click in tap_keys.
-game_ticks shows elapsed and remaining steps. input_receipt reports how many ticks actually ran."""
+Minecraft can repeat use after its cooldown while the button stays down, including within a single
+call. An interaction can change the world and a later repeat can change it again before the final
+screen. To interact once while walking, use keys=["forward"], tap_keys=["use"]. To keep interacting,
+put use in keys. game_ticks shows elapsed and remaining steps. input_receipt reports the ticks run."""
 
 
 VISUAL_CONTROL = """You may use point_input on the latest original RGB. Supply the target [x,y] in
@@ -195,7 +198,8 @@ def server(address=None, root=None, *, input_feedback=False, visual_control=Fals
     if input_feedback:
         @app.tool(name='act', description=act.__doc__ + """
         tap_keys presses and releases its buttons once within ticks. Use distinct buttons in keys and tap_keys.
-        Allow at least 2 ticks, or 3 if any tapped button was already held. Check input_receipt for release.""")
+        Allow at least 2 ticks, or 3 if a tapped button was held. Held use can interact repeatedly
+        before the final image. Put use in tap_keys for one interaction. Check input_receipt for release.""")
         def act_with_taps(intent: str, revision: int, primitive: Literal['player_input'], keys: list[str],
                           camera: list[float], ticks: int, tap_keys: list[str] | None = None):
             if not tap_keys:
@@ -213,7 +217,8 @@ def server(address=None, root=None, *, input_feedback=False, visual_control=Fals
                         cursor: list[float] | None = None, tap_keys: list[str] | None = None):
             """Aim or hover at target [x,y] pixels on the latest full RGB, with ordinary player inputs.
             Include cursor=[x,y] in menus. Omit cursor in first person. Empty keys and one tick aim only.
-            For a click use tap_keys and the same duration rules as act. Returns the actual screen."""
+            For one click put the button in tap_keys, using the same duration rules as act. Holding
+            use in keys can trigger the interaction multiple times before the final screen."""
             if current.get('revision') != revision:
                 return present(dict(ok=False,error='Initialize and measure the target on the latest frame.'))
             try:
