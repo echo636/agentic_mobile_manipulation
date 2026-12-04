@@ -198,3 +198,13 @@ def test_task_reference_uses_longest_public_names_and_retains_task_order():
     assert list(notes['items']) == ['oak_boat', 'stone_brick']
     assert notes['items']['stone_brick']['one_recipe'] == dict(inputs={'stone':3}, yields=2)
     assert task_reference(table, 'Oak. Boat.')['items'] == {}
+
+
+def test_task_reference_considers_public_materials_mentioned_after_product():
+    from manipulation_agent.tools.mineexplorer import task_reference
+    table = dict(source='manual', game_version='test', entries={
+        'product': {'crafting': [{'ingredients':['a'], 'count':3}, {'ingredients':['b'], 'count':1}]},
+        'a': {}, 'b': {}})
+    assert task_reference(table, 'Prepare product using b.')['items']['product'] == {
+        'recipe_count': 2, 'one_recipe': {'inputs':{'b':1}, 'yields':1}}
+    assert task_reference(table, 'Prepare product.')['items']['product'] == {'recipe_count':2}

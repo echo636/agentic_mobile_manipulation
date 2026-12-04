@@ -105,30 +105,36 @@ def task_reference(catalog, task):
         phrases.setdefault((*words[:-1], plural), key)
     longest = max(map(len, phrases), default=0)
     tokens = re.findall(r"[a-z0-9]+|[^\w\s]", task.lower().replace('_', ' '))
-    notes = {}
+    mentioned = {}
     i = 0
     while i < len(tokens):
         for n in range(min(longest, len(tokens)-i), 0, -1):
             key = phrases.get(tuple(tokens[i:i+n]))
             if key is None:
                 continue
-            row = entries[key]
-            facts = {}
-            if row.get('harvest_tools'):
-                facts['tools_for_drops'] = row['harvest_tools']
-            recipes = row.get('crafting', [])
-            if recipes:
-                recipe = recipes[0]
-                ingredients = recipe.get('ingredients', []) or [
-                    item for line in recipe.get('grid', []) for item in line if item]
-                if ingredients:
-                    facts['one_recipe'] = dict(inputs=dict(Counter(ingredients)), yields=recipe['count'])
-            if facts:
-                notes[key] = facts
+            mentioned[key] = entries[key]
             break
         else:
             n = 1
         i += n
+    notes = {}
+    for key, row in mentioned.items():
+        facts = {}
+        if row.get('harvest_tools'):
+            facts['tools_for_drops'] = row['harvest_tools']
+        recipes = row.get('crafting', [])
+        best_overlap = 0
+        for recipe in recipes:
+            ingredients = recipe.get('ingredients', []) or [
+                item for line in recipe.get('grid', []) for item in line if item]
+            overlap = len(mentioned.keys() & set(ingredients))
+            if ingredients and (len(recipes) == 1 or overlap > best_overlap):
+                facts['one_recipe'] = dict(inputs=dict(Counter(ingredients)), yields=recipe['count'])
+                best_overlap = overlap
+        if len(recipes) > 1:
+            facts['recipe_count'] = len(recipes)
+        if facts:
+            notes[key] = facts
     return dict(source=catalog['source'], version=catalog['game_version'], items=notes)
 
 
