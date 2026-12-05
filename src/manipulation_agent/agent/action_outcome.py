@@ -1,5 +1,7 @@
 """Public primitive outcomes from navigation, actuator commands and gripper measurements."""
 
+from ..observations.boundary import ERROR_MESSAGES
+
 NAVIGATION = {
     'reached': ('success', 'Reached the selected destination.'),
     'approached': ('success', 'Reached an approach to the selected target.'),
@@ -9,6 +11,8 @@ NAVIGATION = {
 }
 # Report only controller problems a robot can observe when selecting or moving.
 COMMAND_PROBLEMS = {
+    'hand_occupied': ERROR_MESSAGES['hand_occupied'],
+    'empty_hand': ERROR_MESSAGES['empty_hand'],
     'execution_error': 'The executor failed during the action. Its physical effect is unknown.',
     'physics_instability': 'The simulator reported unstable physics during the action.',
     'action_timeout': 'The executor timed out during the action.',

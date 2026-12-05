@@ -77,6 +77,21 @@ class PublicActionOutcomes(unittest.TestCase):
         self.assertIn('requires an open container', result['effect']['message'])
         self.assertNotIn('PRIVATE_NAME', str(result))
 
+    def test_gripper_refusal_survives_without_a_gripper_sensor(self):
+        for primitive, code, reason in [('grasp', 'hand_occupied', 'carrying'),
+                                        ('open', 'hand_occupied', 'carrying'),
+                                        ('place_on_top', 'empty_hand', 'empty hand'),
+                                        ('wipe', 'empty_hand', 'empty hand')]:
+            with self.subTest(primitive=primitive):
+                raw = {'ok': False, 'error': {'code': code, 'message': 'PRIVATE_OBJECT'},
+                       'manipulation_command': {'source': 'manipulation_controller', 'dispatched': False},
+                       'hand': {'state': 'holding', 'grasp_source': {'entity': 'PRIVATE_OBJECT'}}}
+                result = public_result('act', cmd(primitive, 0), raw, controller_feedback=True)
+                self.assertEqual((result['outcome'], result['effect']['status']), ('failed', 'not_executed'))
+                self.assertIn(reason, result['effect']['message'])
+                self.assertEqual(result['hand'], {'state': 'unavailable'})
+                self.assertNotIn('PRIVATE_OBJECT', str(result))
+
     def test_attachment_refusal_reports_selection_problem_without_identifying_objects(self):
         raw = {'ok': False, 'error': {'code': 'unsupported_relation', 'message': 'PRIVATE_SOCKET'},
                'manipulation_command': {'source': 'manipulation_controller', 'dispatched': False},

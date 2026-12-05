@@ -53,7 +53,7 @@ ERROR_MESSAGES = {
     "navigation_unobserved_route":"No observed free route reaches this point. Inspect fresh RGB and choose a different visible approach.",
     "out_of_reach":"The executor could not reach the selected surface from its attempted stance. Choose a different visible approach with navigate_to, then reselect the target in the returned RGB.",
     "hand_occupied":"The executor cannot perform this action while carrying an object.",
-    "empty_hand":"The executor cannot place, attach or release without a held object.",
+    "empty_hand":"The controller reports an empty hand for an operation that requires a held object.",
     "container_closed":"A container involved in this action is closed. Open it before accessing or transferring its contents.",
     "fixed_object":"The selected object cannot be moved by this executor.",
     "particle_target":"The selected point is on loose particles, which cannot be grasped directly. Select a visible container or a suitable tool instead.",
