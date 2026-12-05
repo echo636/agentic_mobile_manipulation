@@ -92,6 +92,46 @@ class PublicActionOutcomes(unittest.TestCase):
                 self.assertEqual(result['hand'], {'state': 'unavailable'})
                 self.assertNotIn('PRIVATE_OBJECT', str(result))
 
+    def test_rejected_action_reaches_both_camera_feedback_modes(self):
+        cases = [
+            ('place_inside', 'unsupported_relation', None, 'inside the selected target'),
+            ('open', 'pre_condition_error', 'unsupported_object_action', 'does not support'),
+            ('open', 'local_adjustment_blocked', 'local_target_visibility', 'visibility'),
+            ('wipe', 'out_of_reach', None, 'could not reach'),
+            ('grasp', 'hand_occupied', None, 'carrying an object'),
+            ('attach', 'unsupported_relation', None, 'incompatible'),
+            ('grasp', 'PRIVATE_ERROR', None, 'No specific public reason'),
+        ]
+        for mode in ('sensor_only', 'evidence'):
+            for primitive, code, stage, reason in cases:
+                with self.subTest(mode=mode, primitive=primitive, code=code):
+                    feedback = Feedback(mode)
+                    feedback.receive('initialize', {}, packet(0))
+                    motor = packet(1)
+                    raw = json.loads(motor.content[0].text)
+                    raw.update(ok=False, error={'code': code, 'stage': stage, 'message': 'PRIVATE_EXCEPTION'},
+                               manipulation_command={'source': 'manipulation_controller', 'dispatched': False})
+                    motor.content[0] = txt(raw)
+                    result = feedback.receive('act', cmd(primitive, 0), motor)
+                    receipt = body(result)
+                    self.assertIs(receipt['ok'], False)
+                    self.assertEqual(receipt['effect']['status'], 'not_executed')
+                    self.assertEqual(receipt['effect']['verification'], 'manipulation_controller')
+                    self.assertIn(reason, receipt['effect']['message'])
+                    self.assertNotIn('PRIVATE', str(receipt))
+                    self.assertEqual(sum(part.type == 'image' for part in result.content), 4)
+
+    def test_refusal_does_not_expose_unobserved_material_or_placement_state(self):
+        for code, stage in [('material_dispenser_off', None), ('material_source_empty', None),
+                            ('no_removable_material', None),
+                            ('postcondition_error', 'released_inside_payload_unconfirmed')]:
+            raw = {'ok': False, 'error': {'code': code, 'stage': stage, 'message': 'PRIVATE'},
+                   'manipulation_command': {'source': 'manipulation_controller', 'dispatched': False}}
+            result = public_result('act', cmd('pour', 0), raw, controller_feedback=True)
+            self.assertEqual(result['effect']['status'], 'not_executed')
+            for hidden in ('switched off', 'empty', 'clean', 'released', 'PRIVATE'):
+                self.assertNotIn(hidden, result['effect']['message'])
+
     def test_attachment_refusal_reports_selection_problem_without_identifying_objects(self):
         raw = {'ok': False, 'error': {'code': 'unsupported_relation', 'message': 'PRIVATE_SOCKET'},
                'manipulation_command': {'source': 'manipulation_controller', 'dispatched': False},

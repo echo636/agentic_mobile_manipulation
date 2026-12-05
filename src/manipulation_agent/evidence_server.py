@@ -15,7 +15,7 @@ import tempfile
 from mcp import types
 from PIL import Image
 
-from .agent.action_outcome import COMMAND_PROBLEMS, accepted, classify
+from .agent.action_outcome import accepted, classify
 from .agent.navigation_memory import NavigationMemory, NAVIGATION_MEMORY_TOOLS
 from .agent.navigation_progress import panorama, public_progress, update_progress
 from .tools.feedback_help import feedback_tool_description, with_action_intent
@@ -75,31 +75,19 @@ def public_result(name, args, raw, *, controller_feedback=False, previous_hand=N
             if name == 'look' and code == 'invalid_arguments':
                 message = 'Use the current revision and a yaw_degrees value from -90 to +90.'
             return {'ok': False, 'error': {'code': code, 'message': message}}
-        if name == 'act' and args.get('primitive') == 'wipe':
-            motor = raw.get('effect') or {}
-            effect = {'primitive': 'wipe', 'verification': 'inspect_returned_rgb'}
-            if raw.get('ok') is True and motor.get('primitive') == 'wipe' and motor.get('wipe_command') == 'executed':
-                effect.update(status='completed', message='The controller executed the wipe command.')
-                return {**({'outcome': 'success'} if controller_feedback else {}), 'ok': True, 'effect': effect, 'hand': {'state': public_hand(raw)}}
-            if raw.get('ok') is False:
-                command = raw.get('manipulation_command') or {}
-                if command.get('source') == 'manipulation_controller' and command.get('dispatched') is False:
-                    effect.update(status='not_executed', message='The controller did not start the wipe command.')
-                else:
-                    effect.update(status='not_completed', message='The controller did not complete the wipe command.')
-                if controller_feedback and code in COMMAND_PROBLEMS:
-                    effect['message'] = COMMAND_PROBLEMS[code]
-                return {**({'outcome': 'failed'} if controller_feedback else {}), 'ok': False,
-                        'effect': effect, 'hand': {'state': public_hand(raw)}}
-        effect = {'primitive': args.get('primitive', name), 'status': 'request_processed',
-                  'verification': 'inspect_returned_rgb'}
-        if controller_feedback:
-            hand = public_hand(raw)
-            outcome, status, message = classify(effect['primitive'], raw, hand, previous_hand)
+        primitive = args.get('primitive', name)
+        effect = {'primitive': primitive, 'status': 'request_processed', 'verification': 'inspect_returned_rgb'}
+        hand = public_hand(raw)
+        outcome, status, message = classify(primitive, raw, hand, previous_hand)
+        wipe_reported = primitive == 'wipe' and status in {'completed', 'not_completed'}
+        if controller_feedback or status == 'not_executed' or wipe_reported:
             effect.update(status=status, message=message)
-            return {'outcome': outcome, 'ok': {'success': True, 'failed': False, 'unconfirmed': None}[outcome],
+            if status == 'not_executed':
+                effect['verification'] = 'manipulation_controller'
+            return {**({'outcome': outcome} if controller_feedback else {}),
+                    'ok': {'success': True, 'failed': False, 'unconfirmed': None}[outcome],
                     'effect': effect, 'hand': {'state': hand}}
-        return {'ok': True, 'effect': effect, 'hand': {'state': public_hand(raw)}}
+        return {'ok': True, 'effect': effect, 'hand': {'state': hand}}
     if name == 'initialize':
         if raw.get('initialized') is not True:
             return {'ok': False, 'error': {'code': 'initialize_failed'}}

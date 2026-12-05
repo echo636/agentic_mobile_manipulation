@@ -1,6 +1,6 @@
 """Public primitive outcomes from navigation, actuator commands and gripper measurements."""
 
-from ..observations.boundary import ERROR_MESSAGES
+from ..observations.boundary import ERROR_MESSAGES, LOCAL_STANCE_MESSAGES
 
 NAVIGATION = {
     'reached': ('success', 'Reached the selected destination.'),
@@ -39,6 +39,33 @@ AFTER_RELEASE = {
     'released_supported_payload_unconfirmed', 'released_inside_payload_unconfirmed',
 }
 
+# These codes originate in simulator state checks. Describe only the rejected
+# operation, even when the lower-level diagnostic knows the state of the world.
+_REFUSAL_OVERRIDES = {
+    'material_dispenser_off': 'The controller could not draw material from the selected source.',
+    'material_source_empty': 'The controller could not draw material from the selected source.',
+    'no_removable_material': 'The controller could not use this tool on the selected surface.',
+    'post_condition_error': 'The controller rejected the command before execution.',
+    'postcondition_error': 'The controller rejected the command before execution.',
+    'execution_error': 'The controller reported an execution error before starting the command.',
+}
+
+
+def refusal_reason(primitive, error):
+    """Render a pre-dispatch error from known codes and stages, never raw exception text."""
+    code = error.get('code')
+    stage = error.get('stage')
+    if code == 'pre_condition_error' and stage == 'unsupported_object_action':
+        return 'The selected object does not support the requested action.'
+    if code in {'local_adjustment_blocked', 'local_adjustment_exhausted'} and stage in LOCAL_STANCE_MESSAGES:
+        return LOCAL_STANCE_MESSAGES[stage]
+    if code == 'unsupported_relation' and primitive in {'attach', 'hang'}:
+        return 'The controller rejected this attachment as incompatible with the selection.'
+    if code == 'unsupported_relation' and primitive == 'place_inside':
+        return 'The controller cannot place the held item inside the selected target.'
+    return (_REFUSAL_OVERRIDES.get(code) or COMMAND_PROBLEMS.get(code) or ERROR_MESSAGES.get(code)
+            or 'The controller did not execute the command. No specific public reason is available.')
+
 
 def accepted(body):
     """An unconfirmed physical effect can still be a valid, issued request."""
@@ -62,13 +89,16 @@ def classify(primitive, raw, hand, previous_hand):
                  and motor.get('status') == 'completed'
                  and motor.get('verification') == 'executor_operation_only')
 
-    problem = COMMAND_PROBLEMS.get(error.get('code'))
-    if raw.get('ok') is False and problem is not None:
-        return 'failed', ('not_executed' if dispatched is False else 'incomplete'), problem
     if dispatched is False:
-        if raw.get('ok') is False and error.get('code') == 'unsupported_relation' and primitive in {'attach', 'hang'}:
-            return 'failed', 'not_executed', 'The controller rejected this attachment as incompatible with the selection.'
-        return 'failed', 'not_executed', 'The controller did not start the requested manipulation.'
+        return 'failed', 'not_executed', refusal_reason(primitive, error)
+    problem = COMMAND_PROBLEMS.get(error.get('code'))
+    if primitive == 'wipe':
+        if raw.get('ok') is True and motor.get('primitive') == 'wipe' and motor.get('wipe_command') == 'executed':
+            return 'success', 'completed', 'The controller executed the wipe command.'
+        if raw.get('ok') is False:
+            return 'failed', 'not_completed', problem or 'The controller did not complete the wipe command.'
+    if raw.get('ok') is False and problem is not None:
+        return 'failed', 'incomplete', problem
     if primitive == 'navigate_to':
         if motor.get('primitive') == primitive and raw.get('ok') is True:
             status = motor.get('navigation_status')
