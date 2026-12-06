@@ -93,6 +93,98 @@ def bottom_support_points(points, maximum=17):
     return np.asarray(probes)
 
 
+def broad_resting_rotation(relative):
+    """Level a broad, nearly downward supporting face without turning the load over.
+
+    The convex hull includes support across separate feet. Only a broad near-planar
+    patch qualifies, so a curved object or the underside of a handle alone does
+    not establish an orientation. The shortest rotation preserves the upper side.
+    """
+    import numpy as np
+    from scipy.spatial import ConvexHull, QhullError
+    from scipy.spatial.transform import Rotation
+
+    vertices = np.unique(relative, axis=0)
+    try:
+        hull = ConvexHull(vertices)
+        silhouette_area = ConvexHull(vertices[:, :2]).volume
+    except QhullError:
+        return None
+    faces = vertices[hull.simplices]
+    areas = np.linalg.norm(np.cross(faces[:, 1]-faces[:, 0], faces[:, 2]-faces[:, 0]), axis=1) / 2
+    normals = hull.equations[:, :3]
+    down = np.array([0., 0., -1.])
+    nearby = np.flatnonzero(normals @ down >= np.cos(np.deg2rad(20)))
+    # Native decomposition can split a shallow base into beveled pieces. The
+    # patch that could bear the load spans their near-lowest contact points.
+    # Scale the tolerance down on small objects so a sphere's cap stays small.
+    band = min(.002, .006 * np.sqrt(silhouette_area))
+    if not len(nearby):
+        return None
+    average = np.average(normals[nearby], axis=0, weights=areas[nearby])
+    directions = [down, average / np.linalg.norm(average),
+                  *normals[nearby[np.argsort(-areas[nearby])[:12]]]]
+    selected, widest = None, .35 * silhouette_area
+    for normal in directions:
+        distance = vertices @ normal
+        patch = vertices[distance >= distance.max() - band, :2]
+        if len(patch) < 3:
+            continue
+        try:
+            area = ConvexHull(patch).volume
+        except QhullError:
+            continue
+        if area < widest:
+            continue
+        if normal is down:
+            return Rotation.identity()
+        selected, widest = normal, area
+    if selected is None:
+        return None
+    axis = np.cross(selected, down)
+    sine = np.linalg.norm(axis)
+    if sine < 1e-8:
+        return Rotation.identity()
+    return Rotation.from_rotvec(axis / sine * np.arctan2(sine, selected @ down))
+
+
+def footprint_probes(relative, anchor):
+    """Sample the interior of the convex support patch formed by real bottom contacts."""
+    import numpy as np
+    from scipy.spatial import ConvexHull, QhullError
+    band = max(.002, min(.01, float(np.ptp(relative[:, 2])) * .05))
+    bottom = relative[relative[:, 2] <= anchor[2] + band, :2] - anchor[:2]
+    try:
+        hull = ConvexHull(bottom)
+    except QhullError:
+        return np.empty((0, 2))
+    fractions = (np.arange(9) + .5) / 9
+    grid = bottom.min(axis=0) + np.stack(np.meshgrid(fractions, fractions), axis=-1).reshape(-1, 2) * np.ptp(bottom, axis=0)
+    inside = (grid @ hull.equations[:, :2].T + hull.equations[:, 2] <= 1e-9).all(axis=1)
+    return grid[inside]
+
+
+def surface_coverage(probes, supports, triangles):
+    """Fraction of lower-patch probes over actual upward faces at each candidate's height."""
+    import numpy as np
+    supports = np.asarray(supports, dtype=float)
+    samples = supports[:, None, :2] + probes
+    covered = np.zeros(samples.shape[:2], dtype=bool)
+    faces = np.asarray(triangles, dtype=float).reshape(-1, 3, 3)
+    normals = np.cross(faces[:, 1]-faces[:, 0], faces[:, 2]-faces[:, 0])
+    nearby = ((faces.max(axis=1)[:, :2] >= samples.min(axis=(0, 1)))
+              & (faces.min(axis=1)[:, :2] <= samples.max(axis=(0, 1)))).all(axis=1)
+    upward = (normals[:, 2] > 1e-10) & (normals[:, 2] >= .9*np.linalg.norm(normals, axis=1))
+    for face, normal in zip(faces[nearby & upward], normals[nearby & upward]):
+        a, b, c = face
+        delta = samples - a[:2]
+        u = (delta[..., 0]*(c[1]-a[1]) - delta[..., 1]*(c[0]-a[0])) / normal[2]
+        v = ((b[0]-a[0])*delta[..., 1] - (b[1]-a[1])*delta[..., 0]) / normal[2]
+        heights = a[2] - (delta @ normal[:2]) / normal[2]
+        covered |= (u >= -1e-7) & (v >= -1e-7) & (u+v <= 1+1e-7) & (abs(heights-supports[:, None, 2]) < .015)
+    return covered.mean(axis=1)
+
+
 def rotated_surface_geometry(points_world, origin, yaw_degrees=None, roll_degrees=None, *,
                              center_footprint=False):
     """Rotate about the root by world-X roll, then world-Z yaw.

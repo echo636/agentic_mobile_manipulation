@@ -1,0 +1,72 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -167,6 +167,8 @@
+                    help='Restore prerequisites of remaining work when earlier work is reopened')
+     p.add_argument('--inline-work-update', action='store_true',
+                    help='Allow an actor-selected DAG handoff inside a single motor call')
++    p.add_argument('--review-edited-work', action='store_true',
++                   help='Ask the original advisor about a changed work description at its first action observation')
+     p.add_argument('--revisit-command-clock', action='store_true',
+                    help='Show recent public motor request and reply times during a selected DAG inspection')
+     p.add_argument('--start-work-clock', action='store_true',
+@@ -186,6 +188,8 @@
+     p.add_argument('--reopen-reference', action='store_true',
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
++    if args.review_edited_work and not (args.planner_model and args.action_feedback == 'evidence'):
++        p.error('--review-edited-work requires a planning subagent and RGB evidence feedback')
+     if args.revisit_command_clock and not args.work_revisits:
+         p.error('--revisit-command-clock requires --work-revisits')
+     if args.start_work_clock and not args.work_revisits:
+@@ -285,6 +289,7 @@
+             navigation_review_history=args.navigation_review_history, review_reopened_work=args.review_reopened_work,
+             dispatch_advice=args.dispatch_advice, work_place_recall=args.work_place_recall,
+             start_work_clock=args.start_work_clock, revisit_command_clock=args.revisit_command_clock,
++            review_edited_work=args.review_edited_work,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -137,6 +137,7 @@
+         self.work_place_recall = None
+         self.start_work_clock = False
+         self.revisit_command_clock = None
++        self.review_edited_work = False
+ 
+     def observe(self, name, arguments, result):
+         """Receive only the same MCP reply as the actor, including actual pixels."""
+@@ -257,6 +258,9 @@
+                 from .start_work_clock import bind_reports
+                 bind_reports(self, plan, done)
+             revisit_context = work_revisits.context(plan, self.elapsed_robot_seconds, revision, self.revisit_command_clock)
++        if self.review_edited_work:
++            from .edited_work import retain_edits
++            retain_edits(current, plan, changes['upsert'])
+         if self.work_place_recall and done:
+             from .work_place_recall import bind_completion
+             bind_completion(self, done, edited, evidence)
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -107,6 +107,13 @@
+                     # action feedback, structured content and error flags.
+                     result = result.model_copy(update={'content': [*result.content,
+                         types.TextContent(type='text', text=json.dumps({'plan_execution': context}))]})
++                if planner.review_edited_work and name == 'act':
++                    from .agent.edited_work import review as review_method
++                    body = json.loads(result.content[0].text)
++                    opinion = await asyncio.to_thread(review_method, planner, arguments, body)
++                    if opinion and (planner.observation or {}).get('revision') == opinion['revision']:
++                        result = result.model_copy(update={'content': [*result.content, types.TextContent(
++                            type='text', text=json.dumps({'advisor_method_review': opinion}))]})
+                 if planner.work_place_recall and name == 'act':
+                     from .agent.work_place_recall import grasp_context
+                     extra = grasp_context(planner, arguments, result, planner.work_place_recall)
+@@ -178,6 +185,7 @@
+                 effort=config.get('effort'), request=request, output=config['output'],
+                 capabilities=capabilities, actor_authored=actor_authored)
+             try:
++                planner.review_edited_work = config.get('review_edited_work', False)
+                 if config.get('revisit_command_clock'):
+                     from .agent.work_revisits import RevisitCommandClock
+                     planner.revisit_command_clock = RevisitCommandClock()

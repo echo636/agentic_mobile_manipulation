@@ -55,6 +55,14 @@ INT = {"type": "integer", "minimum": 0}
 NULL_STRING = {"type": ["string", "null"]}
 
 
+ACTOR_FINISH_CRITERIA = (
+    "Use finish(achieved) when observations support all requested results. If work remains, pursue a feasible next step. "
+    "Use blocked when an observed obstacle prevents all remaining work; give the reason. "
+)
+FINISH_ACK = "Wait for closed=true before the final message."
+FINISH_INSTRUCTION = ACTOR_FINISH_CRITERIA + "Use aborted for a user stop or a runtime interruption. " + FINISH_ACK
+
+
 def tool_specs() -> list[dict]:
     """The model, MCP proxy and local client share one catalog."""
     rows = [

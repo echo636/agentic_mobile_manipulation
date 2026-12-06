@@ -1,0 +1,90 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -179,6 +179,8 @@
+                    help='Request advice after repeated state-setting commands in similar robot images')
+     p.add_argument('--review-edited-work', action='store_true',
+                    help='Ask the original advisor about a changed work description at its first action observation')
++    p.add_argument('--pending-start-clock', action='store_true',
++                   help='Show the times of control attempts during unfinished DAG start work')
+     p.add_argument('--revisit-command-clock', action='store_true',
+                    help='Show recent public motor request and reply times during a selected DAG inspection')
+     p.add_argument('--start-work-clock', action='store_true',
+@@ -210,6 +212,8 @@
+         p.error('--review-repeated-controls requires a planning subagent and RGB evidence feedback')
+     if args.review_edited_work and not (args.planner_model and args.action_feedback == 'evidence'):
+         p.error('--review-edited-work requires a planning subagent and RGB evidence feedback')
++    if args.pending_start_clock and not args.work_revisits:
++        p.error('--pending-start-clock requires --work-revisits')
+     if args.revisit_command_clock and not args.work_revisits:
+         p.error('--revisit-command-clock requires --work-revisits')
+     if args.start_work_clock and not args.work_revisits:
+@@ -309,6 +313,7 @@
+             navigation_review_history=args.navigation_review_history, review_reopened_work=args.review_reopened_work,
+             dispatch_advice=args.dispatch_advice, work_place_recall=args.work_place_recall,
+             start_work_clock=args.start_work_clock, revisit_command_clock=args.revisit_command_clock,
++            pending_start_clock=args.pending_start_clock,
+             show_launch_options=args.show_launch_options, prioritize_launch=args.prioritize_launch,
+             control_placement_photos=args.control_placement_photos, review_control_sequences=args.review_control_sequences,
+             review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -194,6 +194,9 @@
+                 capabilities=capabilities, actor_authored=actor_authored)
+             try:
+                 planner.review_edited_work = config.get('review_edited_work', False)
++                if config.get('pending_start_clock'):
++                    from .agent.work_revisits import PendingStartClock
++                    planner.pending_start_clock = PendingStartClock()
+                 if config.get('revisit_command_clock'):
+                     from .agent.work_revisits import RevisitCommandClock
+                     planner.revisit_command_clock = RevisitCommandClock()
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -139,6 +139,7 @@
+         self.work_place_recall = None
+         self.start_work_clock = False
+         self.revisit_command_clock = None
++        self.pending_start_clock = None
+         self.review_edited_work = False
+         self.control_placement_memory = None
+ 
+@@ -174,6 +175,8 @@
+             self.observation, self.images, self.labeled_frames = observation, images, frames
+         if self.control_placement_memory is not None:
+             self.control_placement_memory.observe(self, name, arguments, body, before)
++        if self.pending_start_clock is not None:
++            self.pending_start_clock.observe(self.plan, name, arguments, body, previous_revision, previous_clock)
+         if self.revisit_command_clock is not None:
+             self.revisit_command_clock.observe(name, arguments, body, previous_revision, previous_clock)
+         if self.work_place_recall and name == 'act' and before:
+@@ -263,7 +266,10 @@
+             if self.start_work_clock:
+                 from .start_work_clock import bind_reports
+                 bind_reports(self, plan, done)
+-            revisit_context = work_revisits.context(plan, self.elapsed_robot_seconds, revision, self.revisit_command_clock)
++            if self.pending_start_clock is not None:
++                self.pending_start_clock.select(plan)
++            revisit_context = work_revisits.context(plan, self.elapsed_robot_seconds, revision,
++                                                   self.revisit_command_clock, self.pending_start_clock)
+         if self.review_edited_work:
+             from .edited_work import retain_edits
+             retain_edits(current, plan, changes['upsert'])
+@@ -293,7 +299,8 @@
+             context['selection_at_start'] = selection
+         if self.work_revisits:
+             context.update(work_revisits.context(self.plan, self.elapsed_robot_seconds,
+-                                                 (self.observation or {}).get('revision'), self.revisit_command_clock))
++                                                 (self.observation or {}).get('revision'), self.revisit_command_clock,
++                                                 self.pending_start_clock))
+         if self.active_work_reminder and active is not None:
+             node = next((n for n in self.plan['nodes'] if n['id'] == active), None)
+             if node is not None:
+@@ -381,6 +388,8 @@
+                     plan, opening_options = work_revisits.initial_segment(plan, prioritize_launch=self.prioritize_launch)
+             write_json(self.output / 'plan.json', plan)
+             self.plan = plan
++            if self.pending_start_clock is not None:
++                self.pending_start_clock.reset()
+         except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
+             # Preserve the prior plan and evidence when a consultation fails.
+             error = {'ok': False, 'error': 'Planner did not return a usable plan; keep the previous selected work if any, or retry plan_task.',

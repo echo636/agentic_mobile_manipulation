@@ -16,6 +16,9 @@ class CodexPlannerRequest:
         self.output, self.provider, self.gateway = Path(output), provider, gateway
 
     def __call__(self, payload):
+        return self.request_cancellable(payload, None)
+
+    def request_cancellable(self, payload, cancel):
         output = self.output / 'calls' / str(uuid.uuid4())
         output.mkdir(parents=True)
         content = payload['input'][0]['content']
@@ -37,8 +40,15 @@ class CodexPlannerRequest:
                     image.write_bytes(base64.b64decode(encoded))
                     images.append(image)
                     options += ['--image', str(image)]
-            project = replace(project, argv=[*project.argv[:-1], *options, '-'], stdin=text)
-            run = adapter.run(project, output, None)
+            # --image accepts multiple paths; terminate options before the stdin prompt.
+            project = replace(project, argv=[*project.argv[:-1], *options, '--', '-'], stdin=text)
+            if cancel is None:
+                run = adapter.run(project, output, None)
+            else:
+                from .base import run_process
+                if cancel.is_set():
+                    raise RuntimeError('Episode closed during consultation')
+                run = run_process(project, output, None, cancel=cancel)
             events = adapter.parse(output / 'model_events.jsonl').raw_events
             usage = next((event.get('usage') for event in reversed(events)
                           if event.get('type') == 'turn.completed'), None)

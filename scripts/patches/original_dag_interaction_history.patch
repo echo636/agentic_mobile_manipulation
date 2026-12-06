@@ -1,0 +1,22 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -149,2 +149,8 @@
+                    help='Opt-in native-history forks for an unavailable sticky route; retains the same live robot episode')
++    p.add_argument('--retain-release-selections', action='store_true',
++                   help='Retain the pickup and release selection photos when hand occupancy is unmeasured')
++    p.add_argument('--earlier-close-views', action='store_true',
++                   help='Compare before and after photos from an earlier close during repeated access requests')
++    p.add_argument('--immediate-access-views', action='store_true',
++                   help='Compare the selected camera before and after each open or close request')
+     p.add_argument('--action-feedback', choices=['off', 'sensor_only', 'evidence'], default='off',
+@@ -262,2 +268,4 @@
+     feedback_mode = args.action_feedback
++    if (args.retain_release_selections or args.earlier_close_views or args.immediate_access_views) and feedback_mode != 'evidence':
++        p.error('Interaction history requires RGB evidence feedback')
+     if feedback_mode != 'off' and args.agent_profile not in ('minimal', 'basic-skills'):
+@@ -300,2 +308,5 @@
+                                        state=str(args.output.resolve() / 'feedback_state.json'),
++                                       retain_release_selections=args.retain_release_selections,
++                                       earlier_close_views=args.earlier_close_views,
++                                       immediate_access_views=args.immediate_access_views,
+                                        upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json)))

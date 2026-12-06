@@ -1,0 +1,91 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -150,5 +150,9 @@
+     p.add_argument('--action-feedback', choices=['off', 'sensor_only', 'evidence'], default='off',
+                    help='Select the RGB feedback contract for a minimal/basic-skills episode')
++    p.add_argument('--subagent-review', action='store_true',
++                   help='Use time-aware DAG guidance and consult on RGB-confirmed recurrent access')
+     args = p.parse_args(argv)
++    if args.subagent_review and (not args.planner_model or args.action_feedback != 'evidence'):
++        p.error('--subagent-review requires --planner-model and --action-feedback evidence')
+     feedback_mode = args.action_feedback
+     if feedback_mode != 'off' and args.agent_profile not in ('minimal', 'basic-skills'):
+@@ -208,5 +212,5 @@
+                 mcp_env_vars += ('MAS_TASK_RESPONSE_RELAY', 'http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY')
+         planner_config = dict(model=args.planner_model, effort=args.planner_reasoning_effort,
+-            actor_authored=args.actor_dag,
++            actor_authored=args.actor_dag, subagent_review=args.subagent_review,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+             upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json),
+@@ -223,4 +227,7 @@
+         else:
+             instructions += ACTOR_INSTRUCTION
++            if args.subagent_review:
++                from manipulation_agent.agent.subagent_review import ACTOR_GUIDANCE
++                instructions += ACTOR_GUIDANCE
+             catalog = [*catalog, PLANNER_TOOL, UPDATE_PLAN_TOOL]
+     config = ClientConfig(client, args.model, args.instruction, args.mcp_command,
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -127,4 +127,6 @@
+         self.feedback_count = 0
+         self.action_seconds = 0.
++        self.elapsed_robot_seconds = None
++        self.plan_guidance = ''
+ 
+     def observe(self, name, arguments, result):
+@@ -144,4 +146,5 @@
+             observation = None
+         if observation and observation.get('observation_mode') == 'rgb_only':
++            self.elapsed_robot_seconds = body.get('elapsed_robot_seconds')
+             self.selection_context = []
+             if body.get('visual_evidence'):
+@@ -241,4 +244,8 @@
+             'earlier_feedback_omitted': self.feedback_count - len(self.feedback),
+             'actions_since_plan': self.feedback_count, 'action_seconds_since_plan': self.action_seconds}
++        if self.elapsed_robot_seconds is not None:
++            context['elapsed_robot_seconds'] = self.elapsed_robot_seconds
++        if not any('tool_seconds' in r.get('runtime', {}) for r in self.feedback):
++            context.pop('action_seconds_since_plan')
+         content = [{'type': 'input_text', 'text': json.dumps(context, ensure_ascii=False)}]
+         for (_, label), part in zip(self.labeled_frames, self.images):
+@@ -247,5 +254,5 @@
+                          'detail': 'original'}]
+         content.extend(self.selection_context)
+-        payload = {'model': self.model, 'instructions': PLANNER_INSTRUCTION + '\n\nRobot capabilities:\n' + self.capabilities,
++        payload = {'model': self.model, 'instructions': PLANNER_INSTRUCTION + self.plan_guidance + '\n\nRobot capabilities:\n' + self.capabilities,
+                    'reasoning': {'effort': self.effort}, 'store': False,
+                    'input': [{'role': 'user', 'content': content}],
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -12,5 +12,5 @@
+ 
+ 
+-async def create_server(session, planner):
++async def create_server(session, planner, *, review=None):
+     from mcp import types
+     from mcp.server.fastmcp import FastMCP
+@@ -55,4 +55,11 @@
+                     result = result.model_copy(update={'content': [*result.content,
+                         types.TextContent(type='text', text=json.dumps({'plan_execution': context}))]})
++                if review and name in {'act', 'look'}:
++                    body = json.loads(result.content[0].text)
++                    if review.claim(name, arguments, body):
++                        advice = await asyncio.to_thread(review.advise, body)
++                        if advice and (planner.observation or {}).get('revision') == advice['revision']:
++                            result = result.model_copy(update={'content': [*result.content, types.TextContent(
++                                type='text', text=json.dumps({'planner_observation_advice': advice}))]})
+                 return result
+             if name == 'finish':
+@@ -90,5 +97,10 @@
+                 capabilities=capabilities, actor_authored=actor_authored)
+             try:
+-                server = await create_server(session, planner)
++                review = None
++                if config.get('subagent_review'):
++                    from .agent.subagent_review import AccessReview, PLAN_GUIDANCE
++                    planner.plan_guidance = PLAN_GUIDANCE
++                    review = AccessReview(planner)
++                server = await create_server(session, planner, review=review)
+                 await server.run_stdio_async()
+             finally:

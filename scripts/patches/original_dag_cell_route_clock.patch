@@ -1,0 +1,45 @@
+diff --git a/src/manipulation_agent/executors/compat/native_astar.py b/src/manipulation_agent/executors/compat/native_astar.py
+index 2d43cf4..8a42e91 100644
+--- a/src/manipulation_agent/executors/compat/native_astar.py
++++ b/src/manipulation_agent/executors/compat/native_astar.py
+@@ -3,6 +3,18 @@ import heapq
+ import math
+ 
+ 
++def endpoint_route(start, grid_waypoints, endpoint, grid_length):
++    """Join a native grid route to the actual endpoints for the symbolic base."""
++    if grid_length == 0:
++        # A* returned a single cell. Its world-space grid point is not a
++        # waypoint to visit and retrace. Physics also jitters a stationary
++        # base by micrometres, which cannot define a travel heading.
++        if math.dist(start, endpoint) <= 0.0001:
++            return [endpoint]
++        return [start, endpoint]
++    return [start, *grid_waypoints, endpoint]
++
++
+ def astar(search_map, start, goal, eight_connected=True):
+     """Preserve native neighbors, costs and heap tie-breaking without a full-grid dict."""
+     import torch
+diff --git a/src/manipulation_agent/executors/omnigibson_rgb.py b/src/manipulation_agent/executors/omnigibson_rgb.py
+index 7562ce3..e036348 100644
+--- a/src/manipulation_agent/executors/omnigibson_rgb.py
++++ b/src/manipulation_agent/executors/omnigibson_rgb.py
+@@ -699,7 +699,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
+         """Select one walkable destination and call OmniGibson's native pathfinder."""
+         import cv2
+         import numpy as np
+-        from .compat.native_astar import sync_added_fixture_map, sync_open_door_map
++        from .compat.native_astar import endpoint_route, sync_added_fixture_map, sync_open_door_map
+         opened_doors = sync_open_door_map(self)
+         added_fixtures = sync_added_fixture_map(self)
+         trav=self.env.scene.trav_map
+@@ -780,7 +780,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
+             path,length=trav.get_shortest_path(floor,start,endpoint,entire_path=True,robot=self.robot)
+             if path is None:
+                 raise SkillError('navigation_unreachable','Native pathfinder found no route to the destination')
+-            route=[start.tolist(),*path.cpu().tolist(),endpoint.tolist()]
++            route=endpoint_route(start.tolist(),path.cpu().tolist(),endpoint.tolist(),float(length))
+             heading=hint-(start if floor_click and floor_snap is None else endpoint)
+             yaw=math.atan2(float(heading[1]),float(heading[0]))
+             record.update(status='planned',path=route,path_distance_m=float(length))

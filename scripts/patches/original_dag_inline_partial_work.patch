@@ -1,0 +1,12 @@
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -31 +31 @@
+-                catalog[index] = spec.model_copy(update={'inputSchema': motor_schema(spec.inputSchema)})
++                catalog[index] = spec.model_copy(update={'inputSchema': motor_schema(spec.inputSchema, work_checkpoints=planner.work_checkpoints)})
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -388,2 +388,2 @@
+-                instructions += work_handoff.ACTOR_INSTRUCTION
+-                catalog = [{**spec, 'inputSchema': work_handoff.motor_schema(spec['inputSchema'])}
++                instructions += (work_handoff.CHECKPOINT_INSTRUCTION if args.work_checkpoints else work_handoff.ACTOR_INSTRUCTION)
++                catalog = [{**spec, 'inputSchema': work_handoff.motor_schema(spec['inputSchema'], work_checkpoints=args.work_checkpoints)}

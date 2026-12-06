@@ -1,0 +1,24 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -189,8 +189,8 @@
+                    help='Show recent public motor request and reply times during a selected DAG inspection')
+     p.add_argument('--start-work-clock', action='store_true',
+                    help='Retain the public action timestamps preceding a reported DAG start')
+-    p.add_argument('--work-place-recall', choices=('index', 'photo'),
+-                   help='Keep the last selected placement view with immediately reported DAG work')
++    p.add_argument('--work-place-recall', choices=('index', 'photo', 'review'),
++                   help='Recall a prior placement selection, or ask the advisor to compare its photo to current views')
+     p.add_argument('--dispatch-advice', choices=('start', 'pause', 'start-select', 'prerequisite'),
+                    help='Consult at the selected work boundary, including a prerequisite removed by an edit')
+     p.add_argument('--review-reopened-work', action='store_true',
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -119,7 +119,7 @@
+                             type='text', text=json.dumps({'advisor_method_review': opinion}))]})
+                 if planner.work_place_recall and name == 'act':
+                     from .agent.work_place_recall import grasp_context
+-                    extra = grasp_context(planner, arguments, result, planner.work_place_recall)
++                    extra = await asyncio.to_thread(grasp_context, planner, arguments, result, planner.work_place_recall)
+                     if extra:
+                         result = result.model_copy(update={'content': [*result.content, *extra]})
+                 if review and name in {'act', 'look'}:

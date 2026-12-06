@@ -1,0 +1,62 @@
+--- a/src/manipulation_agent/evidence_server.py
++++ b/src/manipulation_agent/evidence_server.py
+@@ -16,6 +16,7 @@
+ from PIL import Image
+
+ from .agent.action_evidence import EvidenceMemory, INSPECT_TOOL, digest, sample, valid_point
++from .runtime.elapsed_clock import elapsed_seconds
+
+ VIEWS = {'front', 'back', 'left', 'right'}
+ FRAME_KEYS = ('image_ref', 'view', 'width', 'height', 'mime_type', 'sha256')
+@@ -139,10 +140,12 @@
+         self.path = Path(path) if path else None
+         self.current = {}
+         self.observation = None
++        self.elapsed_robot_seconds = None
+         self.memory = EvidenceMemory()
+         if self.path and self.path.exists():
+             state = json.loads(self.path.read_text())
+             self.observation = state['observation']
++            self.elapsed_robot_seconds = elapsed_seconds(state.get('elapsed_robot_seconds'))
+             self.current = {f['image_ref']: f for f in state['current']}
+             self.memory = EvidenceMemory(state['memory'])
+
+@@ -154,12 +157,15 @@
+         try:
+             with os.fdopen(fd, 'w') as out:
+                 json.dump(dict(observation=self.observation, current=list(self.current.values()),
+-                               memory=self.memory.state()), out, separators=(',', ':'))
++                               memory=self.memory.state(), elapsed_robot_seconds=self.elapsed_robot_seconds),
++                          out, separators=(',', ':'))
+             os.replace(name, self.path)
+         finally:
+             Path(name).unlink(missing_ok=True)
+
+     def render(self, body, history=(), inspection=None):
++        if body.get('observation') is not None and self.elapsed_robot_seconds is not None:
++            body['elapsed_robot_seconds'] = self.elapsed_robot_seconds
+         parts = public_images(list(self.current.values()), history)
+         if self.enabled:
+             info, data = self.memory.panel(self.current, inspection)
+@@ -186,6 +192,7 @@
+     def clear_observation(self):
+         self.current = {}
+         self.observation = None
++        self.elapsed_robot_seconds = None
+         self.memory = EvidenceMemory()
+         self.persist()
+
+@@ -228,6 +235,13 @@
+             else:
+                 self.memory = EvidenceMemory()
+         self.memory.observation(hand)
++        # A crop or replay of this packet has the same sensor timestamp. Never
++        # carry a reading onto a new revision or a different set of camera frames.
++        if obs != self.observation:
++            self.elapsed_robot_seconds = None
++        elapsed = elapsed_seconds(raw.get('elapsed_robot_seconds'))
++        if elapsed is not None and body['ok']:
++            self.elapsed_robot_seconds = elapsed
+         self.current = {f['image_ref']: f for f in current}
+         self.observation = obs
+         body['observation'] = obs

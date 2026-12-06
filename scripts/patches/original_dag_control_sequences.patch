@@ -1,0 +1,39 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -171,6 +171,8 @@
+                    help='Move the first ready launch prerequisite in the advisor opening segment to the front')
+     p.add_argument('--show-launch-options', action='store_true',
+                    help='Show ready prerequisites of background starts in the first advisor plan')
++    p.add_argument('--review-control-sequences', action='store_true',
++                   help='Also review longer control sequences when alternative DAG work is ready')
+     p.add_argument('--review-repeated-controls', action='store_true',
+                    help='Request advice after repeated state-setting commands in similar robot images')
+     p.add_argument('--review-edited-work', action='store_true',
+@@ -198,6 +200,8 @@
+         p.error('--prioritize-launch requires --show-launch-options')
+     if args.show_launch_options and not args.work_revisits:
+         p.error('--show-launch-options requires --work-revisits')
++    if args.review_control_sequences and not args.review_repeated_controls:
++        p.error('--review-control-sequences requires --review-repeated-controls')
+     if args.review_repeated_controls and not (args.planner_model and args.action_feedback == 'evidence'):
+         p.error('--review-repeated-controls requires a planning subagent and RGB evidence feedback')
+     if args.review_edited_work and not (args.planner_model and args.action_feedback == 'evidence'):
+@@ -302,6 +306,7 @@
+             dispatch_advice=args.dispatch_advice, work_place_recall=args.work_place_recall,
+             start_work_clock=args.start_work_clock, revisit_command_clock=args.revisit_command_clock,
+             show_launch_options=args.show_launch_options, prioritize_launch=args.prioritize_launch,
++            review_control_sequences=args.review_control_sequences,
+             review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -225,7 +225,7 @@
+                 control_review = None
+                 if config.get('review_repeated_controls'):
+                     from .agent.control_review import ControlReview
+-                    control_review = ControlReview(planner)
++                    control_review = ControlReview(planner, review_sequences=config.get('review_control_sequences', False))
+                 server = await create_server(session, planner, review=review, navigation_review=navigation_review,
+                                              control_review=control_review,
+                                              dispatch_advice=config.get('dispatch_advice'),

@@ -1,0 +1,114 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -167,6 +167,8 @@
+                    help='Restore prerequisites of remaining work when earlier work is reopened')
+     p.add_argument('--inline-work-update', action='store_true',
+                    help='Allow an actor-selected DAG handoff inside a single motor call')
++    p.add_argument('--return-inspection', choices=('offer', 'select'),
++                   help='Offer or select a deferred inspection when its intervening work is completed')
+     p.add_argument('--select-launch', action='store_true',
+                    help='Select a ready background-start prerequisite from the advisor opening segment')
+     p.add_argument('--prioritize-launch', action='store_true',
+@@ -202,6 +204,8 @@
+     p.add_argument('--reopen-reference', action='store_true',
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
++    if args.return_inspection and not args.work_revisits:
++        p.error('--return-inspection requires --work-revisits')
+     if args.select_launch and not args.work_revisits:
+         p.error('--select-launch requires --work-revisits')
+     if args.prioritize_launch and not (args.show_launch_options or args.select_launch):
+@@ -319,7 +323,7 @@
+             start_work_clock=args.start_work_clock, revisit_command_clock=args.revisit_command_clock,
+             pending_start_clock=args.pending_start_clock,
+             show_launch_options=args.show_launch_options or args.select_launch, prioritize_launch=args.prioritize_launch,
+-            select_launch=args.select_launch,
++            select_launch=args.select_launch, return_inspection=args.return_inspection,
+             control_placement_photos=args.control_placement_photos, review_control_sequences=args.review_control_sequences,
+             review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
+             plan_observable_progress=args.plan_observable_progress,
+@@ -345,6 +349,8 @@
+             if args.work_revisits:
+                 from manipulation_agent.agent import work_revisits
+                 instructions += work_revisits.ACTOR_INSTRUCTION
++                if args.return_inspection:
++                    instructions += work_revisits.RETURN_GUIDANCE
+             if args.inline_work_update:
+                 from manipulation_agent.agent import work_handoff
+                 instructions += work_handoff.ACTOR_INSTRUCTION
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -137,6 +137,7 @@
+         self.show_launch_options = False
+         self.prioritize_launch = False
+         self.select_launch = False
++        self.return_inspection = None
+         self.work_place_recall = None
+         self.start_work_clock = False
+         self.revisit_command_clock = None
+@@ -201,7 +202,7 @@
+                 'tool': name, 'arguments': arguments, 'ok': body.get('ok'), 'error': body.get('error'),
+                 'revision': (self.observation or {}).get('revision')})
+
+-    def update(self, completed, active, progress, changes=None, memory=None, partial=None):
++    def update(self, completed, active, progress, changes=None, memory=None, partial=None, *, inline_motor=False):
+         if partial is not None and not self.work_checkpoints:
+             return {'ok': False, 'error': 'Partial work was not enabled for this episode.'}
+         if self.plan is None and not self.actor_authored:
+@@ -262,8 +263,14 @@
+                 return {'ok': False, 'error': str(exc)}
+             plan['execution']['partial'] = notes
+         revisit_context = {}
++        inspection_handoff = {}
+         if self.work_revisits:
+-            work_revisits.advance(plan, done, set(edited) | set(changes['remove']), self.elapsed_robot_seconds, revision)
++            changed_ids = set(edited) | set(changes['remove'])
++            work_revisits.advance(plan, done, changed_ids, self.elapsed_robot_seconds, revision)
++            if self.return_inspection:
++                inspection_handoff = work_revisits.return_after_work(
++                    current, plan, done, changed_ids, ready, self.return_inspection, inline_motor=inline_motor)
++                active = plan['execution']['active']
+             if self.start_work_clock:
+                 from .start_work_clock import bind_reports
+                 bind_reports(self, plan, done)
+@@ -283,10 +290,10 @@
+             'plan_version': plan['version'], 'changes': changes,
+             'previous_active': previous.get('active'), 'active': active,
+             'completed': completed, 'progress': progress, 'memory': plan['memory'],
+-            **({'partial': partial} if partial else {})})
++            **inspection_handoff, **({'partial': partial} if partial else {})})
+         return {'ok': True, 'version': plan['version'], 'active': active,
+                 'remaining': remaining, 'next': plan['next'], 'ready': sorted(ready),
+-                'all_work_reported_complete': not remaining, **revisit_context,
++                'all_work_reported_complete': not remaining, **revisit_context, **inspection_handoff,
+                 **({'satisfied_dependencies': saved_edges} if self.retain_work_dependencies and saved_edges else {}),
+                 **({'actor_reported_partial': notes} if self.work_checkpoints and notes else {})}
+
+@@ -296,6 +303,8 @@
+             return None
+         active = self.plan.get('execution', {}).get('active')
+         context = {'actor_selected_work': active, 'plan_version': self.plan.get('version')}
++        if self.plan.get('execution', {}).get('selection_source') == 'deferred_inspection':
++            context['selection_source'] = 'deferred_inspection'
+         if selection := self.plan.get('execution', {}).get('selection_at_start'):
+             context['selection_at_start'] = selection
+         if self.work_revisits:
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -101,6 +101,8 @@
+                 if name in {'act', 'look'} and (context := planner.action_context()) is not None:
+                     if applied is not None:
+                         context['work_update_applied'] = True
++                        if 'inspection_return' in applied:
++                            context['inspection_return'] = applied['inspection_return']
+                         if 'advisor_dispatch_opinion' in applied:
+                             context['advisor_dispatch_opinion'] = applied['advisor_dispatch_opinion']
+                     # Append a small work reminder; retain all original RGB,
+@@ -206,6 +208,7 @@
+                 planner.show_launch_options = config.get('show_launch_options', False)
+                 planner.prioritize_launch = config.get('prioritize_launch', False)
+                 planner.select_launch = config.get('select_launch', False)
++                planner.return_inspection = config.get('return_inspection')
+                 planner.active_work_reminder = config.get('active_work_reminder', False)
+                 planner.retain_work_dependencies = config.get('retain_work_dependencies', False)
+                 review = None

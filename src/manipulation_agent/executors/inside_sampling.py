@@ -59,6 +59,16 @@ def envelope_protrusion(center, extent, low, high, settling_drop=0., floor_toler
                for axis, (c, e, lo, hi) in enumerate(zip(resting, extent, low, high)))
 
 
+def descent_meets_resident(center, extent, drop, bounds):
+    """Check if the release envelope can meet existing contents on its way to support."""
+    low = [c - e / 2 for c, e in zip(center, extent)]
+    high = [c + e / 2 for c, e in zip(center, extent)]
+    # Include contact at the resting surface despite rounding in the support ray.
+    low[2] -= drop + .001
+    return any(all(a <= d and b >= c for a, b, c, d in zip(low, high, lo, hi))
+               for lo, hi in bounds)
+
+
 def a8_level_quat(backend, held, root_quat, torch, *, allow_large_tilt=False):
     """rc1 A8 for place_inside (2026-11-20 21:56): the held object's level pose (pre-grasp roll/pitch, asset upright
     if unknown, held heading kept) as an extra proposal ranked before the in-hand pose. None when the switch
@@ -229,6 +239,7 @@ def select_inside_release(backend, held, target, contents, *, point=None, reside
     volumes = [link for link in target.links.values() if link.is_meta_link and
                link.meta_link_type in {'fillable', 'openfillable'}]
     loaded = bool(contents or particles)
+    resident_bounds = [tuple(end.tolist() for end in obj.aabb) for obj, _, _ in residents]
     orientations = assembly_orientations(held, original_quat, torch, T,
         reference_quat=target.get_position_orientation()[1], allow_reorientation=not loaded,
         level_quat=a8_level_quat(backend, held, original_quat, torch, allow_large_tilt=not loaded))
@@ -308,6 +319,10 @@ def select_inside_release(backend, held, target, contents, *, point=None, reside
                         )
                         closed_overlap = round(closed_geometry_overlap(
                             closure_geometry, volume, resting_center, extent.tolist()), 6)
+                        # A pose clear at release can still drop onto a movable item.
+                        # Among equally fitting supports, prefer space beside existing contents.
+                        meets_resident = bool(resident_bounds) and is_support and descent_meets_resident(
+                            center.tolist(), extent.tolist(), clearance, resident_bounds)
                         distance = float(torch.linalg.vector_norm(center - point)) if point is not None else float(center[2])
                         domain_rank = {'support_inset': 0, 'support_full_volume': 1, 'inset': 2, 'full_volume': 3}[effective_kind]
                         inward_deficit, inward_clearance = inward_margin_deficit(
@@ -317,8 +332,9 @@ def select_inside_release(backend, held, target, contents, *, point=None, reside
                         priority = (
                             round(protrusion, 5),
                             closed_overlap,
-                            stacked,
                             domain_rank,
+                            stacked,
+                            meets_resident,
                             inward_deficit,
                             label == 'unladen_face_proposal',
                             distance,
@@ -399,10 +415,7 @@ def closure_preference_available(backend):
     remaining = (local.limits.max_sampling_steps -
                  (backend.sampling_physics_steps-local.start_sampling))
     reserve = math.ceil(2./backend.og.sim.get_physics_dt())+10
-    active_route = 0. if local.route_started is None else local.clock()-local.route_started
-    work_seconds = local.clock()-local.started-local.route_wall_seconds-active_route
-    return (remaining > reserve and local.step_limit-(backend.steps-local.start_steps) > 50
-            and local.limits.wall_seconds-work_seconds > 30.)
+    return remaining > reserve and local.step_limit-(backend.steps-local.start_steps) > 50
 
 
 def sample_assembly_inside(backend, held, target, contents, *, point=None, residents=(),

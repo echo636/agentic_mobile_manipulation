@@ -58,6 +58,21 @@ class ClaudeAndAgyAdapterTests(unittest.TestCase):
             self.assertEqual(resumed.stdin, "Continue episode.")
             self.assertEqual(resumed.cwd, prepared.cwd)
 
+    def test_isolated_claude_actor_keeps_advisor_secret_out_of_mcp_file(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "ANTHROPIC_API_KEY": "test-actor-key", "MAS_TEST_ADVISOR": "test-advisor-key",
+        }):
+            root = Path(folder)
+            config = self.config(root, "claude", isolate_client_storage=True,
+                                 mcp_env_vars=("MAS_TEST_ADVISOR",))
+            prepared = get_adapter("claude").prepare_project(config, "Operate the robot.", ["act"])
+            mcp = (prepared.cwd / "mcp.json").read_text()
+            self.assertNotIn("test-advisor-key", mcp)
+            self.assertNotIn("test-actor-key", mcp)
+            self.assertIn("${MAS_TEST_ADVISOR}", mcp)
+            self.assertTrue(Path(prepared.env_overlay["CLAUDE_CONFIG_DIR"]).is_dir())
+            self.assertEqual(prepared.env_overlay["ENABLE_TOOL_SEARCH"], "false")
+
     @unittest.skipUnless(shutil.which("bwrap"), "bubblewrap required for AgyAdapter")
     def test_agy_prepare_project_and_resume_isolate_config_and_gate_tools(self):
         with tempfile.TemporaryDirectory() as folder:

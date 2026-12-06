@@ -1,0 +1,114 @@
+diff --git a/src/manipulation_agent/executors/omnigibson_rgb.py b/src/manipulation_agent/executors/omnigibson_rgb.py
+index 94bb629..23a3f65 100644
+--- a/src/manipulation_agent/executors/omnigibson_rgb.py
++++ b/src/manipulation_agent/executors/omnigibson_rgb.py
+@@ -22,6 +22,10 @@ from .demo_motion import DemoMotion
+ from .local_rgb import LocalRGBManipulation
+ from .local_manipulation import LocalLimits
+ 
++# A single completed RTX frame can still blend in the old material. The
++# fixed-pose switch test needs additional rendered frames at unchanged time.
++OBSERVATION_RENDER_PASSES = 64
++
+ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedMaterialActions, CheckedMaterialTransfer, ControlledCarry, CheckedPlacement, OmniGibsonBackend):
+     mode="rgb_only"
+ 
+@@ -83,7 +87,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
+         if self.video_render_stride not in (1,2,3): raise ValueError("Video render stride must be 1, 2 or 3")
+         self.video_render_flushes = int(os.environ.get('MAS_VIDEO_RENDER_FLUSHES', '4'))
+         if self.video_render_flushes not in (2, 3, 4):
+-            raise ValueError('Video render flushes must be 2, 3 or 4; observation barriers stay at 4')
++            raise ValueError('Video render flushes must be 2, 3 or 4')
+         self._recorded_pixels = None
+         self._recorded_capture_step = None
+         self.spectator = None
+@@ -91,6 +95,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
+         self._spectator_choice = None
+         self._base_target = None
+         self.image_size=int(os.environ.get('MAS_RGB_IMAGE_SIZE','512'))
++        self.hide_toggle_markers = os.environ.get('MAS_RGB_HIDE_TOGGLE_MARKERS', '0') == '1'
+         if self.image_size not in (512,768,1024,2048):
+             raise ValueError('RGB image size must be 512, 768, 1024 or 2048')
+         self.rgb_jpeg_quality=int(os.environ.get('MAS_RGB_JPEG_QUALITY','92'))
+@@ -109,6 +114,10 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
+         self._sensor_intrinsics={}
+         self.rig = {}
+         super().__init__(*args,**kwargs)
++        # The rig renders warmup frames before its first observation. A visible
++        # switch overlay in those frames can persist in the first RGB readbacks.
++        if self.hide_toggle_markers:
++            self._hide_toggle_markers()
+         base_z = float(self.robot.get_position_orientation()[0][2])
+         floor_z = min(self.env.scene.trav_map.floor_heights, key=lambda z: abs(z-base_z))
+         self._base_floor_clearance = base_z-floor_z
+@@ -276,7 +285,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
+                                   capture_env_step=self._recorded_capture_step,repeated=not fresh,
+                                   check_active=lambda:self.deadline.check(changed=True))
+ 
+-    def _wait_for_rgb_annotations(self):
++    def _wait_for_rgb_annotations(self, render_passes=1):
+         """Finish Replicator capture at the current pose without advancing time.
+ 
+         Shape-valid annotator buffers can still contain a previous camera pose.
+@@ -303,9 +312,10 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
+             # Replicator updates SDGPipeline USD attributes while dispatching
+             # the capture. OG requires these writes in its edit scope, whose
+             # exit also synchronizes the changes to Fabric.
+-            with self.og.sim.editing_usd():
+-                lazy.omni.replicator.core.orchestrator.step(
+-                    delta_time=0.0, pause_timeline=False, wait_for_render=True, rt_subframes=1)
++            for _ in range(render_passes):
++                with self.og.sim.editing_usd():
++                    lazy.omni.replicator.core.orchestrator.step(
++                        delta_time=0.0, pause_timeline=False, wait_for_render=True, rt_subframes=1)
+         self._check_renderer_health()
+         after = state()
+         changed = [key for key in ('env_step', 'sim_step_index') if before[key] != after[key]]
+@@ -317,10 +327,20 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
+             stream.write(json.dumps({'at': now(), 'audience': 'executor_private',
+                 'status': 'failed' if changed else 'passed', 'api': 'replicator.orchestrator.step',
+                 'delta_time': 0., 'pause_timeline': False, 'wait_for_render': True, 'rt_subframes': 1,
+-                'before': before, 'after': after, 'changed_fields': changed}) + '\n')
++                'render_passes': render_passes, 'before': before, 'after': after, 'changed_fields': changed}) + '\n')
+         if changed:
+             raise RuntimeError('Replicator capture changed simulation state: ' + ', '.join(changed))
+ 
++    def _hide_toggle_markers(self):
++        from omnigibson.object_states import ToggledOn
++
++        # OG colors this particular visual mesh from the Boolean switch state.
++        # Its contact geometry and every regular appliance mesh stay in the scene.
++        for obj in self.env.scene.get_objects_with_state(ToggledOn):
++            marker = obj.states[ToggledOn].visual_marker
++            if marker is not None and marker.visible:
++                marker.visible = False
++
+     def _render_rgb_views(self, include_spectator=False, flushes=4, require_calibration=False):
+         """Render-product resizing can invalidate all cameras for several frames.
+ 
+@@ -328,6 +348,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
+         """
+         self._check_renderer_health()
+         import numpy as np
++        if getattr(self, 'hide_toggle_markers', False):
++            self._hide_toggle_markers()
+         self._position_rig()
+         sensors = dict(self.rig)
+         if include_spectator: sensors['spectator'] = self.spectator
+@@ -340,7 +362,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
+             with component(self,'render'):self.og.sim.render()
+             self._check_renderer_health()
+             if require_calibration:
+-                self._wait_for_rgb_annotations()
++                self._wait_for_rgb_annotations(OBSERVATION_RENDER_PASSES if attempt == 0 else 1)
+             pixels = {}; packets = {}; intrinsics={}; pending={}
+             for view,sensor in sensors.items():
+                 with component(self,'sensor_readback'):data,info = sensor.get_obs()
+@@ -936,6 +968,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
+             'departure_certificate':False,'endpoint_settling_gate':False,
+             'physics_steps_after_transfer':1,'model_visible_gt':False}
+         result['robot_camera_views'] = list(DIRECTIONS)
++        result['native_toggle_markers'] = 'hidden' if getattr(self, 'hide_toggle_markers', False) else 'benchmark'
+         result['private_grounding_provider']=('same-pixel visual ray at measured depth; same-capture private instance labels resolve numerical ties'
+             if getattr(self,'renderer_pixel_owner',False) else
+             'same-pixel visual ray at measured depth; no segmentation annotator')

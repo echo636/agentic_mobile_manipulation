@@ -1,0 +1,167 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -183,6 +183,8 @@
+                    help='Request advice after repeated state-setting commands in similar robot images')
+     p.add_argument('--review-edited-work', action='store_true',
+                    help='Ask the original advisor about a changed work description at its first action observation')
++    p.add_argument('--track-control-requests', action='store_true',
++                   help='Keep unresolved public control receipts across changes of work')
+     p.add_argument('--pending-start-clock', action='store_true',
+                    help='Show the times of control attempts during unfinished DAG start work')
+     p.add_argument('--revisit-command-clock', action='store_true',
+@@ -220,6 +222,8 @@
+         p.error('--review-repeated-controls requires a planning subagent and RGB evidence feedback')
+     if args.review_edited_work and not (args.planner_model and args.action_feedback == 'evidence'):
+         p.error('--review-edited-work requires a planning subagent and RGB evidence feedback')
++    if args.track_control_requests and not (args.planner_model and args.action_feedback == 'evidence'):
++        p.error('--track-control-requests requires a planning subagent and RGB evidence feedback')
+     if args.pending_start_clock and not args.work_revisits:
+         p.error('--pending-start-clock requires --work-revisits')
+     if args.revisit_command_clock and not args.work_revisits:
+@@ -321,7 +325,7 @@
+             navigation_review_history=args.navigation_review_history, review_reopened_work=args.review_reopened_work,
+             dispatch_advice=args.dispatch_advice, work_place_recall=args.work_place_recall,
+             start_work_clock=args.start_work_clock, revisit_command_clock=args.revisit_command_clock,
+-            pending_start_clock=args.pending_start_clock,
++            pending_start_clock=args.pending_start_clock, track_control_requests=args.track_control_requests,
+             show_launch_options=args.show_launch_options or args.select_launch, prioritize_launch=args.prioritize_launch,
+             select_launch=args.select_launch, return_inspection=args.return_inspection,
+             control_placement_photos=args.control_placement_photos, review_control_sequences=args.review_control_sequences,
+@@ -365,6 +369,12 @@
+                 catalog = [*catalog, PLANNER_TOOL, READ_PLAN_TOOL, work_checkpoints.update_tool(UPDATE_PLAN_TOOL)]
+             else:
+                 catalog = [*catalog, PLANNER_TOOL, UPDATE_PLAN_TOOL]
++            if args.track_control_requests:
++                from manipulation_agent.agent import control_requests
++                instructions += control_requests.GUIDANCE
++                if not any(spec['name'] == 'read_plan' for spec in catalog):
++                    catalog.append(READ_PLAN_TOOL)
++                catalog = [control_requests.update_tool(spec) for spec in catalog]
+             if args.work_evidence_review:
+                 from manipulation_agent.agent import work_evidence
+                 instructions += work_evidence.ACTOR_GUIDANCE
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -163,6 +163,11 @@
+     if planner.work_checkpoints:
+         from .agent.work_checkpoints import update_tool
+         graph_tools = (PLANNER_TOOL, READ_PLAN_TOOL, update_tool(UPDATE_PLAN_TOOL))
++    if planner.track_control_requests:
++        from .agent.control_requests import update_tool
++        if not any(spec['name'] == 'read_plan' for spec in graph_tools):
++            graph_tools = (*graph_tools, READ_PLAN_TOOL)
++        graph_tools = tuple(update_tool(spec) for spec in graph_tools)
+     if work_evidence_review:
+         from .agent.work_evidence import REVIEW_TOOL
+         graph_tools = (*graph_tools, REVIEW_TOOL)
+@@ -197,6 +202,7 @@
+                 capabilities=capabilities, actor_authored=actor_authored)
+             try:
+                 planner.review_edited_work = config.get('review_edited_work', False)
++                planner.track_control_requests = config.get('track_control_requests', False)
+                 if config.get('pending_start_clock'):
+                     from .agent.work_revisits import PendingStartClock
+                     planner.pending_start_clock = PendingStartClock()
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -141,6 +141,7 @@
+         self.work_place_recall = None
+         self.start_work_clock = False
+         self.revisit_command_clock = None
++        self.track_control_requests = False
+         self.pending_start_clock = None
+         self.review_edited_work = False
+         self.control_placement_memory = None
+@@ -175,6 +176,17 @@
+             if len(images) != len(frames) or not images:
+                 raise ValueError('RGB metadata arrived without matching image content')
+             self.observation, self.images, self.labeled_frames = observation, images, frames
++        if self.track_control_requests and self.plan is not None:
++            from . import control_requests
++            row = control_requests.receipt(name, arguments, body, previous_revision, previous_clock,
++                                           self.plan.get('execution', {}).get('active'))
++            if row:
++                pending = self.plan.get(control_requests.FIELD, [])
++                if not any(r['receipt_revision'] == row['receipt_revision'] for r in pending):
++                    updated = {**self.plan, control_requests.FIELD: [*pending, row]}
++                    write_json(self.output / 'plan.json', updated)
++                    self.plan = updated
++                    self.events.append({'at': now(), 'kind': 'control_request_recorded', **row})
+         if self.control_placement_memory is not None:
+             self.control_placement_memory.observe(self, name, arguments, body, before)
+         if self.pending_start_clock is not None:
+@@ -202,7 +214,9 @@
+                 'tool': name, 'arguments': arguments, 'ok': body.get('ok'), 'error': body.get('error'),
+                 'revision': (self.observation or {}).get('revision')})
+ 
+-    def update(self, completed, active, progress, changes=None, memory=None, partial=None, *, inline_motor=False):
++    def update(self, completed, active, progress, changes=None, memory=None, partial=None, *, inline_motor=False, control_observations=None):
++        if control_observations is not None and not self.track_control_requests:
++            return {'ok': False, 'error': 'Control request tracking is disabled.'}
+         if partial is not None and not self.work_checkpoints:
+             return {'ok': False, 'error': 'Partial work was not enabled for this episode.'}
+         if self.plan is None and not self.actor_authored:
+@@ -262,6 +276,9 @@
+             except ValueError as exc:
+                 return {'ok': False, 'error': str(exc)}
+             plan['execution']['partial'] = notes
++        if self.track_control_requests:
++            from . import control_requests
++            plan.update(control_requests.reconcile(current, control_observations, self.observation))
+         revisit_context = {}
+         inspection_handoff = {}
+         if self.work_revisits:
+@@ -290,10 +307,12 @@
+             'plan_version': plan['version'], 'changes': changes,
+             'previous_active': previous.get('active'), 'active': active,
+             'completed': completed, 'progress': progress, 'memory': plan['memory'],
+-            **inspection_handoff, **({'partial': partial} if partial else {})})
++            **inspection_handoff, **({'partial': partial} if partial else {}),
++            **({'actor_control_observations': control_observations} if control_observations else {})})
+         return {'ok': True, 'version': plan['version'], 'active': active,
+                 'remaining': remaining, 'next': plan['next'], 'ready': sorted(ready),
+                 'all_work_reported_complete': not remaining, **revisit_context, **inspection_handoff,
++                **(control_requests.context(plan) if self.track_control_requests else {}),
+                 **({'satisfied_dependencies': saved_edges} if self.retain_work_dependencies and saved_edges else {}),
+                 **({'actor_reported_partial': notes} if self.work_checkpoints and notes else {})}
+ 
+@@ -319,6 +338,9 @@
+             note = self.plan.get('execution', {}).get('partial', {}).get(active)
+             if note:
+                 context['actor_reported_partial'] = note
++        if self.track_control_requests:
++            from . import control_requests
++            context.update(control_requests.context(self.plan))
+         if active is None and self.plan['nodes']:
+             context['select_work_with'] = 'update_plan'
+         return context
+@@ -340,6 +362,10 @@
+             'recent_action_feedback': list(self.feedback),
+             'earlier_feedback_omitted': self.feedback_count - len(self.feedback),
+             'actions_since_plan': self.feedback_count, 'action_seconds_since_plan': self.action_seconds}
++        if self.track_control_requests and self.plan is not None:
++            from . import control_requests
++            context['previous_plan'] = {k: v for k, v in self.plan.items() if k not in control_requests.MEMORY_FIELDS}
++            context.update(control_requests.context(self.plan))
+         if self.elapsed_robot_seconds is not None:
+             context['elapsed_robot_seconds'] = self.elapsed_robot_seconds
+         if not any('tool_seconds' in r.get('runtime', {}) for r in self.feedback):
+@@ -392,6 +418,9 @@
+                 if self.retain_work_dependencies:
+                     plan['execution']['satisfied_dependencies'] = carried_dependencies(
+                         nodes, execution.get('satisfied_dependencies', {}), plan['execution']['completed'])
++            if self.track_control_requests:
++                from . import control_requests
++                plan.update({key: (self.plan or {}).get(key, []) for key in control_requests.MEMORY_FIELDS})
+             if self.work_revisits:
+                 work_revisits.install(plan, self.plan)
+                 if first_plan and self.show_launch_options:
+@@ -409,4 +438,8 @@
+             return error
+         self.feedback.clear()
+         self.feedback_count, self.action_seconds = 0, 0.
++        if self.track_control_requests:
++            from . import control_requests
++            return {'ok': True, **{k: v for k, v in self.plan.items() if k not in control_requests.MEMORY_FIELDS},
++                    **control_requests.context(self.plan), **opening_options}
+         return {'ok': True, **self.plan, **opening_options}

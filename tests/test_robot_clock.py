@@ -1,6 +1,7 @@
 """Robot clock accounting rules and their executor hooks (CPU only, no simulator)."""
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -26,6 +27,22 @@ def staircase(cells, step=.05):
 
 
 class RouteMotionTests(unittest.TestCase):
+    def test_native_single_cell_uses_actual_endpoints(self):
+        from manipulation_agent.executors.compat.native_astar import endpoint_route
+        start = [9.7749968, 1.5250006]
+        corner = [9.75, 1.5]
+        endpoint = [9.7750006, 1.525]
+        route = endpoint_route(start, [corner], endpoint, 0.)
+        self.assertEqual(route, [endpoint])
+        self.assertEqual(route_motion(route, .3, .3), (0., 0., 0.))
+        self.assertAlmostEqual(route_motion(route, .3, .3 + math.pi / 2)[2], 1.5)
+        shifted = [start[0] + .012, start[1]]
+        route = endpoint_route(start, [corner], shifted, 0.)
+        self.assertEqual(route, [start, shifted])
+        self.assertAlmostEqual(route_motion(route, 0., 0.)[0], .012)
+        # Positive native length can also yield a single subsampled waypoint.
+        self.assertEqual(endpoint_route(start, [corner], shifted, .05), [start, corner, shifted])
+
     def test_grid_staircase_is_not_charged_as_turning(self):
         route = staircase(80)
         self.assertEqual(len(simplify(route)), 2)
@@ -130,6 +147,21 @@ class ChargingRuleTests(unittest.TestCase):
 
 
 class ExecutorHookTests(unittest.TestCase):
+    def test_public_clock_exists_before_first_camera_and_uses_the_motor_meter(self):
+        from manipulation_agent.executors.omnigibson_backend import OmniGibsonBackend
+        from manipulation_agent.executors.omnigibson_rgb import RGBBackend
+        with patch.object(OmniGibsonBackend, '__init__', side_effect=StopIteration):
+            for flag in ('0', '1'):
+                backend = RGBBackend.__new__(RGBBackend)
+                with patch.dict(os.environ, {'MAS_PUBLIC_ELAPSED_CLOCK':flag}), self.assertRaises(StopIteration):
+                    RGBBackend.__init__(backend)
+                if flag == '1':
+                    self.assertEqual(backend.robot_clock.total_s, 0.)
+                    charge_base_motion(backend, [(0., 0.), (1., 0.)], [0., 0., 0., 1.], 0.)
+                    self.assertEqual(backend.robot_clock.total_s, 2.)
+                else:
+                    self.assertFalse(hasattr(backend, 'robot_clock'))
+
     def backend(self):
         import torch
         from manipulation_agent.executors.omnigibson_rgb import RGBBackend

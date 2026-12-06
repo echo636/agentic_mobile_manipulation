@@ -1,0 +1,85 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -167,6 +167,8 @@
+                    help='Restore prerequisites of remaining work when earlier work is reopened')
+     p.add_argument('--inline-work-update', action='store_true',
+                    help='Allow an actor-selected DAG handoff inside a single motor call')
++    p.add_argument('--revisit-command-clock', action='store_true',
++                   help='Show recent public motor request and reply times during a selected DAG inspection')
+     p.add_argument('--start-work-clock', action='store_true',
+                    help='Retain the public action timestamps preceding a reported DAG start')
+     p.add_argument('--work-place-recall', choices=('index', 'photo'),
+@@ -184,6 +186,8 @@
+     p.add_argument('--reopen-reference', action='store_true',
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
++    if args.revisit_command_clock and not args.work_revisits:
++        p.error('--revisit-command-clock requires --work-revisits')
+     if args.start_work_clock and not args.work_revisits:
+         p.error('--start-work-clock requires --work-revisits')
+     if args.work_place_recall and not (args.planner_model and args.rgb_reference_review and args.action_feedback == 'evidence'):
+@@ -280,7 +284,7 @@
+             navigation_review=args.navigation_review or args.navigation_review_history,
+             navigation_review_history=args.navigation_review_history, review_reopened_work=args.review_reopened_work,
+             dispatch_advice=args.dispatch_advice, work_place_recall=args.work_place_recall,
+-            start_work_clock=args.start_work_clock,
++            start_work_clock=args.start_work_clock, revisit_command_clock=args.revisit_command_clock,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -178,6 +178,9 @@
+                 effort=config.get('effort'), request=request, output=config['output'],
+                 capabilities=capabilities, actor_authored=actor_authored)
+             try:
++                if config.get('revisit_command_clock'):
++                    from .agent.work_revisits import RevisitCommandClock
++                    planner.revisit_command_clock = RevisitCommandClock()
+                 planner.start_work_clock = config.get('start_work_clock', False)
+                 planner.work_place_recall = config.get('work_place_recall')
+                 planner.work_revisits = config.get('work_revisits', False)
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -136,11 +136,14 @@
+         self.work_revisits = False
+         self.work_place_recall = None
+         self.start_work_clock = False
++        self.revisit_command_clock = None
+ 
+     def observe(self, name, arguments, result):
+         """Receive only the same MCP reply as the actor, including actual pixels."""
+         body = next((json.loads(part.text) for part in result.content
+                      if part.type == 'text' and part.text.startswith('{')), {})
++        previous_revision = (self.observation or {}).get('revision')
++        previous_clock = self.elapsed_robot_seconds
+         before = (self.observation, self.images) if self.work_place_recall and self.observation else None
+         if 'hand' in body:
+             self.hand = body['hand']
+@@ -164,6 +167,8 @@
+             if len(images) != len(frames) or not images:
+                 raise ValueError('RGB metadata arrived without matching image content')
+             self.observation, self.images, self.labeled_frames = observation, images, frames
++        if self.revisit_command_clock is not None:
++            self.revisit_command_clock.observe(name, arguments, body, previous_revision, previous_clock)
+         if self.work_place_recall and name == 'act' and before:
+             from .work_place_recall import capture
+             capture(self, arguments, result, before)
+@@ -251,7 +256,7 @@
+             if self.start_work_clock:
+                 from .start_work_clock import bind_reports
+                 bind_reports(self, plan, done)
+-            revisit_context = work_revisits.context(plan, self.elapsed_robot_seconds, revision)
++            revisit_context = work_revisits.context(plan, self.elapsed_robot_seconds, revision, self.revisit_command_clock)
+         if self.work_place_recall and done:
+             from .work_place_recall import bind_completion
+             bind_completion(self, done, edited, evidence)
+@@ -278,7 +283,7 @@
+             context['selection_at_start'] = selection
+         if self.work_revisits:
+             context.update(work_revisits.context(self.plan, self.elapsed_robot_seconds,
+-                                                 (self.observation or {}).get('revision')))
++                                                 (self.observation or {}).get('revision'), self.revisit_command_clock))
+         if self.active_work_reminder and active is not None:
+             node = next((n for n in self.plan['nodes'] if n['id'] == active), None)
+             if node is not None:

@@ -1,0 +1,70 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -208,4 +208,6 @@
+     p.add_argument('--navigation-review', action='store_true',
+                    help='Request observation advice after repeated navigation to visually similar views')
++    p.add_argument('--revisit-close-photo', choices=('photo', 'review', 'review-followup'),
++                   help='Recall the earlier close-request camera at a scheduled inspection, optionally with an advisor opinion')
+     p.add_argument('--advisor-continuation', action='store_true',
+                    help="Keep the advisor's proposed next work available after actor selections")
+@@ -223,5 +225,5 @@
+     if args.advisor_continuation and not args.planner_model:
+         p.error('--advisor-continuation requires --planner-model')
+-    if args.select_request_handoff:
++    if args.select_request_handoff or args.revisit_close_photo:
+         args.request_handoff = True
+     if args.request_handoff:
+@@ -365,5 +367,5 @@
+             review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
+             request_handoff=args.request_handoff, select_request_handoff=args.select_request_handoff,
+-            advisor_continuation=args.advisor_continuation,
++            advisor_continuation=args.advisor_continuation, revisit_close_photo=args.revisit_close_photo,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -138,4 +138,5 @@
+         self.select_request_handoff = False
+         self.advisor_continuation = False
++        self.revisit_close_photo = None
+         self.show_launch_options = False
+         self.prioritize_launch = False
+@@ -156,5 +157,6 @@
+         previous_revision = (self.observation or {}).get('revision')
+         previous_clock = self.elapsed_robot_seconds
+-        keep_before = self.work_place_recall or self.control_placement_memory is not None
++        remember_close = self.revisit_close_photo and name == 'act' and arguments.get('primitive') == 'close'
++        keep_before = self.work_place_recall or self.control_placement_memory is not None or remember_close
+         before = (self.observation, self.images) if keep_before and self.observation else None
+         if 'hand' in body:
+@@ -189,4 +191,7 @@
+                     self.plan = updated
+                     self.events.append({'at': now(), 'kind': 'control_request_recorded', **row})
++        if remember_close:
++            from . import revisit_photos
++            revisit_photos.remember_close(self, arguments, body, before)
+         if self.control_placement_memory is not None:
+             self.control_placement_memory.observe(self, name, arguments, body, before)
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -130,5 +130,13 @@
+                             result = result.model_copy(update={'content': [*result.content, types.TextContent(
+                                 type='text', text=json.dumps({'planner_observation_advice': advice}))]})
+-                if review_reopened_work and name == 'act' and arguments.get('primitive') == 'open':
++                scheduled_photo = []
++                photo_zoom = name == 'inspect_target' and planner.revisit_close_photo == 'review-followup'
++                if planner.revisit_close_photo and (photo_zoom or name == 'act' and arguments.get('primitive') == 'open'):
++                    from .agent.revisit_photos import inspection
++                    body = json.loads(result.content[0].text)
++                    scheduled_photo = await asyncio.to_thread(inspection, planner, arguments, body, planner.revisit_close_photo, tool=name)
++                    if scheduled_photo:
++                        result = result.model_copy(update={'content': [*result.content, *scheduled_photo]})
++                if review_reopened_work and not scheduled_photo and name == 'act' and arguments.get('primitive') == 'open':
+                     from .agent.work_evidence import review_reopened_work as compare_revisit
+                     body = json.loads(result.content[0].text)
+@@ -216,4 +224,5 @@
+                 planner.select_request_handoff = config.get('select_request_handoff', False)
+                 planner.advisor_continuation = config.get('advisor_continuation', False)
++                planner.revisit_close_photo = config.get('revisit_close_photo')
+                 planner.show_launch_options = config.get('show_launch_options', False)
+                 planner.prioritize_launch = config.get('prioritize_launch', False)

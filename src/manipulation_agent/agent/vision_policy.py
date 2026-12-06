@@ -5,11 +5,11 @@ from .policies import ResponsesPolicy
 from .agent_loop import LoopConfig, VisualToolLoop
 
 MINIMAL_PROMPT = '''Complete the user's task using only the robot's RGB images, feedback and manipulation tools.
-Start with initialize({}) and inspect the front, back, left and right views. Targets can be selected from any current view without turning first.
+Start with initialize({}) and inspect the front, back, left and right views. Choose targets in the latest labeled views, in any direction without turning first.
 For act, use the current revision and target={image_ref: current image reference, point: [x,y]}. Coordinates run from 0 to 1, left to right and top to bottom. Select a visible part of the intended object. Use navigate_to for travel and exploration.
 Inspect the returned images and feedback after each action. A failed action may still have moved or released something; reselect from the new images before trying again.
 Use wait to let cooking or other timed processes progress. release and wait take target=null; leave unused optional arguments null.
-Before finishing, check the requested objects, quantities, locations and states. Call finish with achieved, blocked or aborted and a brief reason, then wait for closed=true.
+Before finishing, check the requested objects, quantities, locations and states. Use the finish tool with achieved, blocked or aborted and a brief reason, then wait for closed=true.
 '''
 BASIC_SKILL_INSTRUCTION = '''
 After initialize, read visual-manipulation/SKILL.md through list_skills/read_skill. Read visual-exploration, pick-and-place and failure-recovery as needed, and visual-manipulation/references/material-actions.md before cutting or transferring material. Reread a resource only if it is no longer in context.
@@ -112,7 +112,7 @@ def inline_skill_guidance(goal_skill='hierarchical'):
     return ('\nWorkflow guidance, included in full. There are no skill-reading tools.\n\n' + '\n'.join(sections))
 
 
-def system_prompt(profile='skills', *, goal_skill='hierarchical', require_tool_intent=False,
+def system_prompt(profile='skills', *, rgb_reference_review=False, goal_skill='hierarchical', require_tool_intent=False,
                   autonomy=False, scheduling_mode='none', state_memory=False, planning_mode='off'):
     if goal_skill not in {'hierarchical','tree','none'}: raise ValueError('Unknown goal skill mode')
     if scheduling_mode not in {'none', 'text', 'program'}: raise ValueError('Unknown scheduling mode')
@@ -145,6 +145,8 @@ def system_prompt(profile='skills', *, goal_skill='hierarchical', require_tool_i
             intent = _replace_once(intent, 'list_skills, read_skill, ', '')
         prompt = intent + prompt.replace(
             'initialize({})', 'initialize(intent="Inspect the initial four views to locate the task-relevant items.")')
+    if rgb_reference_review:
+        prompt += '\nTo compare an earlier view with the current scene, call initialize with reference_image_ref set to the earlier image_ref.\n'
     return prompt
 
 

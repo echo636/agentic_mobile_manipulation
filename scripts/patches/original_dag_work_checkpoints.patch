@@ -1,0 +1,143 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -157,7 +157,11 @@
+                    help='Ask the planner to distinguish an inspection from expected process completion')
+     p.add_argument('--plan-transfer-cost', action='store_true',
+                    help='Ask the planner to compare handling and travel across feasible move orders')
++    p.add_argument('--work-checkpoints', action='store_true',
++                   help='Keep partial work and its evidence in the subagent DAG')
+     args = p.parse_args(argv)
++    if args.work_checkpoints and not args.planner_model:
++        p.error('--work-checkpoints requires --planner-model')
+     if not args.planner_model and any((args.plan_observable_progress, args.plan_process_window,
+                                        args.plan_transfer_cost)):
+         p.error('Planner guidance requires --planner-model')
+@@ -221,7 +225,7 @@
+                 mcp_env_vars += ('MAS_TASK_RESPONSE_RELAY', 'http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY')
+         planner_config = dict(model=args.planner_model, effort=args.planner_reasoning_effort,
+             actor_authored=args.actor_dag, subagent_review=args.subagent_review,
+-            plan_observable_progress=args.plan_observable_progress,
++            work_checkpoints=args.work_checkpoints, plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+             upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json),
+@@ -240,7 +244,12 @@
+             if args.subagent_review:
+                 from manipulation_agent.agent.subagent_review import ACTOR_GUIDANCE
+                 instructions += ACTOR_GUIDANCE
+-            catalog = [*catalog, PLANNER_TOOL, UPDATE_PLAN_TOOL]
++            if args.work_checkpoints:
++                from manipulation_agent.agent import work_checkpoints
++                instructions += work_checkpoints.ACTOR_INSTRUCTION
++                catalog = [*catalog, PLANNER_TOOL, READ_PLAN_TOOL, work_checkpoints.update_tool(UPDATE_PLAN_TOOL)]
++            else:
++                catalog = [*catalog, PLANNER_TOOL, UPDATE_PLAN_TOOL]
+     config = ClientConfig(client, args.model, args.instruction, args.mcp_command,
+                           json.loads(args.mcp_args_json), args.output, args.timeout,
+                           args.agent_profile, args.isolate_client_storage,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -18,7 +18,7 @@
+     from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase, FuncMetadata
+     from pydantic import ConfigDict
+
+-    catalog = (await session.list_tools()).tools
++    catalog = list((await session.list_tools()).tools)
+     lock = asyncio.Lock()
+
+     class Arguments(ArgModelBase):
+@@ -69,6 +69,9 @@
+         return invoke
+
+     graph_tools = (READ_PLAN_TOOL, UPDATE_PLAN_TOOL) if planner.actor_authored else (PLANNER_TOOL, UPDATE_PLAN_TOOL)
++    if planner.work_checkpoints:
++        from .agent.work_checkpoints import update_tool
++        graph_tools = (PLANNER_TOOL, READ_PLAN_TOOL, update_tool(UPDATE_PLAN_TOOL))
+     catalog.extend(types.Tool(**spec) for spec in graph_tools)
+     return FastMCP('manipulation-with-planner', log_level='WARNING', tools=[Tool(
+         name=spec.name, description=spec.description or '', parameters=spec.inputSchema,
+@@ -103,6 +106,10 @@
+                     review = AccessReview(planner)
+                 from .agent.subagent_review import optional_plan_guidance
+                 planner.plan_guidance += optional_plan_guidance(config)
++                if config.get('work_checkpoints'):
++                    from .agent.work_checkpoints import PLANNER_INSTRUCTION
++                    planner.work_checkpoints = True
++                    planner.plan_guidance += PLANNER_INSTRUCTION
+                 server = await create_server(session, planner, review=review)
+                 await server.run_stdio_async()
+             finally:
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -128,6 +128,7 @@
+         self.action_seconds = 0.
+         self.elapsed_robot_seconds = None
+         self.plan_guidance = ''
++        self.work_checkpoints = False
+
+     def observe(self, name, arguments, result):
+         """Receive only the same MCP reply as the actor, including actual pixels."""
+@@ -167,7 +168,9 @@
+                 'tool': name, 'arguments': arguments, 'ok': body.get('ok'), 'error': body.get('error'),
+                 'revision': (self.observation or {}).get('revision')})
+
+-    def update(self, completed, active, progress, changes=None, memory=None):
++    def update(self, completed, active, progress, changes=None, memory=None, partial=None):
++        if partial is not None and not self.work_checkpoints:
++            return {'ok': False, 'error': 'Partial work was not enabled for this episode.'}
+         if self.plan is None and not self.actor_authored:
+             return {'ok': False, 'error': 'Call plan_task to obtain a work graph first.'}
+         current = self.plan or {'nodes': [], 'next': [], 'memory': [], 'version': 0}
+@@ -207,15 +210,24 @@
+             'execution': {'active': active,
+                           'completed': evidence, 'progress': progress,
+                           'basis': 'actor_reported_not_independently_verified'}}
++        if self.work_checkpoints:
++            from .work_checkpoints import pending_notes
++            try:
++                notes = pending_notes(previous.get('partial', {}), partial or [], remaining, revision)
++            except ValueError as exc:
++                return {'ok': False, 'error': str(exc)}
++            plan['execution']['partial'] = notes
+         write_json(self.output / 'plan.json', plan)
+         self.plan = plan
+         self.events.append({'at': now(), 'kind': 'plan_execution_update', 'revision': revision,
+             'plan_version': plan['version'], 'changes': changes,
+             'previous_active': previous.get('active'), 'active': active,
+-            'completed': completed, 'progress': progress, 'memory': plan['memory']})
++            'completed': completed, 'progress': progress, 'memory': plan['memory'],
++            **({'partial': partial} if partial else {})})
+         return {'ok': True, 'version': plan['version'], 'active': active,
+                 'remaining': remaining, 'next': plan['next'], 'ready': sorted(ready),
+-                'all_work_reported_complete': not remaining}
++                'all_work_reported_complete': not remaining,
++                **({'actor_reported_partial': notes} if self.work_checkpoints and notes else {})}
+
+     def action_context(self):
+         """A short reminder of declared intent, not an action-to-node verifier."""
+@@ -224,6 +236,10 @@
+         active = self.plan.get('execution', {}).get('active')
+         # Avoid repeating the graph or work description in every action reply.
+         context = {'actor_selected_work': active, 'plan_version': self.plan.get('version')}
++        if self.work_checkpoints:
++            note = self.plan.get('execution', {}).get('partial', {}).get(active)
++            if note:
++                context['actor_reported_partial'] = note
+         if active is None and self.plan['nodes']:
+             context['select_work_with'] = 'update_plan'
+         return context
+@@ -277,6 +293,14 @@
+             execution = (self.plan or {}).get('execution')
+             if execution is not None:
+                 nodes = {node['id']: node for node in plan['nodes']}
++                if self.work_checkpoints:
++                    missing = execution.get('partial', {}).keys() - nodes.keys()
++                    if missing:
++                        # Keep the committed graph. Only the actor retires its own outstanding checks.
++                        error = {'ok': False, 'error': 'Proposed DAG dropped unfinished partial work.',
++                                 'remaining_partial_ids': sorted(missing), 'error_type': 'missing_partial_work'}
++                        self.events.append({'at': now(), 'kind': 'planner_error', 'call_id': call_id, **error})
++                        return error
+                 active = execution.get('active')
+                 if active not in nodes or nodes[active]['after']:
+                     active = None

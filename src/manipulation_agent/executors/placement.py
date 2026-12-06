@@ -327,7 +327,24 @@ class CheckedPlacement:
         # rc1 A8 fix (23:10): an empty / all-zero-probability orientation table is "no authored resting pose" too;
         # before, such objects took the native branch, which keeps the in-hand tilt, and A8 never ran for them
         authored = [e for e in (orientations or {}).values() if e.get('prob', 0) > 0]
-        if authored and not center_footprint:
+        loaded_base = bool(payload) and not center_footprint and roll_degrees is None
+        base_rotation = None
+        if loaded_base and not authored:
+            from .surface_geometry import A8_MAX_TILT_DEGREES, broad_resting_rotation, level_to_reference
+            # A near-horizontal side of a tipped carrier can resemble its base.
+            # When the pre-grasp pose is known, respect rc5's loaded-carrier tilt limit.
+            reference = getattr(self, '_pregrasp_orientations', {}).get(id(held))
+            tilt = 0.0
+            if reference is not None:
+                _, _, tilt = level_to_reference(orientation.detach().cpu().numpy(), reference)
+            if tilt <= A8_MAX_TILT_DEGREES:
+                base_rotation = broad_resting_rotation(geometry - origin)
+        if base_rotation is not None and not authored:
+            from scipy.spatial.transform import Rotation
+            geometry = base_rotation.apply(geometry - origin) + origin
+            quat = base_rotation * Rotation.from_quat(orientation.detach().cpu().numpy())
+            orientation = self.torch.as_tensor(quat.as_quat(), dtype=orientation.dtype, device=orientation.device)
+        elif authored and not center_footprint:
             from .surface_geometry import native_resting_orientation
             quaternion, rotation = native_resting_orientation(
                 orientation.detach().cpu().numpy(), orientations)
@@ -379,6 +396,11 @@ class CheckedPlacement:
         if offsets is None:
             offsets = [(0., 0.)] + [(x, y) for radius in (.04, .08, .12)
                                    for x, y in ((radius, 0), (-radius, 0), (0, radius), (0, -radius))]
+            if base_rotation is not None:
+                # Include inward diagonals for an edge or corner selection, within
+                # the existing verification neighborhood of the clicked surface.
+                offsets.extend((radius * math.cos(i*math.pi/4), radius * math.sin(i*math.pi/4))
+                               for radius in (.10, .18) for i in range(8))
         if spread_surface:
             # A batch can fill the click's neighborhood while the rest of the
             # same tray remains empty. Propose its other upward surface patches,
@@ -433,6 +455,18 @@ class CheckedPlacement:
             'yaw_degrees': yaw_degrees, 'roll_degrees': roll_degrees, 'collision_vertex_count': len(vertices),
             'rotated_geometry_extent': (vertices.max(axis=0)-vertices.min(axis=0)).tolist(),
             'bottom_anchor_offset': anchor.tolist(), 'candidate_count': len(candidates)})
+        if base_rotation is not None and candidates:
+            from .surface_geometry import footprint_probes, surface_coverage
+            probes = footprint_probes(vertices, anchor)
+            if len(probes):
+                fractions = surface_coverage(probes, [c['support_position'] for c in candidates],
+                                             self._collision_triangles(target))
+                for row, fraction in zip(candidates, fractions):
+                    row['base_coverage'] = float(fraction)
+                # A broad contact patch can overhang slightly. Keep the nearest
+                # adequately supported pose and let the existing collision ranker
+                # reject it if the moving assembly would hit neighboring objects.
+                candidates.sort(key=lambda c: (-min(.90, c['base_coverage']), math.hypot(*c['offset_xy_m'])))
         rim_candidates = self._open_rim_candidates(held,target,point,vertices,anchor,orientation,
                           offsets,payload,clearance,start_index=len(offsets))
         # A rim click can balance an object's center just outside the box.
@@ -768,7 +802,8 @@ class CheckedPlacement:
             'requested_yaw_degrees': yaw_degrees,
             'proposal_yaw_degrees': candidate.get('proposal_yaw_degrees', yaw_degrees),
             'proposal_overlap_score': candidate.get('proposal_overlap_score'),
-            'surface_kind': candidate.get('surface_kind', 'selected_surface')})
+            'surface_kind': candidate.get('surface_kind', 'selected_surface'),
+            'base_coverage': candidate.get('base_coverage')})
         self._carry_detach()
 
         def release_and_check(cand):

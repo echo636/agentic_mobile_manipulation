@@ -1,0 +1,70 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -171,6 +171,8 @@
+                    help='Move the first ready launch prerequisite in the advisor opening segment to the front')
+     p.add_argument('--show-launch-options', action='store_true',
+                    help='Show ready prerequisites of background starts in the first advisor plan')
++    p.add_argument('--control-placement-photos', action='store_true',
++                   help='Give the advisor the latest observed release photos during a control review')
+     p.add_argument('--review-control-sequences', action='store_true',
+                    help='Also review longer control sequences when alternative DAG work is ready')
+     p.add_argument('--review-repeated-controls', action='store_true',
+@@ -200,6 +202,8 @@
+         p.error('--prioritize-launch requires --show-launch-options')
+     if args.show_launch_options and not args.work_revisits:
+         p.error('--show-launch-options requires --work-revisits')
++    if args.control_placement_photos and not args.review_repeated_controls:
++        p.error('--control-placement-photos requires --review-repeated-controls')
+     if args.review_control_sequences and not args.review_repeated_controls:
+         p.error('--review-control-sequences requires --review-repeated-controls')
+     if args.review_repeated_controls and not (args.planner_model and args.action_feedback == 'evidence'):
+@@ -306,7 +310,7 @@
+             dispatch_advice=args.dispatch_advice, work_place_recall=args.work_place_recall,
+             start_work_clock=args.start_work_clock, revisit_command_clock=args.revisit_command_clock,
+             show_launch_options=args.show_launch_options, prioritize_launch=args.prioritize_launch,
+-            review_control_sequences=args.review_control_sequences,
++            control_placement_photos=args.control_placement_photos, review_control_sequences=args.review_control_sequences,
+             review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -225,7 +225,8 @@
+                 control_review = None
+                 if config.get('review_repeated_controls'):
+                     from .agent.control_review import ControlReview
+-                    control_review = ControlReview(planner, review_sequences=config.get('review_control_sequences', False))
++                    control_review = ControlReview(planner, review_sequences=config.get('review_control_sequences', False),
++                                                   placement_photos=config.get('control_placement_photos', False))
+                 server = await create_server(session, planner, review=review, navigation_review=navigation_review,
+                                              control_review=control_review,
+                                              dispatch_advice=config.get('dispatch_advice'),
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -140,6 +140,7 @@
+         self.start_work_clock = False
+         self.revisit_command_clock = None
+         self.review_edited_work = False
++        self.control_placement_memory = None
+ 
+     def observe(self, name, arguments, result):
+         """Receive only the same MCP reply as the actor, including actual pixels."""
+@@ -147,7 +148,8 @@
+                      if part.type == 'text' and part.text.startswith('{')), {})
+         previous_revision = (self.observation or {}).get('revision')
+         previous_clock = self.elapsed_robot_seconds
+-        before = (self.observation, self.images) if self.work_place_recall and self.observation else None
++        keep_before = self.work_place_recall or self.control_placement_memory is not None
++        before = (self.observation, self.images) if keep_before and self.observation else None
+         if 'hand' in body:
+             self.hand = body['hand']
+         error = body.get('error')
+@@ -170,6 +172,8 @@
+             if len(images) != len(frames) or not images:
+                 raise ValueError('RGB metadata arrived without matching image content')
+             self.observation, self.images, self.labeled_frames = observation, images, frames
++        if self.control_placement_memory is not None:
++            self.control_placement_memory.observe(self, name, arguments, body, before)
+         if self.revisit_command_clock is not None:
+             self.revisit_command_clock.observe(name, arguments, body, previous_revision, previous_clock)
+         if self.work_place_recall and name == 'act' and before:

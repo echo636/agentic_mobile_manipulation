@@ -3,6 +3,18 @@ import heapq
 import math
 
 
+def endpoint_route(start, grid_waypoints, endpoint, grid_length):
+    """Join a native grid route to the actual endpoints for the symbolic base."""
+    if grid_length == 0:
+        # A* returned a single cell. Its world-space grid point is not a
+        # waypoint to visit and retrace. Physics also jitters a stationary
+        # base by micrometres, which cannot define a travel heading.
+        if math.dist(start, endpoint) <= 0.0001:
+            return [endpoint]
+        return [start, endpoint]
+    return [start, *grid_waypoints, endpoint]
+
+
 def astar(search_map, start, goal, eight_connected=True):
     """Preserve native neighbors, costs and heap tie-breaking without a full-grid dict."""
     import torch

@@ -54,7 +54,7 @@ def _bwrap_start_failure(output: Path, returncode) -> bool:
 def run_process(project: PreparedProject, output: Path, timeout: float | None,
                 on_start: Callable[[int], None] | None = None, *,
                 event_client: str = 'codex', finish_exit_grace: float = 5.0,
-                max_robot_calls: int = 0) -> ClientRunResult:
+                max_robot_calls: int = 0, cancel=None) -> ClientRunResult:
     """v12/rc3-h5 (facility, all methods): retry the client start on transient 0-event start failures.
 
     Only a start failure with an empty model event stream and a transient bwrap mount or MCP handshake/init
@@ -65,7 +65,7 @@ def run_process(project: PreparedProject, output: Path, timeout: float | None,
     retries = []
     for attempt in range(1, BWRAP_RETRY_ATTEMPTS + 1):
         result = _run_process_once(project, output, timeout, on_start, event_client=event_client,
-                                   finish_exit_grace=finish_exit_grace, max_robot_calls=max_robot_calls)
+                                   finish_exit_grace=finish_exit_grace, max_robot_calls=max_robot_calls, cancel=cancel)
         reason = _transient_start_failure(output, result.returncode)
         if attempt == BWRAP_RETRY_ATTEMPTS or not reason:
             break
@@ -81,7 +81,7 @@ def run_process(project: PreparedProject, output: Path, timeout: float | None,
 def _run_process_once(project: PreparedProject, output: Path, timeout: float | None,
                       on_start: Callable[[int], None] | None = None, *,
                       event_client: str = 'codex', finish_exit_grace: float = 5.0,
-                      max_robot_calls: int = 0) -> ClientRunResult:
+                      max_robot_calls: int = 0, cancel=None) -> ClientRunResult:
     started = time.monotonic()
     timed_out = False
     finish_at = finish_monotonic = None
@@ -104,6 +104,7 @@ def _run_process_once(project: PreparedProject, output: Path, timeout: float | N
         # stdout remains the unmodified evidence file. Tail complete lines once,
         # without reparsing all previous RGB payloads on each poll.
         with (output / 'model_events.jsonl').open('rb') as stream:
+            claude_finish_ids = set()
             while True:
                 try:
                     process.wait(timeout=0.1)
@@ -125,6 +126,35 @@ def _run_process_once(project: PreparedProject, output: Path, timeout: float | N
                                 robot_calls_seen += 1
                                 if robot_calls_seen >= max_robot_calls:
                                     handoff_at = time.time()
+                        if event_client == 'claude':
+                            if b'mcp__manipulation__finish' not in line and not claude_finish_ids:
+                                continue
+                            try:
+                                event = json.loads(line)
+                            except (ValueError, UnicodeError):
+                                continue
+                            for part in (event.get('message') or {}).get('content') or ():
+                                if not isinstance(part, dict):
+                                    continue
+                                if part.get('type') == 'tool_use' and part.get('name') == 'mcp__manipulation__finish':
+                                    claude_finish_ids.add(part['id'])
+                                if part.get('type') == 'tool_result' and part.get('tool_use_id') in claude_finish_ids:
+                                    claude_finish_ids.discard(part['tool_use_id'])
+                                    if successful_finish_event({'type': 'user', 'message': {'content': [part]}}):
+                                        finish_at, finish_monotonic = time.time(), time.monotonic()
+                            if finish_at is not None:
+                                break
+                            continue
+                        if event_client == 'codex' and b'work_boundary_transfer' in line:
+                            from ..agent.work_handoff import transferred_work_event
+                            try:
+                                transferred = transferred_work_event(json.loads(line))
+                            except (ValueError, UnicodeError):
+                                transferred = False
+                            if transferred:
+                                handoff_at = time.time()
+                                cleanup_reason = 'dag_work_handoff'
+                                break
                         if b'closed' not in line:
                             continue
                         try:
@@ -134,6 +164,10 @@ def _run_process_once(project: PreparedProject, output: Path, timeout: float | N
                         if receipt:
                             finish_at, finish_monotonic = time.time(), time.monotonic()
                             break
+                if cancel is not None and cancel.is_set():
+                    finished = time.time()
+                    cleanup_reason = 'advisor_request_cancelled'
+                    break
                 if process.poll() is not None:
                     finished = finish_at or handoff_at or time.time()
                     break
@@ -144,7 +178,7 @@ def _run_process_once(project: PreparedProject, output: Path, timeout: float | N
                         break
                 elif handoff_at is not None:
                     finished = handoff_at
-                    cleanup_reason = 'rolling_handoff_step_limit'
+                    cleanup_reason = cleanup_reason or 'rolling_handoff_step_limit'
                     break
                 elif timeout is not None and time.monotonic() - started >= timeout:
                     finished = time.time()

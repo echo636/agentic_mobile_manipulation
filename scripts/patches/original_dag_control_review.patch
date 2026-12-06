@@ -1,0 +1,68 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -167,6 +167,8 @@
+                    help='Restore prerequisites of remaining work when earlier work is reopened')
+     p.add_argument('--inline-work-update', action='store_true',
+                    help='Allow an actor-selected DAG handoff inside a single motor call')
++    p.add_argument('--review-repeated-controls', action='store_true',
++                   help='Request advice after repeated state-setting commands in similar robot images')
+     p.add_argument('--review-edited-work', action='store_true',
+                    help='Ask the original advisor about a changed work description at its first action observation')
+     p.add_argument('--revisit-command-clock', action='store_true',
+@@ -188,6 +190,8 @@
+     p.add_argument('--reopen-reference', action='store_true',
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
++    if args.review_repeated_controls and not (args.planner_model and args.action_feedback == 'evidence'):
++        p.error('--review-repeated-controls requires a planning subagent and RGB evidence feedback')
+     if args.review_edited_work and not (args.planner_model and args.action_feedback == 'evidence'):
+         p.error('--review-edited-work requires a planning subagent and RGB evidence feedback')
+     if args.revisit_command_clock and not args.work_revisits:
+@@ -289,7 +293,7 @@
+             navigation_review_history=args.navigation_review_history, review_reopened_work=args.review_reopened_work,
+             dispatch_advice=args.dispatch_advice, work_place_recall=args.work_place_recall,
+             start_work_clock=args.start_work_clock, revisit_command_clock=args.revisit_command_clock,
+-            review_edited_work=args.review_edited_work,
++            review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -12,7 +12,7 @@
+ 
+ 
+ async def create_server(session, planner, *, review=None, navigation_review=None, work_evidence_review=False,
+-                        inline_work_update=False, review_reopened_work=False, dispatch_advice=None):
++                        inline_work_update=False, review_reopened_work=False, dispatch_advice=None, control_review=None):
+     from mcp import types
+     from mcp.server.fastmcp import FastMCP
+     from mcp.server.fastmcp.tools import Tool
+@@ -133,6 +133,14 @@
+                     if opinion and (planner.observation or {}).get('revision') == opinion['revision']:
+                         result = result.model_copy(update={'content': [*result.content, types.TextContent(
+                             type='text', text=json.dumps({'planner_revisit_opinion': opinion}))]})
++                if control_review and name in {'act', 'look'}:
++                    body = json.loads(result.content[0].text)
++                    matches = control_review.claim(name, arguments, body)
++                    if matches:
++                        advice = await asyncio.to_thread(control_review.advise, body, matches)
++                        if advice and (planner.observation or {}).get('revision') == advice['revision']:
++                            result = result.model_copy(update={'content': [*result.content, types.TextContent(
++                                type='text', text=json.dumps({'planner_observation_advice': advice}))]})
+                 if navigation_review and name in {'act', 'look'}:
+                     body = json.loads(result.content[0].text)
+                     claim = navigation_review.claim(name, arguments, body)
+@@ -212,7 +220,12 @@
+                 if config.get('navigation_review'):
+                     from .agent.navigation_review import NavigationReview
+                     navigation_review = NavigationReview(planner, history=config.get('navigation_review_history', False))
++                control_review = None
++                if config.get('review_repeated_controls'):
++                    from .agent.control_review import ControlReview
++                    control_review = ControlReview(planner)
+                 server = await create_server(session, planner, review=review, navigation_review=navigation_review,
++                                             control_review=control_review,
+                                              dispatch_advice=config.get('dispatch_advice'),
+                                              review_reopened_work=config.get('review_reopened_work', False),
+                                              work_evidence_review=config.get('work_evidence_review', False),

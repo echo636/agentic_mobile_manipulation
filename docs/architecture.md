@@ -115,6 +115,13 @@ bytes after success or failure, and checks turn, token and task budgets. Plain
 assistant text saying “done” does not close the episode. The model must call
 `finish`; otherwise an exhausted budget closes it as aborted.
 
+Set `rgb_reference_review` to `true` in the batch manifest, or pass `--rgb-reference-review` to the simulator
+and standalone controller. The default preserves the original tool schema and policy prompt.
+Call `initialize({})` to read the prepared four-view snapshot. To compare any earlier published view,
+call `initialize({"reference_image_ref": "rgb-00006-right"})` with its actual episode reference.
+The response pairs the current views with the labeled historical RGB in the same image-bearing item.
+The action revision and camera state stay at the current capture.
+
 `agent/image_history.py` records capture identity and verifies every attached image.
 `--image-history-captures 0` keeps all images, preserving the default behavior.
 A positive value limits historical image attachments in outgoing native requests;
@@ -207,3 +214,45 @@ FastMCP registration, and the native tool-call/image-history loop. The implement
 here retain OmniGibson's owner-thread model, RGB-only policy boundary, existing
 executor profiles and independent evaluator. Navigation environments are not imported
 or modified; task_notes provides episode-local model-authored planning state.
+
+## rc5 memory and an asynchronous planning advisor
+
+The integrated runner is `scripts/run_model_controller.py`. The simulator still
+owns the task, robot motion and independent score. The actor calls an MCP server.
+When enabled, the planner wraps the feedback server, which wraps the rc5 MCP
+proxy. This keeps a single live simulator episode. The advisor receives the
+public observation and action history and has no robot tools.
+
+- To reproduce the published rc5 benchmark, use `f783bf6`. The combined
+  executor also carries camera, timed-material and loaded-placement changes.
+  T7 uses the shorter instruction from the actor branch; its scoring predicates
+  are unchanged. Pin the same task JSON and executor when comparing methods.
+- For a matched DAG comparison, run both arms with the same motor revision,
+  task, seed, actor, camera configuration and memory settings. The reference
+  actor setup uses `--client claude --agent-profile basic-skills --action-feedback evidence`.
+  Select the actor's model and effort for both arms.
+- For on-demand original photos, pass `--rgb-reference-review` to the motor
+  and the controller. The actor can use `initialize(reference_image_ref=...)`.
+  The rc5 MCP proxy also supports `--vista-visual-memory on --vista-notes on`
+  in the controller's `--mcp-args-json`. This adds history search, view inspection
+  and actor-authored notes. The normal observation remains the four current images.
+- `--rolling-handoff-steps 60 --rolling-handoff-images 240 --state-memory on`
+  select rc5 session handoff and state memory on the controller. When the controller
+  starts the rc5 MCP module directly it passes on these settings and sets per-run
+  memory paths. With an external proxy, configure its switches and persistence
+  paths explicitly. The recorded DAG and the public image archive belong to the
+  episode. After a rolling restart, the first successful camera initialization
+  returns the saved public DAG once. An unfinished provider request is scoped to
+  its MCP process and can be requested again from the new session.
+- In the DAG arm add `--async-planner --planner-model gpt-6-astra
+  --planner-reasoning-effort xhigh --planner-provider-profile yyf
+  --planner-provider-gateway <advisor-gateway>`. In the control arm omit those
+  options. `--no-work-boundary-handoff` keeps ordinary work changes in one
+  conversation. Step/image-budget handoffs remain separately configurable.
+
+The independent rc5 scores and experiments are in
+[the rc5 results report](rc5_11tasks_noret_and_ablation_20261205.md).
+The cross-component CPU tests in `tests/test_rc5_async_planner.py` exercise the
+two Claude launch configurations through MCP discovery and run a camera action,
+old-photo retrieval, VISTA inspection and asynchronous plan delivery on a mock
+robot. They use an injected advisor and make no model requests.

@@ -1,0 +1,78 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -167,6 +167,10 @@
+                    help='Restore prerequisites of remaining work when earlier work is reopened')
+     p.add_argument('--inline-work-update', action='store_true',
+                    help='Allow an actor-selected DAG handoff inside a single motor call')
++    p.add_argument('--prioritize-launch', action='store_true',
++                   help='Move the first ready launch prerequisite in the advisor opening segment to the front')
++    p.add_argument('--show-launch-options', action='store_true',
++                   help='Show ready prerequisites of background starts in the first advisor plan')
+     p.add_argument('--review-repeated-controls', action='store_true',
+                    help='Request advice after repeated state-setting commands in similar robot images')
+     p.add_argument('--review-edited-work', action='store_true',
+@@ -190,6 +194,10 @@
+     p.add_argument('--reopen-reference', action='store_true',
+                    help='Compare an earlier camera frame when an opening visibly reverses a close')
+     args = p.parse_args(argv)
++    if args.prioritize_launch and not args.show_launch_options:
++        p.error('--prioritize-launch requires --show-launch-options')
++    if args.show_launch_options and not args.work_revisits:
++        p.error('--show-launch-options requires --work-revisits')
+     if args.review_repeated_controls and not (args.planner_model and args.action_feedback == 'evidence'):
+         p.error('--review-repeated-controls requires a planning subagent and RGB evidence feedback')
+     if args.review_edited_work and not (args.planner_model and args.action_feedback == 'evidence'):
+@@ -293,6 +301,7 @@
+             navigation_review_history=args.navigation_review_history, review_reopened_work=args.review_reopened_work,
+             dispatch_advice=args.dispatch_advice, work_place_recall=args.work_place_recall,
+             start_work_clock=args.start_work_clock, revisit_command_clock=args.revisit_command_clock,
++            show_launch_options=args.show_launch_options, prioritize_launch=args.prioritize_launch,
+             review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -200,6 +200,8 @@
+                 planner.start_work_clock = config.get('start_work_clock', False)
+                 planner.work_place_recall = config.get('work_place_recall')
+                 planner.work_revisits = config.get('work_revisits', False)
++                planner.show_launch_options = config.get('show_launch_options', False)
++                planner.prioritize_launch = config.get('prioritize_launch', False)
+                 planner.active_work_reminder = config.get('active_work_reminder', False)
+                 planner.retain_work_dependencies = config.get('retain_work_dependencies', False)
+                 review = None
+--- a/src/manipulation_agent/agent/planning_subagent.py
++++ b/src/manipulation_agent/agent/planning_subagent.py
+@@ -134,6 +134,8 @@
+         self.active_work_reminder = False
+         self.retain_work_dependencies = False
+         self.work_revisits = False
++        self.show_launch_options = False
++        self.prioritize_launch = False
+         self.work_place_recall = None
+         self.start_work_clock = False
+         self.revisit_command_clock = None
+@@ -310,6 +312,8 @@
+             return {'ok': False, 'error': 'Author and revise your DAG through update_plan.'}
+         if self.observation is None:
+             return {'ok': False, 'error': 'Initialize to obtain current RGB before consulting the planner.'}
++        first_plan = self.plan is None
++        opening_options = {}
+         context = {'task': self.instruction, 'progress_from_actor': progress,
+             'previous_plan': self.plan, 'observation': self.observation, 'hand': self.hand,
+             'recent_action_feedback': list(self.feedback),
+@@ -369,6 +373,8 @@
+                         nodes, execution.get('satisfied_dependencies', {}), plan['execution']['completed'])
+             if self.work_revisits:
+                 work_revisits.install(plan, self.plan)
++                if first_plan and self.show_launch_options:
++                    plan, opening_options = work_revisits.initial_segment(plan, prioritize_launch=self.prioritize_launch)
+             write_json(self.output / 'plan.json', plan)
+             self.plan = plan
+         except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
+@@ -379,4 +385,4 @@
+             return error
+         self.feedback.clear()
+         self.feedback_count, self.action_seconds = 0, 0.
+-        return {'ok': True, **self.plan}
++        return {'ok': True, **self.plan, **opening_options}

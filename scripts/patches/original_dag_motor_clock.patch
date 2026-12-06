@@ -1,0 +1,16 @@
+--- a/src/manipulation_agent/runtime/vision_harness.py
++++ b/src/manipulation_agent/runtime/vision_harness.py
+@@ -3,2 +3,3 @@
+ import json
++import os
+ import threading
+@@ -398,2 +399,9 @@
+             }
++        if (name in {'initialize', 'act', 'look'} and result.get('observation')
++                and os.environ.get('MAS_PUBLIC_ELAPSED_CLOCK') == '1'):
++            from .elapsed_clock import elapsed_seconds
++            clock = getattr(self.backend, 'robot_clock', None)
++            reading = elapsed_seconds(getattr(clock, 'total_s', None))
++            if reading is not None:
++                result['elapsed_robot_seconds'] = reading
+         if name in {'act', 'look'}:

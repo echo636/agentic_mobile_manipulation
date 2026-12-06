@@ -2,17 +2,7 @@
 name: failure-recovery
 description: Diagnose failed actions and choose a concrete recovery while preserving task progress.
 ---
-# Recover from feedback
 
-Inspect the error and returned RGB. Failure may still move or release objects. Distinguish what the feedback reports from hypotheses about identity, access, hand state, geometry or tool readiness.
-
-Choose an alternative that addresses the cause:
-
-- Wrong, obscured or fixed target: inspect all current views; select an exposed part of the intended object. Change viewpoint if none shows it reliably.
-- Stale image/revision: use the newest observation and reselect.
-- Occupied hand or closed access: stage the held item safely, then open the required access.
-- Placement sampling failure: inspect clearance and the object's extent; try another point on the intended surface or another task-valid destination.
-- Blocked travel or `local_adjustment_blocked/exhausted`: reassess target, access and approach. If RGB shows a movable obstruction, make clearing it a prerequisite: stage the held item, relocate the obstruction safely, then retry. A relation required only at task completion may be temporarily broken; reopen its goal and restore it before finishing. Preserve constraints required throughout execution. Tiny navigation corrections do not clear an obstruction or fix an incompatible relation.
-- `navigation_invalid_start`: report the base-executor limitation; changing destinations cannot fix it. For `navigation_stalled`, try one materially different route or viewpoint before reassessing.
-
-Never repeat an unchanged failed action more than once. After two failed alternatives, reconsider the cause. Mark a blocked subgoal honestly and continue independent useful work. Finish blocked when no supported path remains; retain the original required result.
+# When an action does not achieve its purpose
+Compare the request with the returned view and controller feedback. Recheck the target, available hand, access and support as relevant. If the base moved but the same landmark still blocks the route, inspect the passage from another angle. A stale image needs a new selection in the latest view.
+Use a different approach when it can change the outcome. An uncertain result can remain pending while independent work continues.

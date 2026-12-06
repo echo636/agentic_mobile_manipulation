@@ -381,6 +381,11 @@ class TimedProcesses:
         if changed:
             for st in item_obj.states.values():
                 st.clear_cache()
+            # The camera can render this action's result before the next physics tick.
+            try:
+                item_obj.update_visuals()
+            except Exception as exc:
+                self._anomaly('sync_cooked_visuals', exc)
 
     def sync_all_states(self, backend: Any) -> None:
         """Keep simulator object states aligned with robot-clock completion."""

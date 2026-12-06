@@ -1,0 +1,112 @@
+--- a/scripts/run_codex_controller.py
++++ b/scripts/run_codex_controller.py
+@@ -165,7 +165,11 @@
+                    help='Include the selected DAG node description in action replies')
+     p.add_argument('--retain-work-dependencies', action='store_true',
+                    help='Restore prerequisites of remaining work when earlier work is reopened')
++    p.add_argument('--inline-work-update', action='store_true',
++                   help='Allow an actor-selected DAG handoff inside a single motor call')
+     args = p.parse_args(argv)
++    if args.inline_work_update and not args.planner_model:
++        p.error('--inline-work-update requires --planner-model')
+     if args.retain_work_dependencies and not args.planner_model:
+         p.error('--retain-work-dependencies requires --planner-model')
+     if args.active_work_reminder and not args.planner_model:
+@@ -239,6 +243,7 @@
+             actor_authored=args.actor_dag, subagent_review=args.subagent_review,
+             work_checkpoints=args.work_checkpoints, work_evidence_review=args.work_evidence_review,
+             active_work_reminder=args.active_work_reminder, retain_work_dependencies=args.retain_work_dependencies,
++            inline_work_update=args.inline_work_update,
+             plan_observable_progress=args.plan_observable_progress,
+             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
+             instruction=args.instruction, provider=args.model_provider_profile, gateway=args.model_provider_gateway,
+@@ -255,6 +260,11 @@
+             catalog = [*catalog, READ_PLAN_TOOL, UPDATE_PLAN_TOOL]
+         else:
+             instructions += ACTOR_INSTRUCTION
++            if args.inline_work_update:
++                from manipulation_agent.agent import work_handoff
++                instructions += work_handoff.ACTOR_INSTRUCTION
++                catalog = [{**spec, 'inputSchema': work_handoff.motor_schema(spec['inputSchema'])}
++                           if spec['name'] in ('act', 'look') else spec for spec in catalog]
+             if args.subagent_review:
+                 from manipulation_agent.agent.subagent_review import ACTOR_GUIDANCE
+                 instructions += ACTOR_GUIDANCE
+--- a/src/manipulation_agent/planner_server.py
++++ b/src/manipulation_agent/planner_server.py
+@@ -11,7 +11,7 @@
+ from .clients.planner import CodexPlannerRequest
+ 
+ 
+-async def create_server(session, planner, *, review=None, work_evidence_review=False):
++async def create_server(session, planner, *, review=None, work_evidence_review=False, inline_work_update=False):
+     from mcp import types
+     from mcp.server.fastmcp import FastMCP
+     from mcp.server.fastmcp.tools import Tool
+@@ -20,6 +20,14 @@
+ 
+     catalog = list((await session.list_tools()).tools)
+     lock = asyncio.Lock()
++    motor_validators = {}
++    if inline_work_update:
++        from jsonschema import Draft202012Validator
++        from .agent.work_handoff import motor_schema, select_for_action
++        for index, spec in enumerate(catalog):
++            if spec.name in ('act', 'look'):
++                motor_validators[spec.name] = Draft202012Validator(spec.inputSchema)
++                catalog[index] = spec.model_copy(update={'inputSchema': motor_schema(spec.inputSchema)})
+ 
+     class Arguments(ArgModelBase):
+         model_config = ConfigDict(extra='allow')
+@@ -43,6 +51,14 @@
+                 if name == 'update_plan':
+                     result = planner.update(**arguments)
+                     return [types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
++                applied = None
++                if name in motor_validators:
++                    handoff = arguments.pop('work_update', None)
++                    if handoff is not None:
++                        applied = select_for_action(planner, arguments, handoff, motor_validators[name])
++                        if not applied['ok']:
++                            return types.CallToolResult(isError=True, content=[
++                                types.TextContent(type='text', text=json.dumps(applied))])
+                 if name in {'act', 'look'} and not planner.selected_work_ready():
+                     return types.CallToolResult(isError=True, content=[types.TextContent(
+                         type='text', text=json.dumps({'ok': False, 'error': {
+@@ -51,9 +67,24 @@
+                                         if planner.actor_authored else
+                                         'Use plan_task after initialize, then update_plan to select work. ')
+                                        + 'You can edit dependencies and select work in the same update.'}}))])
+-                result = await session.call_tool(name, arguments)
+-                planner.observe(name, arguments, result)
++                try:
++                    result = await session.call_tool(name, arguments)
++                    planner.observe(name, arguments, result)
++                except (Exception, asyncio.CancelledError) as exc:
++                    if applied is None:
++                        raise
++                    # The saved selection is durable. A lost reply leaves the motor effect unknown.
++                    body = {'ok': False, 'error': {'code': 'observation_unavailable',
++                            'message': 'Work selection was saved. The motor outcome is unknown. Refresh the current views.'},
++                            'work_update_applied': {'version': applied['version'], 'active': applied['active']}}
++                    result = types.CallToolResult(isError=True, content=[types.TextContent(type='text', text=json.dumps(body))])
++                    planner.observe(name, arguments, result)
++                    if isinstance(exc, asyncio.CancelledError):
++                        raise
++                    return result
+                 if name in {'act', 'look'} and (context := planner.action_context()) is not None:
++                    if applied is not None:
++                        context['work_update_applied'] = True
+                     # Append a small work reminder; retain all original RGB,
+                     # action feedback, structured content and error flags.
+                     result = result.model_copy(update={'content': [*result.content,
+@@ -120,7 +151,8 @@
+                     planner.work_checkpoints = True
+                     planner.plan_guidance += PLANNER_INSTRUCTION
+                 server = await create_server(session, planner, review=review,
+-                                             work_evidence_review=config.get('work_evidence_review', False))
++                                             work_evidence_review=config.get('work_evidence_review', False),
++                                             inline_work_update=config.get('inline_work_update', False))
+                 await server.run_stdio_async()
+             finally:
+                 planner.events.close()

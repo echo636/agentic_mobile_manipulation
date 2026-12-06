@@ -54,7 +54,7 @@ ACTION_FEEDBACK_HINTS = {
 }
 
 class VisionHarness:
-    def __init__(self, backend, recorder, budget=Budget(), *, profile='skills', agent_step_limit=None,
+    def __init__(self, backend, recorder, budget=Budget(), *, profile='skills', rgb_reference_review=False, agent_step_limit=None,
                  goal_skill='hierarchical', unbounded_episode=False, require_tool_intent=False,
                  scheduling_mode='none', planning_mode='off', auxiliary_feedback=False, state_memory=False,
                  argument_tolerance=False, selection_assist=False, selection_names=False,
@@ -108,17 +108,20 @@ class VisionHarness:
         self.profile = profile
         self.surround = SurroundJobs(self)
         self.catalog = {t['name']: t for t in tool_specs(
-            profile, require_intent=require_tool_intent,
+            profile, rgb_reference_review=rgb_reference_review, require_intent=require_tool_intent,
             scheduling_mode=scheduling_mode, planning_mode=planning_mode)}
         self.cache,self.evidence={},{}
         self.place_return=bool(place_return)
+        self.rgb_reference_review = rgb_reference_review
+        self._published_rgb = {}
+        recorder.run['config']['rgb_reference_review'] = rgb_reference_review
         self.skills = None
         if profile == 'workflow':
             self.plan,self.memory=[],{}
         if profile in {'basic-skills','goal-tree','skills','skills_inline','workflow'}:
             # skills_inline freezes the same bundle for provenance; its prompt carries the text.
             planning_skill = {'hierarchical': 'goal-decomposition', 'tree': 'goal-tree'}.get(goal_skill)
-            excluded = {'goal-decomposition', 'goal-tree'} - {planning_skill}
+            excluded = {'actor-dag', 'goal-decomposition', 'goal-tree'} - {planning_skill}
             if scheduling_mode != 'text':
                 excluded = excluded | {'time-space-scheduling'}
             if planning_mode != 'task_graph':
@@ -192,9 +195,18 @@ class VisionHarness:
     def sync_execution_clock(self): return LegacyPlanHelpers.sync_execution_clock(self)
     def start_standalone_clock(self): return LegacyPlanHelpers.start_standalone_clock(self)
 
-    def initialize(self):
-        """Deliver the ready episode snapshot without reset, physics or rendering."""
+    def initialize(self, reference_image_ref=None):
+        """Read the current snapshot, retrying capture only if the last action invalidated it."""
+        if self.snapshot['revision'] != self.revision:
+            self.deadline.check()
+            self.refresh()
         result={'initialized': True, 'observation': copy.deepcopy(self.snapshot)}
+        if reference_image_ref is not None:
+            reference = self._published_rgb.get(reference_image_ref)
+            if reference is None:
+                raise SkillError('unknown_image_ref', 'Use an image_ref previously returned in this episode.')
+            if all(frame['image_ref'] != reference_image_ref for frame in self.snapshot['images']):
+                result['reference_image'] = copy.deepcopy(reference)
         if hasattr(self.backend,'local_manipulation'):
             result['control']={'manipulation':
                 'Select the visible target directly; the robot can approach it before manipulating it.'
@@ -346,8 +358,12 @@ class VisionHarness:
             if name in {'act', 'look'}:
                 self._consecutive_refunds = 0
         except SkillError as exc:
-            result={'ok':False,'error':{'code':exc.code,'message':str(exc)}}
-            result['observation']=self.snapshot
+            if exc.code in {'episode_timeout', 'episode_cancelled'}:
+                result = {'ok': False, 'error': public_execution_error(exc)}
+            else:
+                result = {'ok': False, 'error': {'code': exc.code, 'message': str(exc)}}
+                if self.snapshot['revision'] == self.revision:
+                    result['observation'] = self.snapshot
             if (self.auxiliary_feedback and name in {'act','look'} and exc.code in NO_WORLD_CHANGE_CODES
                     and self.agent_step_limit is not None and self.agent_steps>0 and not self.closed):
                 self._consecutive_refunds += 1
@@ -459,6 +475,12 @@ class VisionHarness:
         result['evidence_id']=event_id
         if name in {'act','look'} and 'task_notes' in self.catalog and origin=='controller':
             self.task_notes.record_action(name,arguments,result,self.agent_steps)
+        observation = result.get('observation')
+        if self.rgb_reference_review and origin == 'controller' and observation and observation.get('observation_mode') == 'rgb_only':
+            for frame in observation['images']:
+                self._published_rgb.setdefault(frame['image_ref'], {
+                    'revision': observation['revision'], 'image': frame.copy(),
+                })
         self.evidence[event_id]={'name':'act' if name in {'act','look'} else name,'ok':result['ok'],'revision':self.revision}
         # Archive the complete authored/generated graph above, but do not echo
         # it in every model response. read/initialize still restore full notes.
@@ -473,7 +495,8 @@ class VisionHarness:
 
     def perform(self,primitive,target,revision,*,_parent_request_id=None,**kwargs):
         self.deadline.check()
-        if revision!=self.revision: raise SkillError('stale_observation','Use the latest observation revision')
+        if revision != self.revision or self.snapshot['revision'] != self.revision:
+            raise SkillError('stale_observation', 'Initialize to obtain the latest observation revision')
         if self.legacy_limits_active and (
                 self.actions>=self.budget.max_actions or self.backend.steps>=self.budget.max_sim_steps):
             raise SkillError('budget_exhausted','Action/step budget exhausted')
@@ -498,9 +521,9 @@ class VisionHarness:
         finally:
             self.backend._active_request_id=None
             self.revision+=1
-            # A timed-out action may have changed the world. Invalidate its RGB,
-            # but do not spend the expired task budget rendering another capture.
-            if not self.deadline.expired and not self.deadline.stop_requested: self.refresh()
+            # A stop after motion invalidates the old pixels just like a failed readback.
+            self.deadline.check(changed=True)
+            self.refresh()
         extras=self._selection_extras(primitive, error is None)
         if error: return {'ok':False,'error':error,'observation':self.snapshot,'actions_used':self.actions,**extras}
         effect={'primitive':primitive,'status':'completed','verification':'executor_operation_only'}

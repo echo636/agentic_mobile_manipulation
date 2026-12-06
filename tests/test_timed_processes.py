@@ -1,6 +1,9 @@
 from pathlib import Path
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 from manipulation_agent.contracts import Budget, SkillError
 from manipulation_agent.executors.timed_processes import TimedProcesses, validate_timed_processes
@@ -173,6 +176,29 @@ def _start_stove(b):
 
 
 class TimedProcessesTests(unittest.TestCase):
+    def test_native_appearance_refreshes_after_cache_clear_on_transition(self):
+        native = SimpleNamespace(Burnt=object(), Cooked=object(), MaxTemperature=object(), Temperature=object())
+        cooked = Mock(cook_temperature=60.0)
+        maximum = Mock()
+        maximum.get_value.return_value = 23.0
+        order = []
+        cooked.clear_cache.side_effect = lambda: order.append('cooked cache')
+        maximum.clear_cache.side_effect = lambda: order.append('temperature cache')
+        item = SimpleNamespace(states={native.Cooked: cooked, native.MaxTemperature: maximum},
+                               update_visuals=lambda: order.append('visuals'))
+        timer = TimedProcesses.from_spec(_sample_spec())
+        with patch.dict(sys.modules, {'omnigibson.object_states': native}):
+            timer._sync_cooked(item, True)
+            maximum.set_value.assert_called_once_with(65.0)
+            self.assertEqual(order, ['cooked cache', 'temperature cache', 'visuals'])
+            maximum.get_value.return_value = 65.0
+            timer._sync_cooked(item, True)
+            self.assertEqual(order.count('visuals'), 1)
+            timer._sync_cooked(item, False)
+            maximum.set_value.assert_called_with(55.0)
+            self.assertEqual(order.count('visuals'), 2)
+        self.assertEqual(timer.anomalies, [])
+
     def test_spec_validation_accepts_valid_and_rejects_bad_references(self):
         spec = _sample_spec()
         res = validate_spec(spec)

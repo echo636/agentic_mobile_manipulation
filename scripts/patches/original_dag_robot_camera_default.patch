@@ -1,0 +1,12 @@
+--- a/src/manipulation_agent/executors/omnigibson_rgb.py
++++ b/src/manipulation_agent/executors/omnigibson_rgb.py
+@@ -98,7 +98,8 @@
+         self._spectator_choice = None
+         self._base_target = None
+         self.image_size=int(os.environ.get('MAS_RGB_IMAGE_SIZE','512'))
+-        self.hide_toggle_markers = os.environ.get('MAS_RGB_HIDE_TOGGLE_MARKERS', '0') == '1'
++        # This package was staged specifically for robot-visible observations.
++        self.hide_toggle_markers = True
+         if self.image_size not in (512,768,1024,2048):
+             raise ValueError('RGB image size must be 512, 768, 1024 or 2048')
+         self.rgb_jpeg_quality=int(os.environ.get('MAS_RGB_JPEG_QUALITY','92'))

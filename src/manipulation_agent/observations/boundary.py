@@ -56,7 +56,7 @@ ERROR_MESSAGES = {
     "navigation_unobserved_route":"No observed free route reaches this point. Inspect fresh RGB and choose a different visible approach.",
     "out_of_reach":"The executor could not reach the selected surface from its attempted stance. Choose a different visible approach with navigate_to, then reselect the target in the returned RGB.",
     "hand_occupied":"The executor cannot perform this action while carrying an object.",
-    "empty_hand":"The executor cannot place, attach or release without a held object.",
+    "empty_hand":"The controller reports an empty hand for an operation that requires a held object.",
     "container_closed":"A container involved in this action is closed. Open it before accessing or transferring its contents.",
     "fixed_object":("The selected point is on a fixed object (such as furniture, a counter, a wall, the floor or "
                     "the body of a large fixture), which this executor cannot pick up. If you meant a smaller item, the point was "
@@ -211,3 +211,17 @@ def public_execution_error(exc: SkillError) -> dict:
                       'but retention of existing contents could not be confirmed. Inspect the returned RGB '
                       'for displaced contents; repeating the door or lid operation alone does not recover them.')
     return result
+
+
+def historical_rgb_label(reference):
+    frame = reference['image']
+    return (f"Historical RGB for comparison only. revision={reference['revision']}, "
+            f"view={frame['view']}, image_ref={frame['image_ref']}. Use current RGB for actions.")
+
+
+def labeled_rgb_images(observation, reference_image=None):
+    """Yield current action views first, then the optional, read-only historical view."""
+    for frame in observation.get('images', []):
+        yield frame, f"RGB view={frame['view']}, image_ref={frame['image_ref']}"
+    if reference_image is not None:
+        yield reference_image['image'], historical_rgb_label(reference_image)

@@ -291,6 +291,42 @@ class AssemblySamplingTests(unittest.TestCase):
         self.assertGreaterEqual(float(candidate['pose'][0][0]), .10 - 1e-5)
         self.assertEqual(state, {'steps': 0, 'loads': 0})
 
+    def test_occupied_container_prefers_clear_descent_and_keeps_stacking_fallback(self):
+        from manipulation_agent.executors.inside_sampling import select_inside_release
+        b, held, target, contents, state, _, modules = self.fixture()
+        torch = b.torch
+        corners = lambda bounds: torch.tensor(list(itertools.product(*zip(*[v.tolist() for v in bounds]))))
+        volume = target.links['volume']
+        volume.visual_boundary_points_world = corners(volume.visual_aabb)
+        b.env = SimpleNamespace(scene=SimpleNamespace())
+        b._collision_vertices = lambda obj: corners(obj.aabb)
+        held.offset = torch.zeros(3)
+        resident = contents[0][0]
+        resident.extent = torch.tensor([.20, .20, .20])
+        resident.position = torch.tensor([.22, 0., .10])
+        clearance = .025 + .5 * 9.81 * b.og.sim.get_physics_dt() ** 2
+        stack = (.22, 0., .30 + clearance)
+        beside = (-.20, 0., .10 + clearance)
+        click = torch.tensor(stack)
+        b._inside_overlap_ranker = lambda *args: lambda *args: 0
+        with patch.dict('sys.modules', modules), patch(
+            'manipulation_agent.executors.inside_sampling.assembly_orientations',
+            return_value=[('asset_resting_pose', held.quat, 0.)]
+        ), patch('manipulation_agent.executors.closure_clearance.closed_geometry_proposals', return_value=None):
+            for residents, supports, side_obstructed, expected in (
+                    ([], [stack, beside], False, stack),
+                    ([(resident, None, None)], [stack, beside], False, beside),
+                    ([(resident, None, None)], [stack], False, stack),
+                    ([(resident, None, None)], [stack, beside], True, stack)):
+                with self.subTest(occupied=bool(residents), supports=supports, obstructed=side_obstructed):
+                    b._inside_support_centers = lambda *args, **kwargs: supports
+                    b._inside_pose_overlap_ranker = lambda *args: (
+                        lambda pos, quat: int(side_obstructed and float(pos[0]) < 0))
+                    chosen = select_inside_release(b, held, target, [], point=click, residents=residents)
+                    self.assertTrue(torch.allclose(chosen['pose'][0], torch.tensor(expected)))
+                    self.assertEqual(chosen['domain'], 'support_inset')
+        self.assertEqual(state, {'steps': 0, 'loads': 0})
+
     def test_single_release_falls_back_to_face_proposal_when_resting_pose_collides(self):
         from manipulation_agent.executors.inside_sampling import select_inside_release
         b, held, target, _, _, _, modules = self.fixture()
@@ -832,8 +868,7 @@ class AssemblySamplingTests(unittest.TestCase):
         held.set_position_orientation(*original)
         b.steps=0;b.sampling_physics_steps=960
         b._local_operation=SimpleNamespace(start_sampling=0,start_steps=0,step_limit=600,
-            clock=lambda:10.,started=0.,route_started=None,route_wall_seconds=0.,
-            limits=SimpleNamespace(max_sampling_steps=1200,wall_seconds=300.))
+            limits=SimpleNamespace(max_sampling_steps=1200))
         with patch.dict('sys.modules',modules), patch(
                 'manipulation_agent.executors.particle_payload.restore_particle_state') as restore_particles:
             self.assertTrue(sample_assembly_inside(b,held,target,contents,open_fallback=fallback))
