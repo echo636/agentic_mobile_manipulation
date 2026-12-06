@@ -99,8 +99,10 @@ class MinimalLoopTests(unittest.TestCase):
         self.h.backend.execute_visual = expire
         result = self.h.call('act', {'primitive':'wait', 'revision':0, 'target':None}, 'expire')
         self.assertEqual(result['error']['code'], 'episode_timeout')
-        self.assertEqual((self.h.revision, self.h.backend.capture), (1, 1))
-        self.assertEqual(result['observation'], before)
+        self.assertTrue(result['error']['world_may_have_changed'])
+        self.assertEqual(self.h.revision, before['revision'] + 1)
+        self.assertEqual(self.h.backend.capture, 1)
+        self.assertNotIn('observation', result)
 
     def test_legacy_observation_tools_are_not_in_default_action_loop(self):
         for name in ('observe', 'start_observation', 'get_observation', 'cancel_observation'):
