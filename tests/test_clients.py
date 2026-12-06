@@ -310,7 +310,8 @@ wire_api = "responses"
                 self.assertNotRegex(instructions, hidden_tools)
                 catalog = {tool['name']: tool for tool in tool_specs(profile)}
                 self.assertIn('latest labeled views', instructions)
-                self.assertIn('finish tool', instructions)
+                for term in ('finish(achieved)', 'finish(blocked)', 'closed=true'):
+                    self.assertIn(term, instructions)
                 self.assertIn('closed=true', catalog['finish']['description'])
                 self.assertIn('wait_seconds', catalog['act']['inputSchema']['properties'])
                 self.assertNotIn(catalog['finish']['description'], instructions)
