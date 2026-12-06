@@ -1,4 +1,4 @@
-"""Optional deferral of early finishes while act/look budget remains (MCP proxy only).
+"""Optional deferral of unsupported requests to end an episode (MCP proxy only).
 
 Harness-side component, off by default: `mcp_server --finish-guard on`. The simulator, executor, evaluator and
 the bridge tool catalog are identical with the guard on or off; a deferred finish never reaches the bridge.
@@ -28,6 +28,26 @@ STOP_OUTCOMES = ('blocked', 'aborted')
 ATTEMPTS = 3
 INTENT_CHARS = 140
 REASON_CHARS = 400
+# These two optional arguments belong to the proxy. The physical bridge still takes only outcome and reason.
+BLOCKER_FIELDS = {
+    'observed_obstacle': 'For blocked in an unlimited episode: what did a camera view or tool result show that prevents progress?',
+    'remaining_alternatives': 'For blocked in an unlimited episode: why does that obstacle leave no workable approach to any remaining goal?',
+}
+UNBOUNDED_NOTE = ('This episode has no step limit or deadline. Robot time counts up. '
+                  'Use it to choose efficient actions while completing the task.')
+
+
+def finish_guard_catalog(catalog):
+    result = []
+    for tool in catalog:
+        if tool['name'] == 'finish':
+            schema = tool['inputSchema']
+            fields = {key: {'type': 'string', 'description': description} for key, description in BLOCKER_FIELDS.items()}
+            tool = {**tool, 'inputSchema': {**schema, 'properties': {**schema['properties'], **fields}}}
+        result.append(tool)
+    return result
+
+
 def _attempt_key(stance_epoch, arguments):
     """Same stance + same view + nearby click = the same target (not a materially different attempt)."""
     target = (arguments or {}).get('target') if isinstance(arguments, dict) else None
@@ -99,13 +119,14 @@ PRECONDITION_CODES = frozenset({
 POINT_BUCKET = 0.1   # two clicks this close (normalized image units) on the same view and stance are the same target
 
 # Counters are persisted so that a client restart (provider resume, rolling handoff, unfinished-turn nudge) keeps them.
-STATE_FIELDS = ('steps_remaining', 'deferrals', 'calls_since_blocked', 'calls_since_achieved', 'completed',
+STATE_FIELDS = ('unbounded', 'steps_remaining', 'deferrals', 'calls_since_blocked', 'calls_since_achieved', 'completed',
                 'failures_in_row', 'failed_primitives_in_row', 'history', 'failed_keys_in_row', 'stance_epoch')
 
 
 class FinishGuard:
     def __init__(self, path=None, *, state_memory=False):
         self.steps_remaining = None
+        self.unbounded = False
         self.deferrals = {}
         self.calls_since_blocked = 0
         self.calls_since_achieved = 0
@@ -160,7 +181,12 @@ class FinishGuard:
         before = self.steps_remaining
         budget = result.get('execution_budget') if isinstance(result, dict) else None
         reported = isinstance(budget, dict) and isinstance(budget.get('steps_remaining'), int)
+        if isinstance(budget, dict) and 'scope' in budget:
+            self.unbounded = budget['scope'] == 'unbounded'
+            if self.unbounded:
+                self.steps_remaining = None
         if reported:
+            self.unbounded = False
             self.steps_remaining = budget['steps_remaining']
         if name in ('act', 'look'):
             self.calls_since_blocked += 1
@@ -289,6 +315,15 @@ class FinishGuard:
         evidence_mode (v10b, --finish-evidence on): for finish(achieved) only the unresolved-records deferral is
         kept; the format/verification deferrals are left to the finish-evidence check. Without it: unchanged."""
         outcome = arguments.get('outcome') if isinstance(arguments, dict) else None
+        if outcome == 'blocked' and self.unbounded:
+            if all(isinstance(arguments.get(key), str) and arguments[key].strip() for key in BLOCKER_FIELDS):
+                return None
+            self._record('requested_blocker_evidence', arguments)
+            self._save()
+            return {'ok': False, 'closed': False, 'error': {
+                'code': 'blocked_observation_required', 'world_may_have_changed': False,
+                'message': UNBOUNDED_NOTE + ' Continue any remaining work you can do. If all remaining work is '
+                           'blocked, supply observed_obstacle and remaining_alternatives to finish(blocked).'}}
         if outcome not in THRESHOLDS or self.steps_remaining is None or self.steps_remaining < THRESHOLDS[outcome]:
             return None
         counter = 'stop' if outcome in STOP_OUTCOMES else outcome

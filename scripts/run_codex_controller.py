@@ -578,6 +578,9 @@ def main(argv=None, *, allow_client=False):
         def _switch_on(flag):
             return flag in raw_mcp_args and raw_mcp_args.index(flag) + 1 < len(raw_mcp_args) \
                 and raw_mcp_args[raw_mcp_args.index(flag) + 1] == 'on'
+        if _switch_on('--finish-guard') or '--finish-guard=on' in raw_mcp_args:
+            from manipulation_agent.tools.finish_guard import finish_guard_catalog
+            catalog = finish_guard_catalog(catalog)
         if _switch_on('--state-memory'):
             from manipulation_agent.agent.state_memory import state_memory_catalog
             catalog = state_memory_catalog(catalog, enabled=True)

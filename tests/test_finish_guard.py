@@ -36,6 +36,27 @@ class FinishGuardRuleTests(unittest.TestCase):
     def test_no_budget_seen_never_defers(self):
         self.assertIsNone(FinishGuard().deferral(ABORT))
 
+    def test_only_explicit_unbounded_blocked_claims_need_observation(self):
+        from manipulation_agent.tools.finish_guard import finish_guard_catalog
+        specs = tool_specs('minimal')
+        self.assertNotEqual(finish_guard_catalog(specs), specs)
+        original = next(s for s in specs if s['name'] == 'finish')['inputSchema']
+        guarded = next(s for s in finish_guard_catalog(specs) if s['name'] == 'finish')['inputSchema']
+        self.assertNotIn('observed_obstacle', original['properties'])
+        self.assertEqual(guarded['required'], original['required'])
+        stop = {'outcome': 'blocked', 'reason': 'time'}
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'state.json'
+            guard = FinishGuard(path)
+            guard.observe({'execution_budget': {'scope': 'execution_wall_time_excluding_initialization'}})
+            self.assertIsNone(guard.deferral(stop))
+            guard.observe({'execution_budget': {'scope': 'unbounded', 'steps_remaining': None}})
+            for outcome in ('aborted', 'achieved'):
+                self.assertIsNone(guard.deferral({'outcome': outcome, 'reason': 'test'}))
+            self.assertIsNotNone(FinishGuard(path).deferral(stop))
+            guard.observe({'execution_budget': budget(1)})
+            self.assertIsNone(FinishGuard(path).deferral(stop))
+
     def test_early_abort_is_deferred_with_own_receipts_only(self):
         guard = self.guard_after_progress()
         result = guard.deferral(ABORT)
@@ -233,11 +254,13 @@ class UnfinishedTurnNudgeTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec('mcp'), 'Requires MCP SDK')
 class MCPFinishGuardTests(unittest.IsolatedAsyncioTestCase):
-    async def serve(self, calls, **options):
+    async def serve(self, calls, *, motor=None, **options):
         from manipulation_agent.mcp_server import create_server
 
         def rpc(url, name, arguments, request_id, **kwargs):
             calls.append(name)
+            if motor is not None:
+                return motor(name, arguments)
             if name == 'finish':
                 return {'ok': True, 'closed': True, 'agent_outcome': arguments.get('outcome')}
             return completed('grasp', 399)
@@ -265,6 +288,44 @@ class MCPFinishGuardTests(unittest.IsolatedAsyncioTestCase):
         result = json.loads((await tool('finish', **ABORT))[0].text)
         self.assertEqual(result['error']['code'], 'finish_deferred_budget_remaining')
         self.assertEqual(calls, ['act'])  # the deferred finish never reached the bridge
+
+    async def test_unbounded_decline_survives_public_feedback_and_keeps_motor_available(self):
+        from mcp import types
+        from manipulation_agent.evidence_server import Feedback
+        from manipulation_agent.clients.events import successful_finish_event
+
+        calls = []
+        def motor(name, args):
+            if name == 'finish':
+                self.assertEqual(set(args), {'outcome', 'reason'})
+                return {'ok': True, 'closed': True}
+            return {'ok': True, 'initialized': True, 'execution_budget': {'scope': 'unbounded'}}
+
+        tool = await self.serve(calls, motor=motor, finish_guard=True)
+        init = json.loads((await tool('initialize'))[0].text)
+        self.assertIn('no step limit or deadline', init['episode_budget_note'])
+        stop = {'outcome': 'blocked', 'reason': 'This is taking too long.'}
+
+        async def feedback(args):
+            raw = types.CallToolResult(content=await tool('finish', **args))
+            public = Feedback('evidence').receive('finish', args, raw)
+            native = {'type': 'user', 'message': {'content': [
+                {'type': 'tool_result', 'content': [{'type': 'text', 'text': public.content[0].text}]}]}}
+            body = json.loads(public.content[0].text)
+            self.assertEqual(successful_finish_event(native), body['closed'])
+            return body
+
+        for extra in ({}, {'observed_obstacle': ' ', 'remaining_alternatives': 'I looked around'}):
+            body = await feedback({**stop, **extra})
+            self.assertFalse(body['closed'])
+            self.assertIn('Continue any remaining work', body['error']['message'])
+        await tool('look', revision=0, yaw_degrees=90)
+        self.assertEqual(calls, ['initialize', 'look'])
+        confirmed = await feedback({'outcome': 'blocked', 'reason': 'The only entrance is sealed.',
+                                    'observed_obstacle': 'Both sides of the entrance are visibly boarded up.',
+                                    'remaining_alternatives': 'Every remaining item is behind it. The other passage is a dead end.'})
+        self.assertTrue(confirmed['closed'])
+        self.assertEqual(calls, ['initialize', 'look', 'finish'])
 
     async def test_guard_deferred_reply_strips_wall_clock_keys(self):
         calls = []

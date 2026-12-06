@@ -45,7 +45,7 @@ def _startup(stage):
 _startup('proxy_import')
 from .transport.bridge import rpc
 from .runtime.deadline import tool_wait_seconds
-from .tools.finish_guard import FinishGuard
+from .tools.finish_guard import BLOCKER_FIELDS, UNBOUNDED_NOTE, FinishGuard, finish_guard_catalog
 from .agent.state_memory import StateMemory, PRIVATE_ODOMETRY_KEY, STATE_MEMORY_LABEL_KEYS, state_memory_catalog
 from .agent.place_options import place_catalog, place_instructions, prepare as place_prepare, apply_name as place_apply_name
 from .agent.place_options import load_memory as place_load_memory, save_memory as place_save_memory
@@ -578,6 +578,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         guard_args = (observe_args if isinstance(observe_args, dict) and isinstance(result, dict)
                                       and result.get('ok') else arguments)
                         guard.observe(result, name, guard_args)
+                        if name == 'initialize' and guard.unbounded and result.get('initialized'):
+                            result['episode_budget_note'] = UNBOUNDED_NOTE
                     if evidence is not None and name in ('initialize', 'act', 'look') and isinstance(result, dict):
                         note = evidence.observe(name, result, observe_args if isinstance(observe_args, dict) else None)
                         if note:
@@ -739,7 +741,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                 # guard then keeps only its unresolved-records deferral for achieved (blocked/aborted unchanged).
                 deferred = (guard.deferral(arguments, evidence_mode=evidence is not None)
                             if guard is not None else None)
-                if (deferred is not None and stance is not None and stance.active
+                if (deferred is not None and deferred['error']['code'] == 'finish_deferred_budget_remaining'
+                        and stance is not None and stance.active
                         and isinstance(arguments, dict) and arguments.get('outcome') in ('blocked', 'aborted')):
                     # v12: the finish guard says the same thing as the stance-repeat advisory (no "keep trying here").
                     receipts = deferred['error']['message'].split('\n', 1)
@@ -748,6 +751,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         + ('\n' + receipts[1] if len(receipts) > 1 else ''))
                 if deferred is not None:
                     return [types.TextContent(type='text', text=json.dumps(without_wall_clock(deferred), ensure_ascii=False))]
+                if guard is not None:
+                    arguments = {k: v for k, v in arguments.items() if k not in BLOCKER_FIELDS}
                 if evidence is not None:
                     def fetch_image(ref):
                         return fetch(url.rstrip('/') + '/image/' + quote(ref, safe=''))
@@ -769,6 +774,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
 
     if two_step_select:
         catalog = two_step_catalog(catalog)
+    if guard is not None:
+        catalog = finish_guard_catalog(catalog)
     catalog = state_memory_catalog(catalog, enabled=state_memory)
     catalog = place_catalog(catalog, names=place_names, ret=place_return)
     catalog = vista_catalog(catalog, visual_memory=vista_visual_memory, notes=vista_notes)
@@ -1046,7 +1053,7 @@ def main():
     parser.add_argument('--host', type=loopback_host, default='127.0.0.1')
     parser.add_argument('--port', type=int, default=29431)
     parser.add_argument('--finish-guard', choices=('off', 'on'), default='off',
-                        help='harness option: defer early finishes while act/look budget remains')
+                        help='harness option: check early finishes using the configured episode budget')
     parser.add_argument('--guard-state', default=None, help='finish-guard state file kept across client restarts')
     parser.add_argument('--click-echo', choices=('off', 'on'), default='off',
                         help='harness option: attach enlarged crop around selected pixel on act calls')
