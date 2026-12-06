@@ -247,9 +247,13 @@ class UnfinishedTurnNudgeTests(unittest.TestCase):
         events = [call('act'), call('look'), call('task_notes'), call('finish'), call('act', 'item.started')]
         self.assertEqual(self.controller.segment_robot_calls(events), 2)
 
-    def test_default_is_off(self):
-        import inspect
-        self.assertIn("'--unfinished-turn-nudges', type=int, default=0", inspect.getsource(self.controller.main))
+    def test_unfinished_turn_default_follows_the_selected_guard_and_respects_overrides(self):
+        resolve = self.controller.unfinished_turn_limit
+        self.assertEqual(resolve(None, finish_guard=False), 0)
+        self.assertEqual(resolve(None, finish_guard=True), 1)
+        self.assertEqual(resolve(0, finish_guard=True), 0)
+        self.assertEqual(resolve(3, finish_guard=False), 3)
+
 
 
 @unittest.skipUnless(importlib.util.find_spec('mcp'), 'Requires MCP SDK')

@@ -58,13 +58,13 @@ def rate_limit_error(events):
             or 'stream disconnected before completion' in message)
 
 
-# Harness option (--unfinished-turn-nudges, default 0 = off): a turn that completed normally without an accepted
+# When enabled (explicitly or by --finish-guard): a turn that completed normally without an accepted
 # finish is continued in the same thread with a neutral reminder. Counterpart of tools/finish_guard.py: after a
 # deferred finish the model may simply end its turn, which exits the client and leaves the episode open.
 NUDGE_PROMPT = ('The episode is still open: your previous turn ended without an accepted finish call, and the '
                 'simulator is waiting for your next tool call. Continue the instruction from the current state with '
-                'tool calls. Call finish only when the whole instruction is done, or when an obstacle persists after '
-                'materially different attempts.')
+                'tool calls. Use finish(achieved) when the task is complete, or finish(blocked) when an observed '
+                'obstacle prevents all remaining work.')
 
 
 def _receipt_dicts_in_event(event):
@@ -149,6 +149,13 @@ def turn_completed_without_error(events):
     terminal = next((event for event in reversed(events)
                      if event.get('type') in {'error', 'turn.failed', 'turn.completed'}), None)
     return terminal is not None and terminal.get('type') == 'turn.completed'
+
+
+def unfinished_turn_limit(explicit_limit, *, finish_guard):
+    """The guarded episode contract includes one same-session continuation per no-progress streak."""
+    if explicit_limit is not None:
+        return explicit_limit
+    return 1 if finish_guard else 0
 
 
 def unfinished_turn_nudge(events, *, returncode, finish_received, timed_out, nudges, max_nudges):
@@ -297,9 +304,9 @@ def main(argv=None, *, allow_client=False):
     p.add_argument('--rate-limit-resumes', '--provider-error-resumes', type=int, default=None,
                    help='Same-session transient provider recovery count; -1 is unbounded (default for unbounded Codex episodes)')
     p.add_argument('--resume-backoff-seconds', type=int, default=90)
-    p.add_argument('--unfinished-turn-nudges', type=int, default=0,
-                   help='Harness option, Codex only: continue a normally completed turn that left the episode open; '
-                        'the value bounds consecutive reminders that produce no act/look call (0 disables)')
+    p.add_argument('--unfinished-turn-nudges', type=int,
+                   help='Continue an open Codex, Claude or Agy session after an ordinary text ending. Limits '
+                        'consecutive reminders without an act/look call (default 1 with --finish-guard on, else 0).')
     p.add_argument('--permanent-route-forks', type=int, default=0,
                    help='Opt-in native-history forks for an unavailable sticky route; retains the same live robot episode')
     p.add_argument('--rgb-reference-review', action='store_true', help='Enable the episode RGB comparison tool parameter.')
@@ -554,6 +561,7 @@ def main(argv=None, *, allow_client=False):
                          scheduling_mode=args.scheduling_mode,
                          planning_mode=args.planning_mode)
     raw_mcp_args = json.loads(args.mcp_args_json)
+    finish_guard_enabled = False
     if isinstance(raw_mcp_args, list) and (
         'manipulation_agent.mcp_server' in raw_mcp_args
         or any(str(item).endswith('mcp_server.py') for item in raw_mcp_args)
@@ -578,7 +586,8 @@ def main(argv=None, *, allow_client=False):
         def _switch_on(flag):
             return flag in raw_mcp_args and raw_mcp_args.index(flag) + 1 < len(raw_mcp_args) \
                 and raw_mcp_args[raw_mcp_args.index(flag) + 1] == 'on'
-        if _switch_on('--finish-guard') or '--finish-guard=on' in raw_mcp_args:
+        finish_guard_enabled = _switch_on('--finish-guard') or '--finish-guard=on' in raw_mcp_args
+        if finish_guard_enabled:
             from manipulation_agent.tools.finish_guard import finish_guard_catalog
             catalog = finish_guard_catalog(catalog)
         if _switch_on('--state-memory'):
@@ -859,6 +868,7 @@ def main(argv=None, *, allow_client=False):
         max_permanent_route_forks=args.permanent_route_forks,
         backoff_seconds=args.resume_backoff_seconds, gateway=args.model_provider_gateway,
         scope='Same live MCP episode; transient same-thread resumes and explicitly enabled native-history route forks')
+    args.unfinished_turn_nudges = unfinished_turn_limit(args.unfinished_turn_nudges, finish_guard=finish_guard_enabled)
     metadata['unfinished_turn_nudges'] = args.unfinished_turn_nudges
     metadata['autonomy_instruction'] = args.autonomy_instruction
     metadata['scheduling_mode'] = args.scheduling_mode
