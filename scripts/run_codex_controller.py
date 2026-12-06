@@ -1084,7 +1084,8 @@ def main(argv=None, *, allow_client=False):
     logical_complete = closed and not metadata.get('timeout') and (process.returncode == 0 or process.finish_received)
     metadata.update(status="passed" if logical_complete else "failed", exit_code=process.returncode,
                     client_cleanup_reason=process.cleanup_reason,
-                    client_cleanup_status='forced_after_finish' if process.cleanup_reason else 'normal_exit',
+                    client_cleanup_status=('robot_mcp_unavailable' if process.cleanup_reason == 'robot_mcp_unavailable'
+                                           else 'forced_after_finish' if process.cleanup_reason else 'normal_exit'),
                     duration_seconds=process.duration_seconds, finished_at=now(),
                     task_success=None, formal_finish_observed=closed, tools_called=calls,
                     validation_note="Client exit alone does not prove task success; join with simulator run.json")

@@ -3,11 +3,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from manipulation_agent.clients import ClientConfig, get_adapter
+from manipulation_agent.clients.base import run_process
+from manipulation_agent.clients.types import PreparedProject
 from manipulation_agent.clients.events import parse_events, successful_finish_event, write_derived_events
 from manipulation_agent.reporting.efficiency_table import token_usage
 from manipulation_agent.reporting.transcript import build_transcript
@@ -51,12 +54,38 @@ class ClaudeAndAgyAdapterTests(unittest.TestCase):
             self.assertEqual(prepared.argv[prepared.argv.index("--effort") + 1], "low")
             mcp_cfg = json.loads((prepared.cwd / "mcp.json").read_text())
             self.assertEqual(set(mcp_cfg["mcpServers"]), {"manipulation"})
+            self.assertTrue(mcp_cfg["mcpServers"]["manipulation"]["alwaysLoad"])
+            self.assertEqual(prepared.env_overlay["MCP_CONNECTION_NONBLOCKING"], "0")
+            self.assertGreater(int(prepared.env_overlay["MCP_TIMEOUT"]), 39000)
 
             sid = "cfc32785-deed-4625-b3d3-bc792fbf81fc"
             resumed = adapter.prepare_resume(prepared, sid, "Continue episode.")
             self.assertEqual(resumed.argv[-2:], ["--resume", sid])
             self.assertEqual(resumed.stdin, "Continue episode.")
             self.assertEqual(resumed.cwd, prepared.cwd)
+            self.assertEqual(resumed.env_overlay, prepared.env_overlay)
+
+    def test_claude_reconnects_empty_robot_catalog_before_accepting_a_turn(self):
+        program = """
+import json
+from pathlib import Path
+p=Path('launch_count')
+n=int(p.read_text()) if p.exists() else 0
+p.write_text(str(n+1))
+state=['pending','failed','connected'][n]
+print(json.dumps({'type':'system','subtype':'init','tools':['mcp__manipulation__act'] if n==2 else [],
+                  'mcp_servers':[{'name':'manipulation','status':state}]}))
+print(json.dumps({'type':'result','is_error':False,'subtype':'success','stop_reason':'end_turn'}))
+"""
+        with tempfile.TemporaryDirectory() as folder, patch('manipulation_agent.clients.base.BWRAP_RETRY_WAIT_SECONDS', 0):
+            root = Path(folder)
+            project = PreparedProject([sys.executable, '-c', program], root, 'Act.')
+            result = run_process(project, root, 10, event_client='claude')
+            self.assertEqual(result.returncode, 0)
+            self.assertIsNone(result.cleanup_reason)
+            self.assertEqual((root / 'launch_count').read_text(), '3')
+            for index in [1, 2]:
+                self.assertTrue((root / f'robot_mcp_start_{index}.jsonl').is_file())
 
     def test_isolated_claude_actor_keeps_advisor_secret_out_of_mcp_file(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {

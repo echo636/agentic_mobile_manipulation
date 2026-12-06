@@ -55,22 +55,22 @@ def run_process(project: PreparedProject, output: Path, timeout: float | None,
                 on_start: Callable[[int], None] | None = None, *,
                 event_client: str = 'codex', finish_exit_grace: float = 5.0,
                 max_robot_calls: int = 0, cancel=None) -> ClientRunResult:
-    """v12/rc3-h5 (facility, all methods): retry the client start on transient 0-event start failures.
-
-    Only a start failure with an empty model event stream and a transient bwrap mount or MCP handshake/init
-    error is retried (up to BWRAP_RETRY_ATTEMPTS - 1 retries with backoff); the failed stderr is kept as
-    client.stderr.bwrap_attempt<k>.log and each retry is listed in bwrap_retries.json. Nothing reached the
-    model, so the episode is unchanged from its point of view.
-    """
+    """Retry a failed client start against the same episode. Keep failed-start evidence."""
     retries = []
     for attempt in range(1, BWRAP_RETRY_ATTEMPTS + 1):
         result = _run_process_once(project, output, timeout, on_start, event_client=event_client,
                                    finish_exit_grace=finish_exit_grace, max_robot_calls=max_robot_calls, cancel=cancel)
-        reason = _transient_start_failure(output, result.returncode)
+        reason = (result.cleanup_reason if result.cleanup_reason == 'robot_mcp_unavailable'
+                  else _transient_start_failure(output, result.returncode))
+        if reason == 'robot_mcp_unavailable' and parse_events(output / 'model_events.jsonl', 'claude').tools_called:
+            # A tool request may already have run if the background connection became ready.
+            break
         if attempt == BWRAP_RETRY_ATTEMPTS or not reason:
             break
         kept = output / f'client.stderr.bwrap_attempt{attempt}.log'
         (output / 'client.stderr.log').replace(kept)
+        if reason == 'robot_mcp_unavailable':
+            (output / 'model_events.jsonl').replace(output / f'robot_mcp_start_{attempt}.jsonl')
         retries.append({'attempt': attempt, 'reason': reason, 'returncode': result.returncode,
                         'stderr': kept.name, 'at_unix': time.time()})
         (output / 'bwrap_retries.json').write_text(json.dumps(retries, indent=1) + '\n')
@@ -87,6 +87,7 @@ def _run_process_once(project: PreparedProject, output: Path, timeout: float | N
     finish_at = finish_monotonic = None
     handoff_at = None
     robot_calls_seen = 0
+    awaiting_claude_catalog = event_client == 'claude'
     cleanup_reason = None
     kwargs = {"start_new_session": True, "text": True}
     if project.cwd is not None:
@@ -117,6 +118,18 @@ def _run_process_once(project: PreparedProject, output: Path, timeout: float | N
                         if not line or not line.endswith(b'\n'):
                             stream.seek(offset)
                             break
+                        if awaiting_claude_catalog and b'mcp_servers' in line:
+                            try:
+                                init = json.loads(line)
+                            except (ValueError, UnicodeError):
+                                init = {}
+                            if init.get('type') == 'system' and init.get('subtype') == 'init':
+                                awaiting_claude_catalog = False
+                                if (init.get('tools') == [] and any(server.get('name') == 'manipulation'
+                                        and server.get('status') in ('pending', 'failed')
+                                        for server in init.get('mcp_servers', []) if isinstance(server, dict))):
+                                    cleanup_reason = 'robot_mcp_unavailable'
+                                    break
                         if max_robot_calls > 0 and (b'"act"' in line or b'"look"' in line):
                             try:
                                 is_robot = completed_robot_action_event(json.loads(line))
@@ -164,6 +177,9 @@ def _run_process_once(project: PreparedProject, output: Path, timeout: float | N
                         if receipt:
                             finish_at, finish_monotonic = time.time(), time.monotonic()
                             break
+                if cleanup_reason == 'robot_mcp_unavailable':
+                    finished = time.time()
+                    break
                 if cancel is not None and cancel.is_set():
                     finished = time.time()
                     cleanup_reason = 'advisor_request_cancelled'
@@ -197,7 +213,8 @@ def _run_process_once(project: PreparedProject, output: Path, timeout: float | N
                 except ProcessLookupError:
                     pass
                 process.wait(timeout=20)
-    return ClientRunResult(process.returncode, timed_out, finished,
+    code = 1 if cleanup_reason == 'robot_mcp_unavailable' else process.returncode
+    return ClientRunResult(code, timed_out, finished,
                            time.monotonic() - started, process.pid,
                            finish_received=finish_at is not None, cleanup_reason=cleanup_reason)
 

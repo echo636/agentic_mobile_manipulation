@@ -53,7 +53,7 @@ class ClaudeAdapter(ClientAdapter):
         workspace = (config.output / "claude_project").resolve()
         workspace.mkdir()
         mcp_server_spec = {
-            "type": "stdio", "command": config.mcp_command, "args": config.mcp_args,
+            "type": "stdio", "command": config.mcp_command, "args": config.mcp_args, "alwaysLoad": True,
         }
         # Claude Code expands these references at launch. Never persist a provider key.
         names = set(config.mcp_env_vars) | {"PYTHONPATH"}
@@ -95,7 +95,14 @@ class ClaudeAdapter(ClientAdapter):
             effort = "max" if config.reasoning_effort in {"xhigh", "max", "ultra"} else config.reasoning_effort
             command += ["--effort", effort]
 
-        env = {"ENABLE_TOOL_SEARCH": "false", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+        # The robot MCP is the only actuator. Claude snapshots its tools on each
+        # fresh or resumed CLI start; a cold Python import can take over 30 s.
+        start_wait_ms = "120000"
+        env = {
+            "ENABLE_TOOL_SEARCH": "false", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "MCP_CONNECTION_NONBLOCKING": "0", "MCP_CONNECT_TIMEOUT_MS": start_wait_ms,
+            "MCP_TIMEOUT": start_wait_ms, "CLAUDE_CODE_MCP_STARTUP_WAIT_MS": start_wait_ms,
+        }
         storage = None
         if config.isolate_client_storage:
             if not os.environ.get("ANTHROPIC_API_KEY"):
