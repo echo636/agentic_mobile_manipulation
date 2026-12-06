@@ -96,6 +96,7 @@ class RC5AsyncPlanner(RGBBridgeFixture):
         import os
         from manipulation_agent.clients.claude import ClaudeAdapter
         from manipulation_agent.clients.types import ClientCapability
+        from manipulation_agent.contracts import ACTOR_FINISH_CRITERIA
 
         script = Path(__file__).resolve().parents[1] / 'scripts/run_codex_controller.py'
         spec = spec_from_file_location('joined_controller', script)
@@ -122,6 +123,9 @@ class RC5AsyncPlanner(RGBBridgeFixture):
                     controller.main([*common, '--output', str(out), *extra], allow_client=True)
                 data = json.loads((out / 'mcp_preflight.json').read_text())
                 self.assertEqual(data['status'], 'passed')
+                prompt = (out / 'claude_project/policy_instructions.md').read_text()
+                self.assertIn(ACTOR_FINISH_CRITERIA, prompt)
+                self.assertNotIn('blocked or aborted', prompt)
                 schemas.append(set(data['tool_names']))
         self.assertTrue({'visual_history','inspect_views','inspect_target','read_notes'} <= schemas[0])
         self.assertEqual(schemas[1] - schemas[0], {'update_plan', 'plan_task'})

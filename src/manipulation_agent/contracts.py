@@ -56,8 +56,10 @@ NULL_STRING = {"type": ["string", "null"]}
 
 
 ACTOR_FINISH_CRITERIA = (
-    "Use finish(achieved) when observations support all requested results. If work remains, pursue a feasible next step. "
-    "Use blocked when an observed obstacle prevents all remaining work; give the reason. "
+    "Use finish(achieved) when observations support all requested results, including quantities, locations and states. "
+    "While work remains, take a feasible next step. If a target is missing, explore a different place or pursue another goal. "
+    "Use finish(blocked) only when an observed obstacle prevents all remaining work. "
+    "Explain what you tried and why you cannot continue. "
 )
 FINISH_ACK = "Wait for closed=true before the final message."
 FINISH_INSTRUCTION = ACTOR_FINISH_CRITERIA + "Use aborted for a user stop or a runtime interruption. " + FINISH_ACK

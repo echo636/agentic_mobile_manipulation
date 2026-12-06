@@ -18,4 +18,4 @@ After each action, inspect returned RGB and feedback. Confirm the intended objec
 
 Before cooking, plan the method and its required inputs, such as liquid for boiling; heating longer cannot replace a missing prerequisite. Check each ingredient's required state separately: one component changing appearance does not establish that the whole mixture is cooked.
 
-Before `finish`, reconcile the instruction's quantities, destinations, relations and final device states with the latest relevant evidence. Continue unresolved work when possible. Report achieved only when all required results are supported; otherwise state what remains. Receive `closed=true` before final text.
+Before claiming completion, check the requested quantities, destinations, relations and final device states against the latest relevant observations.

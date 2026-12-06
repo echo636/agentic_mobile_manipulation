@@ -1,6 +1,7 @@
 """RGB model instructions and a Responses loop that attaches actual image pixels."""
 import time
 from concurrent.futures import ThreadPoolExecutor
+from ..contracts import ACTOR_FINISH_CRITERIA, FINISH_ACK
 from .policies import ResponsesPolicy
 from .agent_loop import LoopConfig, VisualToolLoop
 
@@ -9,8 +10,7 @@ Start with initialize({}) and inspect the front, back, left and right views. Cho
 For act, use the current revision and target={image_ref: current image reference, point: [x,y]}. Coordinates run from 0 to 1, left to right and top to bottom. Select a visible part of the intended object. Use navigate_to for travel and exploration.
 Inspect the returned images and feedback after each action. A failed action may still have moved or released something; reselect from the new images before trying again.
 Use wait to let cooking or other timed processes progress. release and wait take target=null; leave unused optional arguments null.
-Before finishing, check the requested objects, quantities, locations and states. Use the finish tool with achieved, blocked or aborted and a brief reason, then wait for closed=true.
-'''
+''' + ACTOR_FINISH_CRITERIA + FINISH_ACK + '\n'
 BASIC_SKILL_INSTRUCTION = '''
 After initialize, read visual-manipulation/SKILL.md through list_skills/read_skill. Read visual-exploration, pick-and-place and failure-recovery as needed, and visual-manipulation/references/material-actions.md before cutting or transferring material. Reread a resource only if it is no longer in context.
 '''
@@ -49,11 +49,9 @@ Planning workflow for this episode: after initialize and before your first act, 
 '''
 
 # Harness option, off by default (system_prompt(autonomy=True), controller --autonomy-instruction on).
-# Operating facts only: who reads the messages, what ending a turn does, and when a stop outcome applies.
-# The first sentence and the blocked rule come from the frozen experiment line's prompt
-# (terra_direct_mcp_20261104 MINIMAL_PROMPT); the rewritten prompt above no longer states them.
+# Additional operating facts about user availability and ending a client turn.
 AUTONOMY_INSTRUCTION = '''
-Work autonomously through the whole instruction in this episode; nobody reads your messages or replies until you finish. Ending a turn without an accepted finish call only pauses the robot, so keep calling tools instead of reporting progress. Use finish(outcome=blocked) or finish(outcome=aborted) only for a concrete obstacle that persists after materially different attempts, or when no act/look steps remain; work that merely remains to be done is not a reason to stop.
+Work autonomously through the whole instruction. In this episode nobody reads your messages or replies until you finish. Ending a turn without an accepted finish call pauses the robot. Keep using tools to carry out the next step.
 '''
 
 STATE_MEMORY_INSTRUCTION = '''
