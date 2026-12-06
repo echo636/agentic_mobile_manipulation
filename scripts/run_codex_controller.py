@@ -41,8 +41,7 @@ CLIENT_TIMEOUT_MARGIN_SECONDS = 300
 
 def rate_limit_error(events):
     """Resume only after the latest terminal provider failure is transient."""
-    terminal = next((event for event in reversed(events)
-                     if event.get('type') in {'error', 'turn.failed', 'turn.completed'}), None)
+    terminal = last_turn_outcome(events)
     if terminal is None or terminal.get('type') != 'turn.failed':
         return False
     message = str(terminal.get('message') or terminal.get('error') or '')
@@ -58,7 +57,7 @@ def rate_limit_error(events):
             or 'stream disconnected before completion' in message)
 
 
-# When enabled (explicitly or by --finish-guard): a turn that completed normally without an accepted
+# A turn that completed normally without an accepted
 # finish is continued in the same thread with a neutral reminder. Counterpart of tools/finish_guard.py: after a
 # deferred finish the model may simply end its turn, which exits the client and leaves the episode open.
 NUDGE_PROMPT = ('The episode is still open: your previous turn ended without an accepted finish call, and the '
@@ -145,17 +144,11 @@ def rolling_handoff_due(events, *, returncode, finish_received, timed_out, rolli
     return returncode == 0 and (step_hit or saw_rolling_handoff_checkpoint(events))
 
 
-def turn_completed_without_error(events):
-    terminal = next((event for event in reversed(events)
-                     if event.get('type') in {'error', 'turn.failed', 'turn.completed'}), None)
-    return terminal is not None and terminal.get('type') == 'turn.completed'
-
-
-def unfinished_turn_limit(explicit_limit, *, finish_guard):
-    """The guarded episode contract includes one same-session continuation per no-progress streak."""
-    if explicit_limit is not None:
-        return explicit_limit
-    return 1 if finish_guard else 0
+def last_turn_outcome(events):
+    """Partial usage totals can follow a failed or truncated stream; only count real terminal events."""
+    return next((event for event in reversed(events)
+                 if event.get('type') in {'error', 'turn.failed', 'turn.completed'}
+                 and not (event.get('source') or '').endswith('_partial')), None)
 
 
 def unfinished_turn_nudge(events, *, returncode, finish_received, timed_out, nudges, max_nudges):
@@ -163,8 +156,8 @@ def unfinished_turn_nudge(events, *, returncode, finish_received, timed_out, nud
 
     `nudges` counts consecutive reminders whose resumed segment made no act/look call.
     """
-    return (max_nudges > 0 and returncode == 0 and not finish_received and not timed_out
-            and nudges < max_nudges and turn_completed_without_error(events))
+    return (returncode == 0 and not finish_received and not timed_out
+            and (max_nudges == -1 or nudges < max_nudges) and (last_turn_outcome(events) or {}).get('type') == 'turn.completed')
 
 
 def codex_thread_id(events):
@@ -192,8 +185,7 @@ def session_thread_id(events, client: str):
 
 def provider_recovery_mode(events, *, resumes, forks, max_resumes, max_forks):
     """Only the observed unavailable sticky route may fork; auth failures cannot."""
-    terminal = next((event for event in reversed(events)
-                     if event.get('type') in {'error', 'turn.failed', 'turn.completed'}), None)
+    terminal = last_turn_outcome(events)
     if not terminal or terminal.get('type') != 'turn.failed':
         return None
     message = str(terminal.get('message') or terminal.get('error') or '')
@@ -304,9 +296,9 @@ def main(argv=None, *, allow_client=False):
     p.add_argument('--rate-limit-resumes', '--provider-error-resumes', type=int, default=None,
                    help='Same-session transient provider recovery count; -1 is unbounded (default for unbounded Codex episodes)')
     p.add_argument('--resume-backoff-seconds', type=int, default=90)
-    p.add_argument('--unfinished-turn-nudges', type=int,
+    p.add_argument('--unfinished-turn-nudges', type=int, default=-1,
                    help='Continue an open Codex, Claude or Agy session after an ordinary text ending. Limits '
-                        'consecutive reminders without an act/look call (default 1 with --finish-guard on, else 0).')
+                        'consecutive reminders without an act/look call (-1 continues until finish, the default; 0 disables).')
     p.add_argument('--permanent-route-forks', type=int, default=0,
                    help='Opt-in native-history forks for an unavailable sticky route; retains the same live robot episode')
     p.add_argument('--rgb-reference-review', action='store_true', help='Enable the episode RGB comparison tool parameter.')
@@ -425,6 +417,8 @@ def main(argv=None, *, allow_client=False):
     deadline=(EpisodeDeadline() if args.execution_clock_command_json is not None else
               EpisodeDeadline(args.deadline_unix) if args.deadline_unix is not None else EpisodeDeadline.from_env())
     if args.timeout<0:p.error('--timeout must be nonnegative')
+    if args.unfinished_turn_nudges < -1:
+        p.error('--unfinished-turn-nudges must be -1 or nonnegative')
     subagent_dag = bool(args.planner_model and not args.actor_dag)
     if args.work_boundary_handoff is None:
         args.work_boundary_handoff = subagent_dag and client == 'codex'
@@ -561,7 +555,6 @@ def main(argv=None, *, allow_client=False):
                          scheduling_mode=args.scheduling_mode,
                          planning_mode=args.planning_mode)
     raw_mcp_args = json.loads(args.mcp_args_json)
-    finish_guard_enabled = False
     if isinstance(raw_mcp_args, list) and (
         'manipulation_agent.mcp_server' in raw_mcp_args
         or any(str(item).endswith('mcp_server.py') for item in raw_mcp_args)
@@ -586,8 +579,7 @@ def main(argv=None, *, allow_client=False):
         def _switch_on(flag):
             return flag in raw_mcp_args and raw_mcp_args.index(flag) + 1 < len(raw_mcp_args) \
                 and raw_mcp_args[raw_mcp_args.index(flag) + 1] == 'on'
-        finish_guard_enabled = _switch_on('--finish-guard') or '--finish-guard=on' in raw_mcp_args
-        if finish_guard_enabled:
+        if _switch_on('--finish-guard') or '--finish-guard=on' in raw_mcp_args:
             from manipulation_agent.tools.finish_guard import finish_guard_catalog
             catalog = finish_guard_catalog(catalog)
         if _switch_on('--state-memory'):
@@ -868,7 +860,6 @@ def main(argv=None, *, allow_client=False):
         max_permanent_route_forks=args.permanent_route_forks,
         backoff_seconds=args.resume_backoff_seconds, gateway=args.model_provider_gateway,
         scope='Same live MCP episode; transient same-thread resumes and explicitly enabled native-history route forks')
-    args.unfinished_turn_nudges = unfinished_turn_limit(args.unfinished_turn_nudges, finish_guard=finish_guard_enabled)
     metadata['unfinished_turn_nudges'] = args.unfinished_turn_nudges
     metadata['autonomy_instruction'] = args.autonomy_instruction
     metadata['scheduling_mode'] = args.scheduling_mode
@@ -932,6 +923,7 @@ def main(argv=None, *, allow_client=False):
                           max_robot_calls=hard_robot_cap)
     raw_events=args.output/'model_events.jsonl'
     first_parsed=adapter.parse(raw_events)
+    process.finish_received = process.finish_received or first_parsed.formal_finish_observed
     thread_id=session_thread_id(first_parsed.raw_events, client)
     segment_events=first_parsed.compat
     if episode_memory is not None:
@@ -954,13 +946,7 @@ def main(argv=None, *, allow_client=False):
         if mode is None and client in {'codex', 'claude', 'agy'} and unfinished_turn_nudge(
                 segment_events, returncode=process.returncode, finish_received=process.finish_received,
                 timed_out=process.timed_out, nudges=nudge_count, max_nudges=args.unfinished_turn_nudges):
-            # If the current thread is already near the rolling step cap (>=75%), upgrade a same-thread
-            # nudge into a clean rolling handoff so restarting the proxy never lets one session bloat past the cap.
-            if (args.rolling_handoff_steps > 0 and handoff_count < 40
-                    and thread_robot_calls >= max(1, (args.rolling_handoff_steps * 3) // 4)):
-                mode = 'handoff'
-            else:
-                mode = 'nudge'
+            mode = 'nudge'
         if args.work_boundary_handoff and process.cleanup_reason == 'dag_work_handoff':
             mode = 'work_handoff'
         backoff = 0 if mode in {'nudge', 'handoff', 'work_handoff'} else args.resume_backoff_seconds
@@ -1047,7 +1033,7 @@ def main(argv=None, *, allow_client=False):
         process.returncode=resumed.returncode
         process.timed_out=process.timed_out or resumed.timed_out
         process.policy_finished_at_unix=resumed.policy_finished_at_unix
-        process.finish_received=resumed.finish_received
+        process.finish_received=resumed.finish_received or seg_parsed.formal_finish_observed
         process.cleanup_reason=resumed.cleanup_reason
         process.duration_seconds=time.monotonic()-policy_started_monotonic
         seg_calls_now = segment_robot_calls(segment_events)

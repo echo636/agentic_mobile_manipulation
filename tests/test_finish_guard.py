@@ -234,7 +234,7 @@ class UnfinishedTurnNudgeTests(unittest.TestCase):
         done = [{'type': 'turn.started'}, {'type': 'turn.completed'}]
         state = dict(returncode=0, finish_received=False, timed_out=False, nudges=0, max_nudges=2)
         self.assertTrue(nudge(done, **state))
-        self.assertFalse(nudge(done, **{**state, 'max_nudges': 0}))  # default: off
+        self.assertFalse(nudge(done, **{**state, 'max_nudges': 0}))  # explicit historical baseline
         self.assertFalse(nudge(done, **{**state, 'finish_received': True}))
         self.assertFalse(nudge(done, **{**state, 'timed_out': True}))
         self.assertFalse(nudge(done, **{**state, 'returncode': 1}))
@@ -247,12 +247,22 @@ class UnfinishedTurnNudgeTests(unittest.TestCase):
         events = [call('act'), call('look'), call('task_notes'), call('finish'), call('act', 'item.started')]
         self.assertEqual(self.controller.segment_robot_calls(events), 2)
 
-    def test_unfinished_turn_default_follows_the_selected_guard_and_respects_overrides(self):
-        resolve = self.controller.unfinished_turn_limit
-        self.assertEqual(resolve(None, finish_guard=False), 0)
-        self.assertEqual(resolve(None, finish_guard=True), 1)
-        self.assertEqual(resolve(0, finish_guard=True), 0)
-        self.assertEqual(resolve(3, finish_guard=False), 3)
+    def test_unbounded_continuation_after_repeated_claude_text_results(self):
+        from manipulation_agent.clients.events import parse_events
+        message = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'Working on it.'}],
+                                                    'usage': {'output_tokens': 3}}}
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'events.jsonl'
+            for ending, eligible in (({'type': 'result', 'subtype': 'success', 'is_error': False}, True),
+                                     ({'type': 'result', 'is_error': True, 'result': 'unavailable'}, False),
+                                     (None, False)):
+                records = [message, ending] if ending else [message]
+                path.write_text(''.join(json.dumps(event) + '\n' for event in records))
+                events = parse_events(path, 'claude').compat
+                for count in (0, 1, 6):
+                    self.assertEqual(self.controller.unfinished_turn_nudge(events, returncode=0, timed_out=False,
+                                     finish_received=False, nudges=count, max_nudges=-1), eligible)
+
 
 
 

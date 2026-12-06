@@ -425,6 +425,8 @@ def parse_events(path: Path, client: str) -> ParsedEvents:
                     claude_pending_turn_usages.clear()
                     emit("usage", line_no, at, usage=u)
                     compat.append({"type": "turn.completed", "at": at, "source": "claude_adapter", "usage": u})
+                elif data.get("subtype") == "success" and not data.get("is_error"):
+                    compat.append({"type": "turn.completed", "at": at, "source": "claude_adapter"})
                 if data.get("is_error"):
                     err_msg = data.get("result") or data.get("error") or "claude_result_error"
                     emit("client_error", line_no, at, error=err_msg)
@@ -490,6 +492,8 @@ def parse_events(path: Path, client: str) -> ParsedEvents:
                     agy_pending_step_usages.clear()
                     emit("usage", line_no, at, usage=u)
                     compat.append({"type": "turn.completed", "at": at, "source": "agy_adapter", "usage": u})
+                elif str(res.get("status") or "").upper() == "SUCCESS":
+                    compat.append({"type": "turn.completed", "at": at, "source": "agy_adapter"})
                 status = str(res.get("status") or "").upper()
                 if status and status != "SUCCESS":
                     err_msg = res.get("error") or res.get("response") or f"agy_status_{status}"
