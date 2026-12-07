@@ -916,7 +916,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         """Select one walkable destination and call OmniGibson's native pathfinder."""
         import cv2
         import numpy as np
-        from .compat.native_astar import endpoint_route, sync_added_fixture_map, sync_open_door_map
+        from .compat.native_astar import endpoint_route, nearby_floor_cells, sync_added_fixture_map, sync_open_door_map
         opened_doors = sync_open_door_map(self)
         added_fixtures = sync_added_fixture_map(self)
         trav=self.env.scene.trav_map
@@ -977,22 +977,26 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             if walkable and fc_items and bool(FC.blocked(hint.cpu().numpy()[None],fc_items,fc_tiers()[0][1])[0]):
                 walkable=False;clearance['floor_click_inside_clearance']=True
             if not walkable:
-                # A floor spot under a chair or beside a wall is a real place the
-                # base cannot occupy. Go to the closest connected walkable cell
-                # and report the move as incomplete. A walkable click in another,
-                # disconnected region is still refused by the pathfinder below.
-                points=trav.map_to_world(self.torch.as_tensor(cells,dtype=start.dtype)+.5)
-                distances=self.torch.linalg.norm(points-hint,dim=1)
-                for tier,grow in fc_tiers():
-                    ok=self.torch.as_tensor(FC.candidate_mask(points.cpu().numpy(),fc_items,grow))
-                    if bool(ok.any()) and float(distances[ok].min())<=self.local_limits.floor_click_snap_m:
+                radius = self.local_limits.floor_click_snap_m
+                nearby = nearby_floor_cells(occupancy, source, clicked, radius / trav.map_resolution)
+                points = trav.map_to_world(self.torch.as_tensor(nearby, dtype=start.dtype) + .5)
+                distances = self.torch.linalg.norm(points - hint, dim=1)
+                eligible = distances <= radius
+                rooms = fine_room_of_points(self.env.scene, self.torch.cat((hint[None], points)), floor)
+                if rooms is not None and rooms[0] > 0:
+                    eligible &= rooms[1:] == rooms[0]
+                if not eligible.any():
+                    raise SkillError('navigation_unreachable',
+                                     'Cannot stand at or near the selected floor point by a local approach. Select another visible floor point.')
+                points, distances = points[eligible], distances[eligible]
+                for tier, grow in fc_tiers():
+                    ok = self.torch.as_tensor(FC.candidate_mask(points.numpy(), fc_items, grow))
+                    if ok.any():
                         break
-                clearance['tier']=tier
-                cand_idx=self.torch.nonzero(ok).flatten() if bool(ok.any()) else self.torch.arange(len(points))
-                nearest=int(cand_idx[int(self.torch.argmin(distances[cand_idx]))])
-                if float(distances[nearest])>self.local_limits.floor_click_snap_m:
-                    raise SkillError('navigation_unreachable','Selected floor point is not walkable and no walkable floor is near it')
-                endpoint=points[nearest];floor_snap=float(distances[nearest])
+                clearance['tier'] = tier
+                nearest = self.torch.argmin(distances[ok])
+                endpoint = points[ok][nearest]
+                floor_snap = float(distances[ok][nearest])
         else:
             # Use cell centers for object approaches. Both explicit navigation
             # and local manipulation must stay near the selected object.
