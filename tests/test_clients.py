@@ -227,6 +227,29 @@ command = "ignored"
             self.assertEqual(resumed.mcp_prefix, prefix)
             self.assertEqual(resumed.cwd, Path(folder, 'empty_workspace'))
 
+    def test_dedicated_task_subscription_routes_actor_and_advisor_on_the_configured_relay(self):
+        with tempfile.TemporaryDirectory() as path:
+            home = Path(path)
+            root = home / '.local/share/mas-task-chatgpt'
+            root.mkdir(parents=True)
+            (root / 'config.toml').write_text(
+                '[model_providers.task_chatgpt]\nname="robot"\nbase_url="https://chatgpt.com/backend-api/codex"\n'
+                'wire_api="responses"\nrequires_openai_auth=true\n')
+            relay = 'http://127.0.0.1:22341'
+            with patch('pathlib.Path.home', return_value=home), patch.dict(os.environ, {
+                    'CODEX_HOME': str(root), 'MAS_TASK_RESPONSE_RELAY': relay}):
+                for index, gateway in enumerate((relay, 'http://127.0.0.1:22342')):
+                    out = home / f'case{index}'
+                    out.mkdir()
+                    cfg = ClientConfig('codex', 'fixture', 'Robot.', 'python', [], out,
+                                       model_provider_profile='task_chatgpt', model_provider_gateway=gateway)
+                    if gateway == relay:
+                        argv = get_adapter('codex').prepare_project(cfg, 'Robot.', ['act']).argv
+                        self.assertIn('forced_login_method="chatgpt"', argv)
+                    else:
+                        with self.assertRaises(ValueError):
+                            get_adapter('codex').prepare_project(cfg, 'Robot.', [])
+
     def test_provider_gateway_changes_transport_only(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {}, clear=True), \
                 patch('pathlib.Path.home', return_value=Path(folder)):

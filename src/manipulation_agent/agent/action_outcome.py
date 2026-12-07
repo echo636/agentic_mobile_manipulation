@@ -1,6 +1,6 @@
 """Public primitive outcomes from navigation, actuator commands and gripper measurements."""
 
-from ..observations.boundary import ERROR_MESSAGES, LOCAL_STANCE_MESSAGES
+from ..observations.boundary import ERROR_MESSAGES, FACTUAL_MESSAGES, LOCAL_STANCE_MESSAGES
 
 NAVIGATION = {
     'reached': ('success', 'Reached the selected destination.'),
@@ -11,6 +11,7 @@ NAVIGATION = {
 }
 # Report only controller problems a robot can observe when selecting or moving.
 COMMAND_PROBLEMS = {
+    **{key: FACTUAL_MESSAGES[key] for key in ('nothing_lifted', 'not_placed', 'no_visible_change')},
     'hand_occupied': ERROR_MESSAGES['hand_occupied'],
     'empty_hand': ERROR_MESSAGES['empty_hand'],
     'execution_error': 'The executor failed during the action. Its physical effect is unknown.',
@@ -92,8 +93,14 @@ def classify(primitive, raw, hand, previous_hand):
     if dispatched is False:
         return 'failed', 'not_executed', refusal_reason(primitive, error)
     problem = COMMAND_PROBLEMS.get(error.get('code'))
+    if raw.get('ok') is False and error.get('code') == 'result_unconfirmed':
+        if error.get('stage') == 'released' and primitive in PLACEMENTS:
+            return 'unconfirmed', 'release_executed', 'Released. Final placement unconfirmed.'
+        if error.get('stage') == 'articulation_motion_done' and primitive in {'open', 'close'}:
+            return 'unconfirmed', 'command_completed', 'Door or lid moved. Check the returned views for its final state.'
+        return 'unconfirmed', 'unknown', FACTUAL_MESSAGES['result_unconfirmed']
     if primitive == 'wipe':
-        if raw.get('ok') is True and motor.get('primitive') == 'wipe' and motor.get('wipe_command') == 'executed':
+        if completed or (raw.get('ok') is True and motor.get('primitive') == 'wipe' and motor.get('wipe_command') == 'executed'):
             return 'success', 'completed', 'The controller executed the wipe command.'
         if raw.get('ok') is False:
             return 'failed', 'not_completed', problem or 'The controller did not complete the wipe command.'
@@ -139,6 +146,8 @@ def classify(primitive, raw, hand, previous_hand):
             return 'unconfirmed', 'release_executed', 'Released. Final placement unconfirmed.'
     if primitive == 'release' and previous_hand == 'holding' and hand == 'empty':
         return 'success', 'completed', 'The gripper released its load.'
+    if completed:
+        return 'unconfirmed', 'command_completed', f'{primitive} command completed. Check the returned views for the result.'
     if dispatched is True:
         return 'unconfirmed', 'started', 'Action started. Physical result unconfirmed.'
     return 'unconfirmed', 'unknown', 'Physical result unconfirmed.'

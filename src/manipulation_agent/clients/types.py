@@ -46,6 +46,7 @@ class ClientConfig:
     mcp_tool_exposure: str = "client_default"
     codex_context: str = "client_default"
     mcp_env_vars: tuple[str, ...] = ()
+    tool_catalog: tuple[dict, ...] = ()
 
     def __post_init__(self):
         if self.client not in {"codex", "opencode", "kimi", "claude", "agy"}:

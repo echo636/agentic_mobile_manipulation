@@ -14,6 +14,8 @@ Read each relevant resource once; reread only if its instructions are no longer 
 - `failure-recovery`: diagnosing a rejected or partially executed action.
 - [references/evidence.md](references/evidence.md): deciding whether uncertain results support completion.
 
+An unavailable hand reading leaves occupancy unknown. Use the pickup view and later observations to track the held item.
+
 After each action, inspect returned RGB and feedback. Confirm the intended object and effect, and track completed and remaining work. Use `wait` with a null target to let heating, washing or drying progress; switching a device on does not finish its process.
 
 Before cooking, plan the method and its required inputs, such as liquid for boiling; heating longer cannot replace a missing prerequisite. Check each ingredient's required state separately: one component changing appearance does not establish that the whole mixture is cooked.

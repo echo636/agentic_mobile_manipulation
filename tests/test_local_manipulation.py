@@ -38,6 +38,18 @@ class Motor:
 
 
 class CoordinationTests(unittest.TestCase):
+    def test_unbounded_episode_uses_work_budget_even_after_a_slow_host_interval(self):
+        motor = Motor()
+        motor.unbounded_episode = True
+        clock = [0.]
+        op = LocalOperation(motor, 'grasp', motor.binding, 8, {}, clock=lambda: clock[0])
+        clock[0] = 1801.
+        op.check()
+        motor.steps = 8
+        with self.assertRaises(SkillError) as failure:
+            op.check()
+        self.assertEqual(failure.exception.code, 'local_adjustment_exhausted')
+
     def test_slow_host_preserves_manipulation_result(self):
         for primitive in ('grasp', 'place_on_top'):
             for error in (None, 'postcondition_error'):

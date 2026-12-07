@@ -250,9 +250,63 @@ public observation and action history and has no robot tools.
   options. `--no-work-boundary-handoff` keeps ordinary work changes in one
   conversation. Step/image-budget handoffs remain separately configurable.
 
+### Matched planning and memory experiments
+
+The controller supports four named configurations via `--experiment-arm`. They
+share basic skills, current four-view RGB, on-demand history search and crops,
+public action outcomes, unbounded controller time, and a single conversation
+across ordinary work transitions. For each arm run the **same** simulator revision
+with `--agent-profile basic-skills --rgb-reference-review --unbounded-episode`,
+the same task manifest and initial instance. Leave motor-side selection assist,
+place return, automatic action tips and motor-side state memory off. The controller
+configures the episode MCP proxy. Use the same rolling-handoff thresholds in
+all arms (both default to zero).
+
+| Arm | Asynchronous advisor | Structured memory and notes |
+| --- | --- | --- |
+| `base` | off | off |
+| `dag` | on | off |
+| `memory` | off | on |
+| `dag-memory` | on | on |
+
+All four arms can use `visual_history` and `inspect_views` and recall the original
+photo by reference. Memory adds the public state ledger, actor-written place names,
+failed attempts and dual notes. DAG adds partial progress, editable dependencies,
+work selection with the first action, elapsed-time revisits and transport handoffs.
+With both features enabled, the advisor sees the same latest public ledger as
+the actor. On a fresh session the actor calls `initialize` to recover the episode's public
+information. Notes can bookmark locations and pictures while the DAG stores work
+progress. The optional `--focused-handoff` in custom configurations can tie a
+deferred inspection to the completion of the selected intervening work. The ledger tracks controller history and inferred labels, while the
+DAG records unfinished work. An unknown gripper reading remains unknown. The
+independent score is recorded separately.
+
+Yujie's Gemini route uses Antigravity CLI (`agy`). His frozen report used
+`gemini-4-hydrogen` with medium effort and agy 1.5.11. Start the prepared motor
+first. For example, on its controller host with a signed-in agy client:
+
+```sh
+python scripts/run_model_controller.py --client agy \
+  --model gemini-4-hydrogen --reasoning-effort medium --experiment-arm dag-memory \
+  --instruction "$TASK_INSTRUCTION" --output "$EPISODE_OUTPUT" \
+  --mcp-command "$ROBOT_PYTHON" --mcp-args-json "$ROBOT_MCP_ARGV_JSON" \
+  --planner-provider-profile "$ADVISOR_PROFILE" --planner-provider-gateway "$ADVISOR_GATEWAY"
+```
+
+`ROBOT_MCP_ARGV_JSON` is a JSON argv array, for example
+`["-m","manipulation_agent.mcp_server","--bridge","http://127.0.0.1:18765"]`;
+use the actual bridge port. The two DAG arms default to the independent
+`gpt-6-astra` advisor with xhigh effort. Omit the two planner-provider options
+for base and memory. Codex and Claude use the same arm selector. The Gemini
+actor uses its native session, including native resume and rolling handoff.
+The agy tool instructions reflect the selected catalog; the advisor credential is
+supplied inside the running namespace. The legacy switches remain available
+for the published rc5 configuration and other experiments.
+
 The independent rc5 scores and experiments are in
 [the rc5 results report](rc5_11tasks_noret_and_ablation_20261205.md).
 The cross-component CPU tests in `tests/test_rc5_async_planner.py` exercise the
-two Claude launch configurations through MCP discovery and run a camera action,
+two Claude launch configurations, the Gemini adapter’s four tool catalogs and
+rolling handoffs through MCP discovery, and run a camera action,
 old-photo retrieval, VISTA inspection and asynchronous plan delivery on a mock
 robot. They use an injected advisor and make no model requests.

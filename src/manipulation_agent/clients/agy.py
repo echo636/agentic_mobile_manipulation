@@ -186,10 +186,6 @@ class AgyAdapter(ClientAdapter):
         mcp_env = {}
         if pythonpath := os.environ.get("PYTHONPATH"):
             mcp_env["PYTHONPATH"] = pythonpath
-        for key in config.mcp_env_vars:
-            if val := os.environ.get(key):
-                mcp_env[key] = val
-
         mcp_server_spec: dict = {
             "command": config.mcp_command,
             "args": config.mcp_args,
@@ -227,53 +223,30 @@ class AgyAdapter(ClientAdapter):
             }
         }, indent=2) + "\n")
 
-        # Write workspace rule GEMINI.md with policy instructions AND concise MCP call_mcp_tool argument signatures
-        # so lazy-MCP models know exact argument keys immediately without wasting turns guessing schemas.
+        # Describe the same catalog that the controller checks against the live MCP.
         schema_lines = [
-            "## Exact `call_mcp_tool` Argument Signatures (`ServerName: \"manipulation\"`)",
-            "Call `call_mcp_tool` with `ServerName: \"manipulation\"`, `ToolName` set to the tool named on each line, "
-            "and the `Arguments` shown there. `Arguments` is a JSON object whose keys are the tool's own fields; "
-            "do not put it in quotes as a string and do not nest another `Arguments` inside it.",
-            "- `initialize`: `{\"Arguments\": {}}`",
-            "- `act`: `{\"Arguments\": {\"primitive\": \"<grasp|place_on_top|place_inside|place_next_to|place_under|open|close|toggle_on|toggle_off|navigate_to|cut|wipe|sweep|vacuum|spray|spread|soak|pour|scoop|attach|hang|fold|release|wait>\", \"target\": {\"image_ref\": \"rgb-00001-front\", \"point\": [0.5, 0.5]} /* or null for release/wait */, \"revision\": 0, \"placement_yaw_degrees\": null, \"placement_roll_degrees\": null, \"wait_seconds\": null}}`",
-            "- `look`: `{\"Arguments\": {\"yaw_degrees\": 45, \"revision\": 0}}` (`yaw_degrees` in `[-90, 90]`, positive=left, negative=right)",
-            "- `finish`: `{\"Arguments\": {\"outcome\": \"<achieved|blocked|aborted>\", \"reason\": \"...\"}}`",
+            "Use call_mcp_tool with ServerName=manipulation, ToolName, and Arguments as a JSON object; "
+            "do not put it in quotes as a string and do not nest another `Arguments` inside it. "
+            "For nested parameters, read ~/.gemini/antigravity-cli/mcp/manipulation/<ToolName>.json. A question mark means optional."
         ]
-        if "zoom" in tool_names:
-            schema_lines.append(
-                "- `zoom`: `{\"Arguments\": {\"image_ref\": \"rgb-00001-front\", \"point\": [0.5, 0.5]}}`; then `act` may use "
-                "`\"target\": {\"zoom_ref\": \"zoom-00001\", \"point\": [0.5, 0.5]}` (point in the zoomed image)"
-            )
-        if "list_skills" in tool_names:
-            schema_lines.append("- `list_skills`: `{\"Arguments\": {}}`")
-        if "read_skill" in tool_names:
-            schema_lines.append("- `read_skill`: `{\"Arguments\": {\"name\": \"visual-manipulation\", \"resource\": \"SKILL.md\"}}`")
-        if "schedule_plan" in tool_names:
-            schema_lines.append(
-                "- `schedule_plan`: `{\"Arguments\": {\"plan\": {\"places\": [\"kitchen\", \"living_room\"], "
-                "\"timed_processes\": [{\"id\": \"heat_job\", \"place\": \"kitchen\"}], "
-                "\"carriers\": [{\"id\": \"tray\", \"place\": \"kitchen\"}], "
-                "\"deliveries\": [{\"id\": \"serve_batch\", \"from_place\": \"kitchen\", \"to_place\": \"living_room\", \"item_count\": 4}]}, "
-                "\"completed_job_ids\": [], \"verified_closed_compartments\": []}}` "
-                "(or inspect `~/.gemini/antigravity-cli/mcp/manipulation/schedule_plan.json` via `read_file`)"
-            )
-        if "plan_task_graph" in tool_names:
-            schema_lines.append(
-                "- `plan_task_graph`: `{\"Arguments\": {\"graph\": {\"agent_location\": \"L1\", "
-                "\"locations\": [{\"id\": \"L1\"}, {\"id\": \"L2\"}], "
-                "\"travel_cost\": [{\"from_location\": \"L1\", \"to_location\": \"L2\", \"cost_s\": 20.0}], "
-                "\"state_vars\": [{\"name\": \"v1\", \"value\": 0}], "
-                "\"entities\": [{\"id\": \"e1\", \"location\": \"L1\", \"movable\": true, \"capacity\": 0}], "
-                "\"operations\": [{\"id\": \"op1\", \"location\": \"L1\", \"effects\": [{\"var\": \"v1\", \"value\": 1}], \"active_duration_s\": 10.0}], "
-                "\"goals\": {\"predicates\": [{\"var\": \"v1\", \"value\": 1}], \"entity_locations\": [{\"entity_id\": \"e1\", \"location\": \"L2\"}]}}, "
-                "\"completed_operations\": []}}`"
-            )
+        for spec in config.tool_catalog:
+            if spec['name'] not in tool_names:
+                continue
+            schema = spec['inputSchema']
+            required = schema.get('required', [])
+            fields = [name if name in required else name + '?' for name in schema.get('properties', {})]
+            line = f"- {spec['name']}({', '.join(fields)})"
+            for key in ('primitive', 'outcome'):
+                choices = schema.get('properties', {}).get(key, {}).get('enum')
+                if choices:
+                    line += f" {key}: {', '.join(choices)}"
+            schema_lines.append(line)
         rule_header = (
             "# EMBODIED POLICY EVALUATION INSTRUCTIONS\n\n"
             "You are an embodied robot policy under evaluation in a simulator, NOT a coding assistant.\n"
             "- Workspace filesystem, shell (`run_command`), browser, and built-in `finish`/`wait` tools are disabled.\n"
             "- Invoke EVERY robot and skill tool via `call_mcp_tool` with `ServerName: \"manipulation\"` and "
-            f"`ToolName` in `{list(tool_names)}` (including `ToolName: \"finish\"` when ending the episode).\n"
+            f"`ToolName` in `{list(tool_names)}`.\n"
             + "\n".join(schema_lines) + "\n\n"
         )
         rule_text = rule_header + instructions + "\n"
@@ -293,6 +266,14 @@ class AgyAdapter(ClientAdapter):
             *ro_auth_binds,
         ]
 
+        if config.mcp_env_vars:
+            # Resolve the MCP process environment at launch, including after resume. Keep
+            # credentials out of both the episode files and the recorded command line.
+            config_index = prefix.index(str(mcp_cfg_path))
+            prefix[config_index - 1:config_index + 1] = ['--ro-bind-data', 'MCP_CONFIG_FD']
+            prefix = [sys.executable, str(Path(__file__).with_name('agy_namespace.py')),
+                      str(mcp_cfg_path), json.dumps(list(dict.fromkeys(config.mcp_env_vars))), *prefix]
+
         agy_cmd = [
             executable,
             "--output-format", "stream-json",
@@ -308,6 +289,8 @@ class AgyAdapter(ClientAdapter):
             "Use ONLY `call_mcp_tool` with `ServerName='manipulation'` (including `ToolName='finish'` to end the episode) "
             "to complete this simulation task.\n" + config.instruction
         )
+        if 'finish' not in tool_names:
+            agy_prompt = "Use only the listed manipulation MCP tools.\n" + config.instruction
         agy_cmd.append(f"-p={agy_prompt}")
 
         command = [*prefix, "--", *agy_cmd]

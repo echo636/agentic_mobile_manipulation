@@ -1435,6 +1435,7 @@ class StateMemory:
         hand_block: dict[str, Any] = {
             'status': self.hand_holding['status'],
             'item': hand_item,
+            'source': 'episode_memory',
         }
         hand_lbl = self.hand_holding.get('label') or (self.object_states.get(hand_item) or {}).get('label')
         if hand_lbl and hand_lbl != hand_item:

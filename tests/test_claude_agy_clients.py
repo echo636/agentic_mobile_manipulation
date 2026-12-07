@@ -137,6 +137,26 @@ print(json.dumps({'type':'result','is_error':False,'subtype':'success','stop_rea
             self.assertEqual(resumed.argv[-3:], ["--conversation", cid, "-p=Continue from current state."])
             self.assertEqual(resumed.mcp_prefix, prepared.mcp_prefix)
 
+    @unittest.skipUnless(shutil.which('bwrap'), 'bubblewrap required')
+    def test_agy_mounts_advisor_credentials_only_in_the_running_namespace(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home / '.gemini/antigravity-cli').mkdir(parents=True)
+            out = home / 'run'
+            out.mkdir()
+            with patch('pathlib.Path.home', return_value=home), patch.dict(os.environ, {'MOCK_PLANNER_KEY': 'unit-test-secret'}):
+                cfg = self.config(out, 'agy', mcp_env_vars=('MOCK_PLANNER_KEY',))
+                project = get_adapter('agy').prepare_project(cfg, 'Robot.', ['look'])
+                cfg_file = home / '.gemini/config/mcp_config.json'
+                check = ('import json, os, sys; from pathlib import Path; '
+                         'env=json.loads(Path(sys.argv[1]).read_text())["mcpServers"]["manipulation"]["env"]; '
+                         'assert env["MOCK_PLANNER_KEY"] == os.environ["MOCK_PLANNER_KEY"]')
+                subprocess.run([*project.mcp_prefix, '--', sys.executable, '-c', check, str(cfg_file)], check=True)
+                self.assertNotIn('unit-test-secret', str(project.argv))
+                self.assertNotIn('unit-test-secret', Path(project.client_storage['mcp_config']).read_text())
+                self.assertEqual(json.loads(cfg_file.read_text()), {})
+
     def test_claude_stream_json_parsing_links_images_finish_and_non_duplicated_tokens(self):
         events = [
             {"type": "system", "subtype": "init", "session_id": "cfc32785-deed-4625-b3d3-bc792fbf81fc"},

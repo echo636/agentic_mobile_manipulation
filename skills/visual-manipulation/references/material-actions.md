@@ -4,7 +4,7 @@ Identify the held tool and its readiness before selecting the target. After swit
 
 | Action | Required tool and target |
 |---|---|
-| `wipe` | Compatible contact cleaner; select the surface to wipe |
+| `wipe` | Hold a compatible contact cleaner and select the reachable surface. The receipt reports execution; use RGB to judge the effect. |
 | `sweep` | Broom; select the floor to clean |
 | `vacuum` | Switched-on vacuum; select the dirty target |
 | `spray` | Switched-on atomizer/sprayer containing compatible material; select the object to treat |

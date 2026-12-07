@@ -855,50 +855,6 @@ class CustomTaskBackend(RGBBackend):
             }
         return super()._checked_soak(target, max_steps)
 
-    def _resolve_interior_surface_target(self, primitive, target):
-        """When wiping an open container whose interior shelf holds the surface state, bind that shelf."""
-        if primitive != 'wipe' or target is None or not hasattr(target, 'states'):
-            return target
-        from omnigibson.object_states import Covered, Open
-        scene = getattr(target, 'scene', None)
-        if scene is None:
-            return target
-        systems = list(scene.system_registry.objects)
-        if Covered in target.states and any(target.states[Covered].get_value(sys) for sys in systems):
-            return target
-        if Open not in target.states:
-            return target
-        roles = self.custom_spec.get('roles', {})
-        pred_objects = {
-            row.get('object')
-            for row in self.custom_spec.get('evaluation', {}).get('predicates', {}).values()
-            if row.get('state') == 'Covered'
-        }
-        if self.tool_cleanliness is not None:
-            pred_objects.update(self.tool_cleanliness.surface_levels.keys())
-        if not pred_objects:
-            return target
-        live = {obj.name: obj for obj in self.env.scene.objects}
-        t_low, t_high = target.aabb
-        candidates = []
-        for role_name in sorted(pred_objects):
-            ent_name = roles.get(role_name)
-            child = live.get(ent_name) if ent_name else None
-            if child is None or child is target or Covered not in child.states:
-                continue
-            c_low, c_high = child.aabb
-            c_center = [0.5 * float(c_low[i] + c_high[i]) for i in range(3)]
-            if all(float(t_low[i]) - 0.08 <= c_center[i] <= float(t_high[i]) + 0.08 for i in range(3)):
-                candidates.append(child)
-        if not candidates:
-            return target
-        if not bool(target.states[Open].get_value()):
-            raise SkillError('container_closed', 'Open the container before wiping its interior surface')
-        for child in candidates:
-            if any(child.states[Covered].get_value(sys) for sys in systems):
-                return child
-        return candidates[0]
-
     def _apply_open_state_joints(self, spec):
         """Benchmark side (2026-11-21): ``open_state_joints`` {role: [joint names]} limits an appliance's Open
         state (read and set) to the named joints, like the ``openable_joint_ids`` annotation other models carry.
@@ -962,17 +918,6 @@ class CustomTaskBackend(RGBBackend):
                                      self._get_held(), target)
         return super()._checked_place_inside(target, max_steps, point=point)
 
-    def _surface_action_preconditions(self, primitive, target):
-        target = self._resolve_interior_surface_target(primitive, target)
-        return super()._surface_action_preconditions(primitive, target)
-
-    def _checked_surface_action(self, primitive, target, max_steps):
-        resolved = self._resolve_interior_surface_target(primitive, target)
-        res = super()._checked_surface_action(primitive, resolved, max_steps)
-        if resolved is not target and isinstance(res, dict):
-            res = {**res, 'resolved_surface_object': getattr(resolved, 'name', None)}
-        return res
-
     def execute_visual(self, primitive, target, max_steps, **kwargs):
         if self.custom_tracker is None: return super().execute_visual(primitive,target,max_steps,**kwargs)
         # Transactional executor errors restore the scene. Do not award history
@@ -1029,8 +974,6 @@ class CustomTaskBackend(RGBBackend):
             return self.tool_cleanliness.public_receipt('grasp')
 
         target_role = None
-        if isinstance(result, dict) and result.get('resolved_surface_object'):
-            target_role = name_to_role.get(result['resolved_surface_object'], result['resolved_surface_object'])
         grounding = result.get('private_grounding', {}) if isinstance(result, dict) else {}
         selected_prim = grounding.get('selected_object_prim')
         selected_obj = grounding.get('selected_object')

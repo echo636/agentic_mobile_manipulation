@@ -78,14 +78,14 @@ class CheckedMaterialActions:
                 'postcondition': 'original_object_replaced', 'completed_during': stage,
                 'replacement_verified': True}
 
-    def _surface_action_preconditions(self, primitive, target):
+    def _surface_action_preconditions(self, primitive, target, *, for_effect=False):
         from omnigibson.object_states import Covered, ParticleApplier, ParticleRemover, Saturated
         from omnigibson.utils.constants import ParticleModifyMethod
 
         tool = self._get_held()
         if tool is None:
             raise SkillError('empty_hand', 'A compatible tool must be carried first')
-        if tool is target or Covered not in target.states:
+        if tool is target or (primitive != 'wipe' and Covered not in target.states):
             raise SkillError('unsupported_relation', 'Selected object has no coverable surface')
         removing = primitive in {'wipe', 'sweep', 'vacuum'}
         spreading = primitive == 'spread'
@@ -107,7 +107,9 @@ class CheckedMaterialActions:
             raise SkillError('pre_condition_error', 'Vacuuming requires a vacuum')
         if primitive == 'spray' and not any(word in category for word in ('atomizer', 'spray')):
             raise SkillError('pre_condition_error', 'Spraying requires a sprayer')
-        covered = target.states[Covered]
+        covered = target.states.get(Covered)
+        if primitive == 'wipe' and (not for_effect or covered is None):
+            return covered, removing, []
         scene = target.scene
         if spreading:
             systems = list(scene.system_registry.objects)
@@ -120,21 +122,28 @@ class CheckedMaterialActions:
             systems = [scene.get_system(name, force_init=False) for name in modifier.conditions]
             systems = [system for system in systems if system is not None]
             candidates = eligible_systems(systems, modifier, ideal_projection=primitive == 'spray')
-        if not candidates:
+        if not candidates and primitive != 'wipe':
             raise SkillError('no_removable_material' if removing else 'pre_condition_error',
                              'No material on the selected surface matches the ready tool')
 
         return covered, removing, candidates
 
     def _checked_surface_action(self, primitive, target, max_steps):
-        covered, removing, candidates = self._surface_action_preconditions(primitive, target)
+        covered, removing, candidates = self._surface_action_preconditions(primitive, target, for_effect=True)
+        if primitive == 'wipe' and max_steps < 1:
+            raise SkillError('action_timeout', 'No control step available for the wipe')
 
         # Set material state once, then let the native scene evolve.
         for system in candidates:
-            if not covered.set_value(system, not removing):
+            if not covered.set_value(system, not removing) and primitive != 'wipe':
                 raise SkillError('execution_error', 'Material state setter rejected the action', changed=True)
         for _ in range(min(6, max_steps)):
             self._step(self.primitives._empty_action())
+        if primitive == 'wipe':
+            # An executed ideal contact command can have no material effect.
+            return {'primitive': 'wipe', 'implementation': 'ideal_contact_wipe',
+                    'wipe_command': 'executed',
+                    'material_systems': [s.name for s in candidates if not covered.get_value(s)]}
         if any(bool(covered.get_value(system)) == removing for system in candidates):
             raise SkillError('postcondition_error', 'Material state did not persist after settling', changed=True)
         return {'primitive': primitive, 'implementation': 'checked_official_Covered_state',

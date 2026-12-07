@@ -142,6 +142,17 @@ class CodexAdapter(ClientAdapter):
             provider = dict(provider)
             provider.setdefault('requires_openai_auth', False)
             env_key = provider.get('env_key')
+            if profile == 'task_chatgpt':
+                # Both the actor and the independent planner enter through this adapter.
+                expected_home = Path.home() / '.local/share/mas-task-chatgpt'
+                own_relay = os.environ.get('MAS_TASK_RESPONSE_RELAY')
+                if (root != expected_home or env_key is not None or provider['requires_openai_auth'] is not True
+                        or provider['base_url'] != 'https://chatgpt.com/backend-api/codex'
+                        or provider['wire_api'] != 'responses' or not own_relay
+                        or config.model_provider_gateway != own_relay):
+                    raise ValueError('Expected the dedicated task account and its official Responses relay')
+                command += ['-c', 'forced_login_method="chatgpt"', '-c', 'cli_auth_credentials_store="file"',
+                            '--disable', 'enable_request_compression']
             if env_key is not None:
                 if not isinstance(env_key, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', env_key):
                     raise ValueError('Invalid provider credential environment name')

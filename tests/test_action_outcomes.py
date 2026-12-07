@@ -149,6 +149,19 @@ class PublicActionOutcomes(unittest.TestCase):
         result = public_result('act', cmd('attach', 0), raw, controller_feedback=True)
         self.assertEqual(result['outcome'], 'unconfirmed')
 
+    def test_rc5_factual_outcomes_reach_the_actor_without_inventing_a_hand_sensor(self):
+        for primitive, raw, outcome, status in [
+            ('grasp', {'ok': False, 'error': {'code': 'nothing_lifted'}}, 'failed', 'incomplete'),
+            ('place_inside', {'ok': False, 'error': {'code': 'not_placed'}}, 'failed', 'incomplete'),
+            ('place_inside', {'ok': False, 'error': {'code': 'result_unconfirmed', 'stage': 'released'}},
+             'unconfirmed', 'release_executed'),
+            ('wipe', {'ok': True, 'effect': {'primitive': 'wipe', 'status': 'completed',
+                                             'verification': 'executor_operation_only'}}, 'success', 'completed')]:
+            with self.subTest(primitive=primitive, raw=raw):
+                result = public_result('act', cmd(primitive, 0), raw, controller_feedback=True)
+                self.assertEqual((result['outcome'], result['effect']['status']), (outcome, status))
+                self.assertEqual(result['hand']['state'], 'unavailable')
+
     def test_wipe_reports_execution_or_the_controller_problem(self):
         args = cmd('wipe', 0)
         motor = {'ok': True, 'effect': {'primitive': 'wipe', 'wipe_command': 'executed'}}

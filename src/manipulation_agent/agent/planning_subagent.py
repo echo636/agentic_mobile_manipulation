@@ -147,6 +147,7 @@ class PlanningSubagent:
         self.work_revisits = False
         self.request_handoff = False
         self.select_request_handoff = False
+        self.focused_handoff = False
         self.advisor_continuation = False
         self.revisit_close_photo = None
         self.show_launch_options = False
@@ -161,6 +162,7 @@ class PlanningSubagent:
         self.review_edited_work = False
         self.control_placement_memory = None
         self.work_target_history = None
+        self.public_state_memory = None
 
     def observe(self, name, arguments, result):
         """Receive only the same MCP reply as the actor, including actual pixels."""
@@ -171,6 +173,8 @@ class PlanningSubagent:
         remember_close = self.revisit_close_photo and name == 'act' and arguments.get('primitive') == 'close'
         keep_before = self.work_place_recall or self.control_placement_memory is not None or remember_close or self.work_target_history is not None
         before = (self.observation, self.images) if keep_before and self.observation else None
+        if 'state_memory' in body:
+            self.public_state_memory = body['state_memory']
         if 'hand' in body:
             self.hand = body['hand']
         error = body.get('error')
@@ -181,6 +185,7 @@ class PlanningSubagent:
             self.observation, self.images, self.selection_context = None, [], []
             self.hand = None
             self.labeled_frames = []
+            self.public_state_memory = None
             observation = None
         if observation and observation.get('observation_mode') == 'rgb_only':
             self.elapsed_robot_seconds = body.get('elapsed_robot_seconds')
@@ -339,6 +344,12 @@ class PlanningSubagent:
                 inspection_handoff = work_revisits.return_after_work(
                     current, plan, done, changed_ids, ready, self.return_inspection, inline_motor=inline_motor)
                 active = plan['execution']['active']
+            if self.focused_handoff:
+                from .focused_handoff import update_returns
+                boundary = update_returns(current, plan, partial or (), changed_ids, inline_motor=inline_motor,
+                                          mode=self.return_inspection or 'select')
+                inspection_handoff = {**boundary, **inspection_handoff}
+                active = plan['execution']['active']
             if self.start_work_clock:
                 from .start_work_clock import bind_reports
                 bind_reports(self, plan, done)
@@ -434,6 +445,8 @@ class PlanningSubagent:
             'recent_action_feedback': list(self.feedback),
             'earlier_feedback_omitted': self.feedback_count - len(self.feedback),
             'actions_since_plan': self.feedback_count, 'action_seconds_since_plan': self.action_seconds}
+        if self.public_state_memory is not None:
+            context['actor_visible_state_memory'] = self.public_state_memory
         if self.track_control_requests and self.plan is not None:
             from . import control_requests
             context['previous_plan'] = {k: v for k, v in self.plan.items() if k not in control_requests.MEMORY_FIELDS}

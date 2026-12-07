@@ -95,6 +95,7 @@ class VisionHarness:
         self.owner=threading.get_ident(); self.started=time.monotonic()
         self.deadline=getattr(backend,'deadline',None) or EpisodeDeadline.from_env()
         backend.deadline=self.deadline
+        backend.unbounded_episode = unbounded_episode
         # Select this policy before a standalone client can arm its local clock.
         # Only a clock supplied by the external episode supervisor replaces the
         # legacy counters; standalone / CPU callers retain their stated budgets.
@@ -528,6 +529,8 @@ class VisionHarness:
         if error: return {'ok':False,'error':error,'observation':self.snapshot,'actions_used':self.actions,**extras}
         effect={'primitive':primitive,'status':'completed','verification':'executor_operation_only'}
         # v8: other_panels_not_operated (articulation knowledge) is no longer reported.
+        if primitive=='wipe' and details.get('wipe_command')=='executed':
+            effect['wipe_command']='executed'
         if primitive=='cut':
             # Report this action's transformation, without object/material IDs
             # or task-goal state. Particle counts are not physical piece counts.
@@ -579,7 +582,7 @@ class VisionHarness:
                                       'Inspect the returned RGB.')
         if details.get('public_process'):
             effect['process']=details['public_process']
-        if details.get('public_tool_cleanliness'):
+        if primitive != 'wipe' and details.get('public_tool_cleanliness'):
             effect['tool_cleanliness']=details['public_tool_cleanliness']
         if primitive=='navigate_to':
             # Only an action outcome crosses the RGB boundary, never private

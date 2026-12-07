@@ -339,6 +339,23 @@ class MaterialActionTests(unittest.TestCase):
                     backend._transfer_material_portion(primitive, source, receiver, 6)
             surface_sample.assert_not_called()
 
+    def test_wipe_executes_on_dusty_clean_and_untracked_selected_surfaces(self):
+        self.tool.category = 'rag'
+        steps = []
+        self.backend._step = steps.append
+        with self.modules:
+            for target in (self.target, self.target, types.SimpleNamespace(states={})):
+                with self.subTest(target=target):
+                    self.assertEqual(self.backend._checked_surface_action('wipe', target, 6)['wipe_command'], 'executed')
+            self.assertFalse(self.covered_value[0])
+            self.assertEqual(len(steps), 18)
+            with self.assertRaises(SkillError):
+                self.backend._checked_surface_action('wipe', self.target, 0)
+            self.tool.category = 'broom'
+            with self.assertRaises(SkillError):
+                self.backend._checked_surface_action('wipe', self.target, 6)
+            self.assertEqual(len(steps), 18)
+
     def test_sweep_removes_only_compatible_selected_material(self):
         from manipulation_agent.observations.boundary import public_execution_error
         with self.modules:

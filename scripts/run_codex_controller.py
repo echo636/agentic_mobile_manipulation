@@ -247,7 +247,12 @@ def preflight_server(command, args, expected, output, deadline, *, attempt_timeo
 def main(argv=None, *, allow_client=False):
     argv = list(sys.argv[1:] if argv is None else argv)
     probing = allow_client and '--probe' in argv
-    p = argparse.ArgumentParser()
+    from manipulation_agent.agent.experiment_arms import ARMS, configure_proxy, controller_defaults
+    arm_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    arm_parser.add_argument('--experiment-arm', choices=ARMS,
+                            help='Matched planning/memory configuration; use the robot camera with RGB reference review')
+    arm = arm_parser.parse_known_args(argv)[0].experiment_arm
+    p = argparse.ArgumentParser(parents=[arm_parser])
     if allow_client:
         p.add_argument('--client', choices=['codex', 'opencode', 'kimi', 'claude', 'agy'], default='codex')
         p.add_argument('--probe', action='store_true', help='Report installed CLI capabilities; does not call a model')
@@ -394,6 +399,8 @@ def main(argv=None, *, allow_client=False):
                    help='Recall the earlier close-request camera at a scheduled inspection, optionally with an advisor opinion')
     p.add_argument('--advisor-continuation', action='store_true',
                    help="Keep the advisor's proposed next work available after actor selections")
+    p.add_argument('--focused-handoff', action='store_true',
+                   help='Show the selected work and its pending inspection together on action replies')
     p.add_argument('--select-request-handoff', action='store_true',
                    help='Select the independent ready work named by the advisor after its matching request')
     p.add_argument('--request-handoff', action='store_true',
@@ -406,7 +413,20 @@ def main(argv=None, *, allow_client=False):
                    help='Compare an earlier camera frame when an opening visibly reverses a close')
     p.add_argument('--compare-route-observations', action='store_true', help='Compare earlier departures and arrivals using public robot RGB.')
     p.add_argument('--revisit-memory', action='store_true', help='Recall public requests at similar RGB viewpoints')
+    if arm:
+        arm_defaults = controller_defaults(arm)
+        p.set_defaults(**arm_defaults)
     args = p.parse_args(argv)
+    if arm and not probing:
+        for key, value in arm_defaults.items():
+            if key == 'planner_model' and value and args.planner_model:
+                continue  # Different advisors are supported in either DAG arm.
+            if getattr(args, key) != value:
+                p.error(f'--{key.replace("_", "-")} conflicts with --experiment-arm {arm}')
+        try:
+            args.mcp_args_json = json.dumps(configure_proxy(arm, json.loads(args.mcp_args_json)))
+        except ValueError as exc:
+            p.error(str(exc))
     client = getattr(args, 'client', 'codex')
     if client == 'codex' and args.reasoning_effort is None:args.reasoning_effort='low'
     adapter = get_adapter(client)
@@ -430,6 +450,8 @@ def main(argv=None, *, allow_client=False):
         args.work_checkpoints = True
     if args.advisor_continuation and not args.planner_model:
         p.error('--advisor-continuation requires --planner-model')
+    if args.focused_handoff:
+        args.select_request_handoff = True
     if args.select_request_handoff or args.revisit_close_photo:
         args.request_handoff = True
     if args.request_handoff:
@@ -603,7 +625,8 @@ def main(argv=None, *, allow_client=False):
             from manipulation_agent.agent.vista_harness import vista_catalog, vista_instructions
             catalog = vista_catalog(catalog, visual_memory=vista_vm_on, notes=vista_notes_on)
             vista_hint = vista_instructions(
-                visual_memory=vista_vm_on, notes=vista_notes_on, predict_observe=vista_po_on
+                visual_memory=vista_vm_on, notes=vista_notes_on, predict_observe=vista_po_on,
+                dag_progress=arm == 'dag-memory'
             )
             if vista_hint:
                 instructions += '\n' + vista_hint + '\n'
@@ -725,7 +748,7 @@ def main(argv=None, *, allow_client=False):
             control_placement_photos=args.control_placement_photos, review_control_sequences=args.review_control_sequences,
             review_edited_work=args.review_edited_work, review_repeated_controls=args.review_repeated_controls,
             request_handoff=args.request_handoff, select_request_handoff=args.select_request_handoff,
-            advisor_continuation=args.advisor_continuation,
+            focused_handoff=args.focused_handoff, advisor_continuation=args.advisor_continuation,
             revisit_close_photo=args.revisit_close_photo if args.automatic_visual_history else None,
             plan_observable_progress=args.plan_observable_progress,
             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
@@ -767,11 +790,15 @@ def main(argv=None, *, allow_client=False):
                                  "suggestion. Choose your next work using the current observations.\n")
             if args.work_revisits:
                 from manipulation_agent.agent import work_revisits
-                instructions += work_revisits.ACTOR_INSTRUCTION
-                if args.request_handoff:
-                    instructions += work_revisits.HANDOFF_EXECUTION
-                    if args.select_request_handoff:
-                        instructions += work_revisits.SELECTION_GUIDANCE
+                if args.focused_handoff:
+                    from manipulation_agent.agent.focused_handoff import GUIDANCE
+                    instructions += GUIDANCE
+                else:
+                    instructions += work_revisits.ACTOR_INSTRUCTION
+                    if args.request_handoff:
+                        instructions += work_revisits.HANDOFF_EXECUTION
+                        if args.select_request_handoff:
+                            instructions += work_revisits.SELECTION_GUIDANCE
                 if args.return_inspection:
                     instructions += work_revisits.RETURN_GUIDANCE
             if args.inline_work_update:
@@ -815,7 +842,7 @@ def main(argv=None, *, allow_client=False):
                           json.loads(args.mcp_args_json), args.output, args.timeout,
                           args.agent_profile, args.isolate_client_storage,
                           args.reasoning_effort, args.model_provider_profile, args.model_provider_gateway,
-                          args.mcp_tool_exposure, args.codex_context, mcp_env_vars=mcp_env_vars)
+                          args.mcp_tool_exposure, args.codex_context, mcp_env_vars=mcp_env_vars, tool_catalog=tuple(catalog))
     capability = adapter.probe()
     if capability.status != 'available':
         write_json(args.output / 'controller.json', {
@@ -849,7 +876,7 @@ def main(argv=None, *, allow_client=False):
                 "host": os.uname().nodename, "controller": client + "_cli", "command": command,
                 "instruction": args.instruction, "source": source_version(),
                 "client_version": capability.version, "client_capability": asdict(capability)}
-    metadata.update(action_feedback=feedback_mode, rgb_reference_review=args.rgb_reference_review,
+    metadata.update(experiment_arm=arm, action_feedback=feedback_mode, rgb_reference_review=args.rgb_reference_review,
                     navigation_memory=args.navigation_memory, action_intent=args.action_intent,
                     action_continuation=args.action_continuation)
     if planner_config is not None:
@@ -918,7 +945,7 @@ def main(argv=None, *, allow_client=False):
     policy_started_monotonic=time.monotonic()
     hard_robot_cap = (args.rolling_handoff_steps + 2) if args.rolling_handoff_steps > 0 else 0
     episode_memory = (StateMemory(output_dir=args.output)
-                      if (args.state_memory == 'on' or args.rolling_handoff_steps > 0 or args.rolling_handoff_images > 0) else None)
+                      if not arm and (args.state_memory == 'on' or args.rolling_handoff_steps > 0 or args.rolling_handoff_images > 0) else None)
     process = adapter.run(project, args.output, deadline.remaining(args.timeout), on_start,
                           max_robot_calls=hard_robot_cap)
     raw_events=args.output/'model_events.jsonl'
@@ -966,15 +993,24 @@ def main(argv=None, *, allow_client=False):
         if mode == 'work_handoff':
             resume_project = replace(project, stdin='Continue the running robot episode. Read the current DAG and cameras before acting.\n\n' + project.stdin)
         elif mode == 'handoff':
-            mem_for_handoff = episode_memory or StateMemory()
-            resume_prompt = mem_for_handoff.build_handoff_context(
-                args.instruction,
-                segment_index=handoff_count + 1,
-                steps_remaining=latest_steps_remaining(segment_events),
-                planning_mode=args.planning_mode,
-                progress_note=(last_agent_message(segment_events)
-                               if args.handoff_progress_note == 'on' else None),
-            )
+            if arm:
+                # initialize restores the episode proxy's public ledger and any saved DAG.
+                # Reconstructing another ledger from the transcript could disagree with it,
+                # and would inject structured memory into the base and DAG-only arms.
+                resume_prompt = (args.instruction + '\nContinue the same live episode. Call initialize({}) '
+                                 'for the latest cameras and saved progress. Use visual_history for earlier photos.')
+                if args.handoff_progress_note == 'on' and (note := last_agent_message(segment_events)):
+                    resume_prompt += '\nPrevious session note: ' + note
+            else:
+                mem_for_handoff = episode_memory or StateMemory()
+                resume_prompt = mem_for_handoff.build_handoff_context(
+                    args.instruction,
+                    segment_index=handoff_count + 1,
+                    steps_remaining=latest_steps_remaining(segment_events),
+                    planning_mode=args.planning_mode,
+                    progress_note=(last_agent_message(segment_events)
+                                   if args.handoff_progress_note == 'on' else None),
+                )
             vista_dir = args.output / 'vista_state'
             vista_extra = []
             if (vista_dir / 'vista_notes.json').is_file():

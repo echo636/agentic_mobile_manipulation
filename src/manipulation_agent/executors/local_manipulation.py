@@ -55,7 +55,7 @@ class LocalOperation:
         sampled = getattr(self.backend, 'sampling_physics_steps', 0)-self.start_sampling
         self.changed |= changed or used > 0 or sampled > 0
         work_seconds = self.clock()-self.started
-        if work_seconds >= self.limits.wall_seconds:
+        if work_seconds >= self.limits.wall_seconds and not getattr(self.backend, 'unbounded_episode', False):
             self._wall_guard(work_seconds, used, sampled)
             raise SkillError('executor_wall_guard', 'Executor wall-clock stall guard reached',
                              changed=self.changed, stage='wall_guard')

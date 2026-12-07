@@ -16,7 +16,7 @@ observation-job calls remain parseable in historical traces and are exposed only
 by the workflow profile.
 
 The existing `scripts/run_codex_controller.py` interface and Codex argv remain the
-batch default. `scripts/run_model_controller.py --client codex|claude|opencode|kimi` uses
+batch default. `scripts/run_model_controller.py --client codex|claude|agy|opencode|kimi` uses
 the same lifecycle and arguments. `--client kimi --probe` requires no model or MCP
 arguments and reports `available`, `unavailable`, or `unsupported` with exit 0 or 3.
 A probe establishes executable/version/required CLI flags only, not authentication,

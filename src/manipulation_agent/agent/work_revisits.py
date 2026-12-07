@@ -64,8 +64,9 @@ def install(plan, previous):
     previous = previous or {}
     old_work = _work_descriptions(previous)
     new_work = _work_descriptions(plan)
-    attempts = {(r['start'], r['check'], r.get('handoff_after_request')): r['handoff_request']
+    attempts = {(r['start'], r['check']): r
                 for r in previous.get('revisits', []) if r.get('handoff_request')}
+    previously_completed = previous.get('execution', {}).get('completed', {})
     checked = set()
     usable = []
     for row in plan.get('revisits', []):
@@ -78,9 +79,26 @@ def install(plan, previous):
             cleaned['handoff_after_request'] = None
         # A receipt comes only from robot feedback. Preserve it across an equivalent replan.
         cleaned.pop('handoff_request', None)
-        prior = attempts.get((start, check, row.get('handoff_after_request')))
+        cleaned.pop('recheck', None)
+        prior = attempts.get((start, check))
+        if prior and 'recheck' in prior:
+            # After the intervening work is done the advisor can omit its launch command.
+            # The actor's outstanding inspection still belongs to the original request.
+            primitive = row.get('handoff_after_request')
+            compatible = (primitive == prior['handoff_request']['primitive'] or
+                          (primitive is None and cleaned['during'] is None))
+            if not compatible or (start in previously_completed and start in nodes):
+                prior = None
+        elif prior and row.get('handoff_after_request') != prior.get('handoff_after_request'):
+            prior = None
         if prior and all(old_work.get(key) and old_work[key] == new_work.get(key) for key in (start, check)):
-            cleaned['handoff_request'] = prior
+            cleaned['handoff_request'] = prior['handoff_request']
+            if 'recheck' in prior:
+                cue = prior['recheck']
+                milestone = cue.get('after_work')
+                cleaned['recheck'] = ({'due': True} if milestone and
+                                      (milestone not in nodes or old_work.get(milestone) != new_work.get(milestone)
+                                       or plan.get('execution', {}).get('active') != milestone) else dict(cue))
         for name in ('first_check_s', 'completion_earliest_s', 'completion_latest_s'):
             if not _reading(row[name]):
                 cleaned[name] = None
@@ -358,6 +376,19 @@ At a work handoff, inspection_return identifies an inspection you left unfinishe
 """
 
 
+def inspection_return(plan, pending, checks, mode, *, inline_motor):
+    proposed = plan['execution']['active']
+    check = pending['check']
+    # An inline selection already accompanies a specific motor command.
+    if mode == 'select' and proposed is not None and proposed not in checks and not inline_motor:
+        plan['execution']['active'] = check
+        plan['execution']['selection_source'] = 'deferred_inspection'
+        plan['next'] = [check]
+    return {'inspection_return': {**pending, 'actor_proposed': proposed,
+            'selected': plan['execution']['active'],
+            'basis': 'You left this inspection pending and reported the intervening work complete.'}}
+
+
 def return_after_work(current, plan, done, edited, ready, mode, *, inline_motor=False):
     """Offer a deferred inspection when the actor finishes the work it switched to."""
     previous = current.get('execution', {}).get('active')
@@ -369,16 +400,7 @@ def return_after_work(current, plan, done, edited, ready, mode, *, inline_motor=
     if (pending and previous == pending['after_work'] and previous not in edited
             and checks.get(pending['check']) == pending['start']):
         if previous in done:
-            check = pending['check']
-            # Preserve a pause, another ready inspection, and the selection that
-            # accompanies an explicit motor command. A separate update costs no motion.
-            if mode == 'select' and proposed is not None and proposed not in checks and not inline_motor:
-                plan['execution']['active'] = check
-                plan['execution']['selection_source'] = 'deferred_inspection'
-                plan['next'] = [check]
-            return {'inspection_return': {**pending, 'actor_proposed': proposed,
-                    'selected': plan['execution']['active'],
-                    'basis': 'You left this inspection pending and reported the intervening work complete.'}}
+            return inspection_return(plan, pending, checks, mode, inline_motor=inline_motor)
         if proposed == previous:
             plan['deferred_inspection'] = pending
 

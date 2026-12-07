@@ -51,6 +51,12 @@ async def create_server(session, planner, *, review=None, navigation_review=None
             return apply_opinion(planner, dispatch_advice, result, opinion)
         return result
 
+    def public_reply(result):
+        if planner.focused_handoff and planner.plan and result.get('request_handoff'):
+            from .agent.focused_handoff import public_reply as focused_reply
+            return focused_reply(planner.plan, result, (planner.observation or {}).get('revision'))
+        return result
+
     def wrap(name):
         async def invoke(**arguments):
             async def call():
@@ -81,6 +87,7 @@ async def create_server(session, planner, *, review=None, navigation_review=None
                     result = await dispatch(result, arguments, previous_active, previous_plan.get('nodes', ()))
                     if work_turn:
                         result = work_turn.transfer(result, previous_active, arguments.get('partial') or ())
+                    result = public_reply(result)
                     return [types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
                 applied = None
                 if name in motor_validators:
@@ -219,7 +226,7 @@ async def create_server(session, planner, *, review=None, navigation_review=None
                     # Append a small work reminder; retain all original RGB,
                     # action feedback, structured content and error flags.
                     result = result.model_copy(update={'content': [*result.content,
-                        types.TextContent(type='text', text=json.dumps({'plan_execution': context}))]})
+                        types.TextContent(type='text', text=json.dumps({'plan_execution': public_reply(context)}))]})
                 return result
             if name == 'finish':
                 result = await call()
@@ -307,6 +314,7 @@ async def run(config):
                 planner.work_revisits = config.get('work_revisits', False)
                 planner.request_handoff = config.get('request_handoff', False)
                 planner.select_request_handoff = config.get('select_request_handoff', False)
+                planner.focused_handoff = config.get('focused_handoff', False)
                 planner.advisor_continuation = config.get('advisor_continuation', False)
                 planner.revisit_close_photo = config.get('revisit_close_photo')
                 planner.show_launch_options = config.get('show_launch_options', False)

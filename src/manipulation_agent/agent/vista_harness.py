@@ -180,7 +180,7 @@ def vista_catalog(catalog: list[dict[str, Any]], *, visual_memory: bool = False,
 
 
 def vista_instructions(*, visual_memory: bool = False, notes: bool = False,
-                       predict_observe: bool = False) -> str:
+                       predict_observe: bool = False, dag_progress: bool = False) -> str:
     """Concise, strictly environment-neutral operating guidance for enabled VISTA switches."""
     parts: list[str] = []
     if predict_observe:
@@ -198,7 +198,12 @@ def vista_instructions(*, visual_memory: bool = False, notes: bool = False,
             'for act) or to revisit/compare earlier frames without walking back or reopening closed enclosures. '
             'Archived views are read-only; act always targets a newest image_ref.'
         )
-    if notes:
+    if notes and dag_progress:
+        parts.append(
+            'Record work status and next steps in the DAG. Use read_notes and update_notes for '
+            'observed places, object identities, and useful photo references across sessions.'
+        )
+    elif notes:
         parts.append(
             'Persistent notes (0 action steps): use update_notes / read_notes to maintain concise Markdown notes in '
             'scene_map (observed areas, items, closed-enclosure contents, and key image_ref bookmarks) and working '

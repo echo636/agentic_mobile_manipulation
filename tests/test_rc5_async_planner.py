@@ -1,6 +1,8 @@
 """Exercise both public memory interfaces and a concurrent DAG on one live CPU bridge."""
 import asyncio
 import json
+import shutil
+import unittest
 from pathlib import Path
 import sys
 import threading
@@ -25,7 +27,7 @@ class RC5AsyncPlanner(RGBBridgeFixture):
             'mode': 'evidence', 'state': str(root / 'feedback-state.json'),
             'upstream_command': sys.executable,
             'upstream_args': ['-m', 'manipulation_agent.mcp_server', '--bridge', self.url,
-                              '--vista-visual-memory', 'on', '--vista-notes', 'on',
+                              '--vista-visual-memory', 'on', '--vista-notes', 'on', '--state-memory', 'on',
                               '--rolling-handoff-steps', '1', '--click-echo', 'on',
                               '--vista-state-dir', str(root / 'vista')],
         }))
@@ -76,6 +78,9 @@ class RC5AsyncPlanner(RGBBridgeFixture):
                 self.assertEqual(notice['actions_since_request'], 1)
                 self.assertEqual(notice['status'], 'ready')
                 self.assertEqual(len(captured), 1)
+                source = json.loads(captured[0]['input'][0]['content'][0]['text'])
+                self.assertEqual(source['actor_visible_state_memory'], json.loads(first.content[0].text)['state_memory'])
+                self.assertNotIn('_private_odometry', source['actor_visible_state_memory'])
                 resumed = PlanningSubagent(instruction=planner.instruction, model='fixture', effort='high',
                                            request=advisor, output=root / 'dag', capabilities='look')
                 self.addCleanup(resumed.events.close)
@@ -130,3 +135,89 @@ class RC5AsyncPlanner(RGBBridgeFixture):
         self.assertTrue({'visual_history','inspect_views','inspect_target','read_notes'} <= schemas[0])
         self.assertEqual(schemas[1] - schemas[0], {'update_plan', 'plan_task'})
         self.assertTrue(schemas[0] <= schemas[1])
+
+    def test_named_arm_refuses_unmatched_navigation_intervention(self):
+        from importlib.util import module_from_spec, spec_from_file_location
+        from contextlib import redirect_stderr
+        from io import StringIO
+        spec = spec_from_file_location('matched_controller', Path(__file__).resolve().parents[1] / 'scripts/run_codex_controller.py')
+        controller = module_from_spec(spec)
+        spec.loader.exec_module(controller)
+        errors = StringIO()
+        with redirect_stderr(errors), self.assertRaises(SystemExit):
+            controller.main(['--experiment-arm', 'dag', '--navigation-progress', '--instruction', 'Move.',
+                             '--output', self.temp.name, '--mcp-command', sys.executable,
+                             '--mcp-args-json', '["-m","manipulation_agent.mcp_server"]'])
+        self.assertIn('--navigation-progress conflicts with --experiment-arm dag', errors.getvalue())
+
+    @unittest.skipUnless(shutil.which('bwrap'), 'bubblewrap required for the native agy namespace')
+    def test_gemini_native_project_and_live_catalog_for_all_four_matched_arms(self):
+        from importlib.util import module_from_spec, spec_from_file_location
+        import os
+        from unittest.mock import patch
+        from manipulation_agent.clients.agy import AgyAdapter
+        from manipulation_agent.clients.types import ClientCapability, ClientRunResult
+
+        spec = spec_from_file_location('merged_arms', Path(__file__).resolve().parents[1] / 'scripts/run_codex_controller.py')
+        controller = module_from_spec(spec)
+        spec.loader.exec_module(controller)
+        root = Path(self.temp.name)
+        (root / '.gemini/antigravity-cli').mkdir(parents=True)
+        (root / 'config.toml').write_text('[model_providers.fixture]\nname="fixture"\nenv_key="TEST_PLANNER_ENV"\n')
+        env = {'CODEX_HOME': str(root), 'PYTHONPATH': self.env['PYTHONPATH'], 'TEST_PLANNER_ENV': 'dummy-test-value'}
+        common = ['--client', 'agy', '--model', 'gemini-fixture', '--reasoning-effort', 'medium',
+                  '--instruction', 'Inspect the kitchen.', '--rolling-handoff-steps', '60', '--mcp-command', sys.executable,
+                  '--mcp-args-json', json.dumps(['-m', 'manipulation_agent.mcp_server', '--bridge', self.url])]
+        class ReadyForModel(Exception):
+            pass
+
+        def at_checkpoint(project, output, *args, **kwargs):
+            if output.parent.name == 'continuations':
+                self.assertIn('Call initialize({})', project.argv[-1])
+                self.assertIn('visual_history', project.argv[-1])
+                raise ReadyForModel
+            (output / 'model_events.jsonl').write_text('')
+            return ClientRunResult(0, False, 0., 0., 0, cleanup_reason='rolling_handoff_step_limit')
+
+        catalogs = {}
+        with patch.dict(os.environ, env), patch('pathlib.Path.home', return_value=root), \
+             patch.object(AgyAdapter, 'probe', return_value=ClientCapability('agy', 'available')), \
+             patch.object(controller, 'StateMemory', side_effect=AssertionError('unexpected second memory ledger')), \
+             patch.object(AgyAdapter, 'run', side_effect=at_checkpoint):
+            for arm in ('base', 'memory', 'dag', 'dag-memory'):
+                with self.subTest(arm=arm):
+                    dag = 'dag' in arm
+                    mem = 'memory' in arm
+                    out = root / arm
+                    extra = ['--planner-provider-profile', 'fixture', '--planner-provider-gateway', self.url] if dag else []
+                    try:
+                        exit_code = controller.main([*common, '--experiment-arm', arm, '--output', str(out), *extra], allow_client=True)
+                    except ReadyForModel:
+                        pass
+                    else:
+                        meta = json.loads((out / 'controller.json').read_text())
+                        detail = meta.get('reason') or meta.get('failure_stage')
+                        errors = out / 'mcp_preflight.stderr.log'
+                        self.fail(f'{arm} exited {exit_code}: {detail} {errors.read_text() if errors.exists() else ""}')
+                    preflight = json.loads((out / 'mcp_preflight.json').read_text())
+                    self.assertEqual(preflight['status'], 'passed')
+                    catalogs[arm] = set(preflight['tool_names'])
+                    rule = (out / 'agy_project/GEMINI.md').read_text()
+                    self.assertIn('reference_image_ref?', rule)
+                    self.assertIn('outcome: achieved, blocked', rule)
+                    self.assertNotIn('achieved|blocked|aborted', rule)
+                    self.assertEqual('item_label?' in rule, mem)
+                    self.assertEqual('plan_task(' in rule, dag)
+                    self.assertEqual('read_notes(' in rule, mem)
+                    self.assertEqual('Record work status and next steps in the DAG' in rule, dag and mem)
+                    self.assertTrue({'visual_history', 'inspect_views', 'inspect_target'} <= catalogs[arm])
+                    self.assertNotIn('dummy-test-value', (out / 'agy_isolated_gemini/mcp_config.json').read_text())
+                    feedback = json.loads((out / 'feedback_config.json').read_text())
+                    self.assertFalse(feedback['automatic_visual_history'])
+                    if dag:
+                        planner = json.loads((out / 'planner_config.json').read_text())
+                        self.assertTrue(all(planner[k] for k in ('async_planner','work_checkpoints','work_revisits','plan_trip_handoffs')))
+                        self.assertFalse(planner['work_boundary_handoff'])
+        self.assertEqual(catalogs['dag'] - catalogs['base'], {'update_plan','plan_task','read_plan'})
+        self.assertEqual(catalogs['memory'] - catalogs['base'], {'read_notes','update_notes'})
+        self.assertEqual(catalogs['dag-memory'], catalogs['dag'] | catalogs['memory'])
