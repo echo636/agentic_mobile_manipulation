@@ -295,6 +295,8 @@ def main(argv=None, *, allow_client=False):
                    help='Codex only: direct exposes MCP tools as model functions instead of code-mode exec')
     p.add_argument('--codex-context', choices=['client_default', 'minimal'], default='client_default',
                    help='Codex only: minimal removes Codex base prompt, skills, environment and native tools')
+    p.add_argument('--planner-client', choices=['codex','gemini'], default='codex', help='Protocol used by the independent visual advisor')
+    p.add_argument('--planner-ordering', choices=['default','model','solver'], default='default', help='Compare the advisor and local scheduler on the same cost model')
     p.add_argument('--planner-model', help='Optional independent visual planning model; basic-skills profile only')
     p.add_argument('--planner-reasoning-effort', default='xhigh', choices=['low','medium','high','xhigh','max','ultra'])
     p.add_argument('--planner-python', default=sys.executable, help='Controller-side interpreter with the MCP extra')
@@ -557,6 +559,13 @@ def main(argv=None, *, allow_client=False):
         p.error('Permanent route forks require Codex and a nonnegative count')
     planner_provider = args.planner_provider_profile or args.model_provider_profile
     planner_gateway = args.planner_provider_gateway or args.model_provider_gateway
+    if (args.planner_client == 'gemini' or args.planner_ordering != 'default') and not args.planner_model:
+        p.error('Advisor client and ordering options require --planner-model')
+    if args.planner_client == 'gemini':
+        planner_provider = args.planner_provider_profile or 'gemini'
+        planner_gateway = args.planner_provider_gateway
+        if not os.environ.get('MAS_GEMINI_PLANNER_KEY'):
+            p.error('Set MAS_GEMINI_PLANNER_KEY for the Gemini advisor')
     if args.planner_model and (args.agent_profile != 'basic-skills' or not planner_provider or not planner_gateway):
         p.error('The planning subagent requires basic-skills and an explicit provider/gateway')
     if args.actor_dag and (args.agent_profile != 'basic-skills' or args.planner_model):
@@ -719,7 +728,9 @@ def main(argv=None, *, allow_client=False):
     if args.planner_model or args.actor_dag:
         # Codex filters MCP subprocess environments. Forward names, never write credential values.
         mcp_env_vars = (*mcp_env_vars, 'PYTHONPATH', 'CODEX_HOME', 'MAS_CLIENT_STATE_ROOT', 'no_proxy', 'NO_PROXY')
-        if args.planner_model:
+        if args.planner_client == 'gemini':
+            mcp_env_vars += ('MAS_GEMINI_PLANNER_KEY',)
+        elif args.planner_model:
             provider_path = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))) / 'config.toml'
             provider = tomllib.loads(provider_path.read_text())['model_providers'][planner_provider]
             if provider.get('env_key'):
@@ -754,6 +765,7 @@ def main(argv=None, *, allow_client=False):
             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
             plan_trip_handoffs=args.plan_trip_handoffs, continue_ready_work=args.continue_ready_work,
             instruction=args.instruction, provider=planner_provider, gateway=planner_gateway,
+            planner_client=args.planner_client, ordering=args.planner_ordering,
             upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json),
             output=str((args.output / 'planner').resolve()))
         planner_path = (args.output / 'planner_config.json').resolve()

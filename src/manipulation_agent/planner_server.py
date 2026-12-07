@@ -279,10 +279,18 @@ async def run(config):
     from mcp.client.stdio import stdio_client
 
     actor_authored = config.get('actor_authored', False)
-    request = None if actor_authored else CodexPlannerRequest(
-        output=config['output'], provider=config['provider'], gateway=config['gateway'])
+    request = None
+    if not actor_authored:
+        if config.get('planner_client', 'codex') == 'gemini':
+            from .clients.gemini_planner import GeminiPlannerRequest
+            request = GeminiPlannerRequest(output=config['output'], gateway=config['gateway'])
+        else:
+            request = CodexPlannerRequest(output=config['output'], provider=config['provider'], gateway=config['gateway'])
+        if config.get('ordering', 'default') != 'default':
+            from .agent.advisor_ordering import OrderedRequest
+            request = OrderedRequest(request, config['ordering'], config['output'])
     server_args = StdioServerParameters(command=config['upstream_command'],
-                                        args=config['upstream_args'], env=dict(os.environ))
+                                        args=config['upstream_args'], env={k:v for k,v in os.environ.items() if k != 'MAS_GEMINI_PLANNER_KEY'})
     async with stdio_client(server_args) as streams:
         async with ClientSession(*streams) as session:
             await session.initialize()
