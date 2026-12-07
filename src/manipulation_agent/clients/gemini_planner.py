@@ -90,13 +90,20 @@ class GeminiPlannerRequest:
             if meta['finish_reason'] != 'STOP':
                 raise RuntimeError('Gemini planner returned no complete candidate')
             answer = ''.join(p.get('text', '') for p in candidate.get('content', {}).get('parts', []) if not p.get('thought'))
-            parsed = json.loads(answer)
+            meta.update(usage=data.get('usageMetadata'), returned_model=data.get('modelVersion'))
+            try:
+                parsed = json.loads(answer)
+            except ValueError:
+                meta['output_error'] = 'invalid_json'
+                raise
             try:
                 validate(parsed, body['generationConfig']['responseJsonSchema'])
             except ValidationError as exc:
-                raise ValueError('Gemini planning answer did not match the requested schema') from exc
+                meta.update(output_error='schema', field_path=list(exc.absolute_path), failed_rule=exc.validator)
+                write_json(output / 'invalid_answer.json', parsed)
+                raise ValueError(f'Gemini planning answer failed {exc.validator} at {list(exc.absolute_path)}') from None
             write_json(output / 'answer.json', parsed)
-            meta.update(status='completed', usage=data.get('usageMetadata'), returned_model=data.get('modelVersion'))
+            meta['status'] = 'completed'
             return {'status':'completed', 'usage':meta['usage'], 'client_call':str(output),
                     'output':[{'type':'message','content':[{'type':'output_text','text':answer}]}]}
         finally:
