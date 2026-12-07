@@ -40,3 +40,24 @@ def test_gemini_answer(tmp_path,monkeypatch,response,accepted):
             with pytest.raises((ValueError,RuntimeError)):
                 request(payload())
     assert json.loads(next(tmp_path.glob('calls/*/client_result.json')).read_text())['status']==('completed' if accepted else 'failed')
+
+def test_invalid_optional_timing_preserves_the_actual_robot_plan(tmp_path, monkeypatch):
+    import httpx
+    from manipulation_agent.agent.advisor_ordering import OrderedRequest
+    from manipulation_agent.agent.planning_subagent import PLAN_SCHEMA, parse_plan
+
+    data = payload()
+    data['text']['format'] = {'name':'remaining_work','schema':PLAN_SCHEMA}
+    plan = dict(nodes=[dict(id='put_away',work='Put the object away.',after=[])], next=['put_away'],memory=[])
+    monkeypatch.setenv('MAS_GEMINI_PLANNER_KEY','test-only')
+    async def malformed_cost(client,url,**kwargs):
+        value=json.dumps({**plan,'cost_model':'takes a while'})
+        return httpx.Response(200,json={'candidates':[{'finishReason':'STOP','content':{'parts':[{'text':value}]}}]})
+    client=GeminiPlannerRequest(output=tmp_path,gateway='https://example.invalid')
+    with patch.object(httpx.AsyncClient,'post',malformed_cost):
+        response=OrderedRequest(client,'solver',tmp_path)(data)
+        assert parse_plan(response)==plan
+        assert json.loads(next(tmp_path.glob('ordering/*.json')).read_text())['selected']=='model'
+        plan['nodes'][0]['after']='invalid'
+        with pytest.raises(ValueError):
+            OrderedRequest(client,'solver',tmp_path)(data)

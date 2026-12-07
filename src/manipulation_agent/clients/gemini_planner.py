@@ -43,7 +43,7 @@ class GeminiPlannerRequest:
 
     def request_cancellable(self, payload, cancel):
         import httpx
-        from jsonschema import ValidationError, validate
+        from jsonschema import Draft202012Validator, ValidationError, validate
 
         body = gemini_body(payload)
         key = os.environ['MAS_GEMINI_PLANNER_KEY']
@@ -96,12 +96,25 @@ class GeminiPlannerRequest:
             except ValueError:
                 meta['output_error'] = 'invalid_json'
                 raise
+            schema = body['generationConfig']['responseJsonSchema']
             try:
-                validate(parsed, body['generationConfig']['responseJsonSchema'])
+                validate(parsed, schema)
             except ValidationError as exc:
                 meta.update(output_error='schema', field_path=list(exc.absolute_path), failed_rule=exc.validator)
                 write_json(output / 'invalid_answer.json', parsed)
-                raise ValueError(f'Gemini planning answer failed {exc.validator} at {list(exc.absolute_path)}') from None
+                # The order comparison is optional. Keep all robot plan fields if only pricing is invalid.
+                if payload['text']['format'].get('name') != 'remaining_work' or 'cost_model' not in schema.get('properties', {}) or not isinstance(parsed, dict):
+                    raise ValueError(f'Gemini planning answer failed {exc.validator} at {list(exc.absolute_path)}') from None
+                core = {k: v for k, v in parsed.items() if k != 'cost_model'}
+                core_schema = {**schema, 'properties': {k: v for k, v in schema['properties'].items() if k != 'cost_model'},
+                               'required': [k for k in schema['required'] if k != 'cost_model']}
+                core_error = next(Draft202012Validator(core_schema).iter_errors(core), None)
+                if core_error:
+                    meta.update(field_path=list(core_error.absolute_path), failed_rule=core_error.validator)
+                    raise ValueError(f'Gemini plan fields failed validation at {list(core_error.absolute_path)}') from None
+                parsed = core
+                answer = json.dumps(core, ensure_ascii=False)
+                meta['ordering_input'] = 'invalid_cost_model_dropped'
             write_json(output / 'answer.json', parsed)
             meta['status'] = 'completed'
             return {'status':'completed', 'usage':meta['usage'], 'client_call':str(output),
