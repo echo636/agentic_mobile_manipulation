@@ -1,6 +1,7 @@
 """Antigravity CLI (`agy`) adapter with bwrap config isolation, PreToolUse MCP-only gate, and RGB delivery."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -83,6 +84,12 @@ ROBOT_TOOL_PROMPT = (
 )
 
 
+INLINE_TOOL_PROMPT = (
+    "Use call_mcp_tool with ServerName='manipulation' for robot tools. "
+    "Camera images accompany the latest visual tool result in the order listed in its receipt."
+)
+
+
 class AgyAdapter(ClientAdapter):
     name = "agy"
     fallback_paths = ("~/.gemini/bin/agy", "~/.local/bin/agy")
@@ -93,6 +100,16 @@ class AgyAdapter(ClientAdapter):
         "--conversation",
         "--model",
     )
+
+    def run(self, project, output, timeout, on_start=None, *, max_robot_calls=0):
+        if (project.client_storage or {}).get('automatic_camera_images'):
+            from .agy_images import camera_endpoint
+            with camera_endpoint(os.environ['GOOGLE_GEMINI_BASE_URL'], os.environ['GEMINI_API_KEY'],
+                                 Path(project.client_storage['isolated_cli_dir']),
+                                 Path.home() / '.gemini/antigravity-cli', output / 'camera_requests.jsonl') as env:
+                active = replace(project, env_overlay={**project.env_overlay, **env})
+                return super().run(active, output, timeout, on_start, max_robot_calls=max_robot_calls)
+        return super().run(project, output, timeout, on_start, max_robot_calls=max_robot_calls)
 
     def prepare_resume(self, project: PreparedProject, thread_id: str, prompt: str) -> PreparedProject:
         """Resume a recorded Agy conversation against the same live MCP episode."""
@@ -133,7 +150,8 @@ class AgyAdapter(ClientAdapter):
             arg for i, arg in enumerate(argv[:-1])
             if arg != "--conversation" and (i == 0 or argv[i - 1] != "--conversation")
         ]
-        agy_prompt = f"{ROBOT_TOOL_PROMPT} End the episode with the robot's finish tool.\n{prompt}"
+        tool_prompt = INLINE_TOOL_PROMPT if (project.client_storage or {}).get('automatic_camera_images') else ROBOT_TOOL_PROMPT
+        agy_prompt = f"{tool_prompt} End the episode with the robot's finish tool.\n{prompt}"
         command = [*base_argv, f"-p={agy_prompt}"]
         if prefix:
             command = [*prefix, "--", *command]
@@ -290,12 +308,15 @@ class AgyAdapter(ClientAdapter):
             agy_cmd += ["--effort", effort]
 
         finish_instruction = " End the episode with the robot's finish tool." if 'finish' in tool_names else ""
-        agy_prompt = f"{ROBOT_TOOL_PROMPT}{finish_instruction}\n{config.instruction}"
+        automatic_images = bool(os.environ.get('GEMINI_API_KEY') and os.environ.get('GOOGLE_GEMINI_BASE_URL'))
+        tool_prompt = INLINE_TOOL_PROMPT if automatic_images else ROBOT_TOOL_PROMPT
+        agy_prompt = f"{tool_prompt}{finish_instruction}\n{config.instruction}"
         agy_cmd.append(f"-p={agy_prompt}")
 
         command = [*prefix, "--", *agy_cmd]
         storage = {
             "isolated_cli_dir": str(isolated_cli),
+            "automatic_camera_images": automatic_images,
             "mcp_config": str(mcp_cfg_path),
             "auth_copied": False,
             "home_changed": False,
