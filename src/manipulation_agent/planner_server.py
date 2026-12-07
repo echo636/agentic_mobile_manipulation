@@ -24,6 +24,7 @@ async def create_server(session, planner, *, review=None, navigation_review=None
     lock = asyncio.Lock()
     from .agent.access_photos import AccessPhotos
     access_photos = AccessPhotos()
+    resume_saved_plan = planner.plan is not None
     work_turn = None
     if planner.work_boundary_handoff:
         from .agent.work_handoff import WorkTurn
@@ -53,6 +54,7 @@ async def create_server(session, planner, *, review=None, navigation_review=None
     def wrap(name):
         async def invoke(**arguments):
             async def call():
+                nonlocal resume_saved_plan
                 if work_turn and work_turn.transferred:
                     return [types.TextContent(type='text', text=json.dumps({
                         'ok': True, 'closed': False, 'message': 'Control passed to the next robot work turn.'}))]
@@ -147,6 +149,14 @@ async def create_server(session, planner, *, review=None, navigation_review=None
                     if resume:
                         result = result.model_copy(update={'content': [*result.content, types.TextContent(
                             type='text', text=json.dumps(resume, ensure_ascii=False))]})
+                if name == 'initialize' and resume_saved_plan and not work_turn and not result.isError and planner.observation:
+                    # A rolling rc5 handoff starts a fresh MCP process in the same episode.
+                    # Return the actor's saved public work once, including partial progress.
+                    saved = {k: planner.plan[k] for k in ('version', 'nodes', 'next', 'memory', 'execution')
+                             if k in planner.plan}
+                    result = result.model_copy(update={'content': [*result.content, types.TextContent(
+                        type='text', text=json.dumps({'saved_plan': saved}, ensure_ascii=False))]})
+                    resume_saved_plan = False
                 if planner.review_edited_work and name == 'act':
                     from .agent.edited_work import review as review_method
                     body = json.loads(result.content[0].text)
@@ -262,10 +272,18 @@ async def run(config):
     from mcp.client.stdio import stdio_client
 
     actor_authored = config.get('actor_authored', False)
-    request = None if actor_authored else CodexPlannerRequest(
-        output=config['output'], provider=config['provider'], gateway=config['gateway'])
+    request = None
+    if not actor_authored:
+        if config.get('planner_client', 'codex') == 'gemini':
+            from .clients.gemini_planner import GeminiPlannerRequest
+            request = GeminiPlannerRequest(output=config['output'], gateway=config['gateway'])
+        else:
+            request = CodexPlannerRequest(output=config['output'], provider=config['provider'], gateway=config['gateway'])
+        if config.get('ordering', 'default') != 'default':
+            from .agent.advisor_ordering import OrderedRequest
+            request = OrderedRequest(request, config['ordering'], config['output'])
     server_args = StdioServerParameters(command=config['upstream_command'],
-                                        args=config['upstream_args'], env=dict(os.environ))
+                                        args=config['upstream_args'], env={k:v for k,v in os.environ.items() if k != 'MAS_GEMINI_PLANNER_KEY'})
     async with stdio_client(server_args) as streams:
         async with ClientSession(*streams) as session:
             await session.initialize()

@@ -34,7 +34,9 @@ def free_port():
 
 
 @unittest.skipUnless(HAS_MCP, 'Install the pinned [mcp] extra for wire integration tests')
-class MCPTransports(unittest.IsolatedAsyncioTestCase):
+class RGBBridgeFixture(unittest.IsolatedAsyncioTestCase):
+    profile = "skills"
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -51,7 +53,7 @@ class MCPTransports(unittest.IsolatedAsyncioTestCase):
         code = ('from manipulation_agent.transport import bridge; bridge.CLOSED_REPLAY_SECONDS=0.1; '
                 'from manipulation_agent.vision_cli import main; raise SystemExit(main())')
         self.backend = subprocess.Popen([sys.executable, '-c', code, '--backend', 'mock',
-            '--port', str(self.port), '--output', str(self.output), '--agent-profile', 'skills', '--rgb-reference-review'],
+            '--port', str(self.port), '--output', str(self.output), '--agent-profile', self.profile, '--rgb-reference-review'],
             cwd=ROOT, env=self.env, stdout=subprocess.DEVNULL, stderr=self.errors)
         self.addCleanup(self.stop, self.backend)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -76,6 +78,8 @@ class MCPTransports(unittest.IsolatedAsyncioTestCase):
             except subprocess.TimeoutExpired:
                 process.kill(); process.wait(timeout=5)
 
+
+class MCPTransports(RGBBridgeFixture):
     @asynccontextmanager
     async def client(self, transport):
         from mcp import ClientSession, StdioServerParameters

@@ -128,7 +128,67 @@ are proposals only, with unchanged collision and settling acceptance checks.
     return result
 
 
-def select_inside_release(backend, held, target, contents, *, point=None, residents=()):
+def rests_on_resident(resting_center, extent, resident_bounds, *, footprint_share=.2, tolerance=.02):
+    """True when the item's footprint would sit over an existing content's top.
+
+    Residents are valid supports (a cookie on a sandwich), but a click on an
+    appliance front is higher than its floor, so the 3-D click distance used
+    to prefer the top of an earlier mug over free rack space; the stacked mug
+    toppled out (C4 dishwasher). People put a dish beside, not on, another
+    when there is room. Ordering only: stacking stays available when full.
+    """
+    half = [e/2 for e in extent]
+    bottom = resting_center[2] - half[2]
+    footprint = max(extent[0]*extent[1], 1e-12)
+    for low, high in resident_bounds:
+        if abs(bottom - high[2]) > tolerance:
+            continue
+        overlap = 1.
+        for i in (0, 1):
+            overlap *= max(0., min(resting_center[i]+half[i], high[i]) - max(resting_center[i]-half[i], low[i]))
+        if overlap/footprint > footprint_share:
+            return True
+    return False
+
+
+def inward_margin_deficit(center, extent, low, high, approach, *, margin=.10, bucket=.02):
+    """Bucketed shortfall of the item's distance from the cavity's near side.
+
+    The near side is the volume face the robot approaches from, i.e. the
+    opening of a front-loading appliance. A model clicks the visible exterior,
+    so the nearest-to-click proposal sat at the opening edge and slid onto the
+    open door (C4 dishwasher mug, oven rack). Like a person pushing a dish in,
+    prefer at least ``margin`` of inward clearance, capped at half the free
+    depth so shallow containers centre the item instead of hugging the back.
+    Ordering only; every physical and Inside check is unchanged.
+    """
+    if approach is None:
+        return 0, None
+    ax, ay = approach
+    along = lambda x, y: x*ax + y*ay
+    near = min(along(a, b) for a in (low[0], high[0]) for b in (low[1], high[1]))
+    far = max(along(a, b) for a in (low[0], high[0]) for b in (low[1], high[1]))
+    half = (abs(ax)*extent[0] + abs(ay)*extent[1]) / 2
+    clearance = along(center[0], center[1]) - half - near
+    required = min(margin, max(0., far - near - 2*half) / 2)
+    return round(max(0., required - clearance) / bucket), clearance
+
+
+def approach_direction(backend, volume_center):
+    """Horizontal unit vector from the robot base toward the receiving volume."""
+    robot = getattr(backend, 'robot', None)
+    if robot is None:
+        return None
+    try:
+        base = robot.get_position_orientation()[0]
+        dx, dy = float(volume_center[0]) - float(base[0]), float(volume_center[1]) - float(base[1])
+    except Exception:
+        return None
+    norm = math.hypot(dx, dy)
+    return (dx/norm, dy/norm) if norm > 1e-6 else None
+
+
+def select_inside_release(backend, held, target, contents, *, point=None, residents=(), exclude_positions=()):
     """Choose one pose from current geometry without moving or simulating bodies."""
     from omnigibson.utils import transform_utils as T
     from .closure_clearance import closed_geometry_overlap, closed_geometry_proposals
@@ -165,6 +225,9 @@ def select_inside_release(backend, held, target, contents, *, point=None, reside
         vr = T.quat2mat(vq)
         cavity = (volume.visual_boundary_points_world - vp) @ vr
         volume_geometry.append((volume, vlo, vhi, vp, vr, cavity.amin(0).tolist(), cavity.amax(0).tolist()))
+    approaches = {volume.prim_path: approach_direction(backend, (vlo + vhi) / 2)
+                  for volume, vlo, *_ in volume_geometry}
+    resident_bounds = [tuple(v.tolist() for v in row[0].aabb) for row in residents]
     proposals = []; seen = set(); ray_cache = {}
     clearance = .025 + .5 * 9.81 * backend.og.sim.get_physics_dt() ** 2
 
@@ -235,35 +298,78 @@ def select_inside_release(backend, held, target, contents, *, point=None, reside
                             center.tolist(), extent.tolist(), clearance, resident_bounds)
                         distance = float(torch.linalg.vector_norm(center - point)) if point is not None else float(center[2])
                         domain_rank = {'support_inset': 0, 'support_full_volume': 1, 'inset': 2, 'full_volume': 3}[effective_kind]
+                        inward_deficit, inward_clearance = inward_margin_deficit(
+                            resting_center, extent.tolist(), vlo.tolist(), vhi.tolist(),
+                            approaches[volume.prim_path])
+                        stacked = rests_on_resident(resting_center, extent.tolist(), resident_bounds)
                         priority = (
                             round(protrusion, 5),
                             closed_overlap,
                             domain_rank,
+                            stacked,
                             meets_resident,
+                            inward_deficit,
                             label == 'unladen_face_proposal',
                             distance,
                         )
-                        proposals.append((priority, position, quat, center, extent, volume, effective_kind, label))
+                        proposals.append((priority, position, quat, center, extent, volume, effective_kind, label,
+                                          inward_clearance))
     pose_score = backend._inside_pose_overlap_ranker(held, assembly)
     envelope_score = backend._inside_overlap_ranker(assembly)
-    selected = None; best = None; scored = 0
+    selected = None; best = None; scored = 0; used_tight_clearance = None
     # Bounds order candidates; they do not veto a pose in a hollow receiver.
     # One physical release, below the caller, determines the actual outcome.
-    for candidate in sorted(proposals, key=lambda row: row[0]):
+    sorted_proposals = sorted(proposals, key=lambda row: row[0])
+    for candidate in sorted_proposals:
         check()
         priority, position, quat, center, extent, *_ = candidate
+        # rc1 A5: a pose already tried by the placement settle fallback is skipped (within 1 cm).
+        if any(float(torch.linalg.norm(position - torch.as_tensor(q, dtype=position.dtype, device=position.device))) < 0.01
+               for q in exclude_positions):
+            continue
         overlap = (pose_score(position, quat) if pose_score is not None else 0)
         if particles: overlap += envelope_score(center.tolist(), extent.tolist())
         scored += 1
         rank = (overlap, *priority)
         if best is None or rank < best: best, selected = rank, candidate
         if overlap == 0: break
+    # rc4 tight-headroom fallback: only when every standard 2.5 cm drop-clearance proposal overlaps
+    # (e.g. a 9.9 cm dish placed onto a lower oven/fridge shelf with ~10.5 cm headroom below an upper
+    # rack or resident), test the same internal support proposals lowered to 3 mm clearance so the
+    # released object does not spawn interpenetrating the shelf or resident directly above it.
+    tight_clearance = 0.003
+    if best is not None and best[0] > 0 and clearance > tight_clearance + 1e-4:
+        drop_delta = clearance - tight_clearance
+        for candidate in sorted_proposals:
+            check()
+            priority, position, quat, center, extent, volume, effective_kind, label, inward_clearance = candidate
+            if not effective_kind.startswith('support_'):
+                continue
+            tight_pos = position.clone()
+            tight_pos[2] = tight_pos[2] - drop_delta
+            if any(float(torch.linalg.norm(tight_pos - torch.as_tensor(q, dtype=tight_pos.dtype, device=tight_pos.device))) < 0.01
+                   for q in exclude_positions):
+                continue
+            tight_center = center.clone()
+            tight_center[2] = tight_center[2] - drop_delta
+            overlap = (pose_score(tight_pos, quat) if pose_score is not None else 0)
+            if particles: overlap += envelope_score(tight_center.tolist(), extent.tolist())
+            scored += 1
+            rank = (overlap, *priority)
+            if overlap < best[0] or (overlap == best[0] and rank < best):
+                best = rank
+                selected = (priority, tight_pos, quat, tight_center, extent, volume, effective_kind, label, inward_clearance)
+                used_tight_clearance = tight_clearance
+            if overlap == 0:
+                break
     if selected is None:
         raise SkillError('sampling_error', 'No receiving pose in the selected container')
-    _, position, quat, _, _, volume, kind, label = selected
+    _, position, quat, _, _, volume, kind, label, inward_clearance = selected
     return dict(pose=(position, quat), volume=volume.prim_path, domain=kind,
                 orientation_source=label, candidates=len(proposals), scored=scored,
-                proposal_overlap_score=best[0])
+                proposal_overlap_score=best[0],
+                **({'tight_headroom_clearance_m': used_tight_clearance} if used_tight_clearance is not None else {}),
+                inward_clearance_m=None if inward_clearance is None else round(inward_clearance, 4))
 
 
 def closure_preference_available(backend):

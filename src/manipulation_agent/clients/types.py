@@ -44,9 +44,10 @@ class ClientConfig:
     model_provider_profile: str | None = None
     model_provider_gateway: str | None = None
     mcp_env_vars: tuple[str, ...] = ()
+    tool_catalog: tuple[dict, ...] = ()
 
     def __post_init__(self):
-        if self.client not in {"codex", "opencode", "kimi", "claude"}:
+        if self.client not in {"codex", "opencode", "kimi", "claude", "agy"}:
             raise ValueError(f"Unsupported client: {self.client}")
         if self.timeout is not None and self.timeout <= 0:
             raise ValueError("timeout must be positive")
@@ -56,8 +57,8 @@ class ClientConfig:
             raise ValueError("model and mcp_command must be nonempty")
         if self.reasoning_effort is not None and self.reasoning_effort not in {'low','medium','high','xhigh','max','ultra'}:
             raise ValueError('Unsupported reasoning effort')
-        if self.client not in {'codex', 'claude'} and self.reasoning_effort is not None:
-            raise ValueError('Reasoning effort is supported only for Codex and Claude')
+        if self.client not in {'codex', 'claude', 'agy'} and self.reasoning_effort is not None:
+            raise ValueError('Reasoning effort is supported only for Codex, Claude and Agy')
         if self.client != 'codex' and self.model_provider_profile is not None:
             raise ValueError('Codex provider profiles apply only to the Codex client')
         if self.model_provider_gateway is not None and (self.client != 'codex' or not self.model_provider_profile):
@@ -88,6 +89,7 @@ class PreparedProject:
     native_sessions: Path | None = None
     client_storage: dict | None = None
     mcp_prefix: list[str] = field(default_factory=list)
+    handoff_request: Path | None = None
 
 
 @dataclass

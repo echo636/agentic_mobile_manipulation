@@ -93,9 +93,19 @@ LOCAL_STANCE_MESSAGES = {
 }
 
 
+RELEASED_STAGES = frozenset({
+    'released_placement_unconfirmed', 'released_supported_not_adjacent',
+    'released_supported_payload_unconfirmed', 'released_inside_payload_unconfirmed',
+})
+
+
 def public_execution_error(exc: SkillError) -> dict:
     code = exc.code if exc.code in ERROR_MESSAGES else "execution_error"
     result = {"code":code,"message":ERROR_MESSAGES[code],"world_may_have_changed":exc.changed}
+    if code == 'pre_condition_error' and exc.stage == 'released_rolled_back':
+        result.update(stage=exc.stage, message='Placement failed. The original grasp was restored.')
+    if code == 'postcondition_error' and exc.stage == 'rollback_unconfirmed':
+        result.update(stage=exc.stage, message='Placement failed. The gripper state could not be confirmed.')
     if code == 'pre_condition_error' and exc.stage == 'unsupported_object_action':
         result.update(stage=exc.stage, message='The selected object does not support the requested '
                       'open/close or switch action. This is not a blocked mechanism; '

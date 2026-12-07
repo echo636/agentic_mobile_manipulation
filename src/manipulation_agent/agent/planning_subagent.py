@@ -128,6 +128,7 @@ class PlanningSubagent:
         plan_path = self.output / 'plan.json'
         self.plan = json.loads(plan_path.read_text()) if plan_path.exists() else None
         self.selection_context = []
+        self.public_state_memory = None
         self.observation = None
         self.hand = None
         self.images = []
@@ -165,6 +166,8 @@ class PlanningSubagent:
         """Receive only the same MCP reply as the actor, including actual pixels."""
         body = next((json.loads(part.text) for part in result.content
                      if part.type == 'text' and part.text.startswith('{')), {})
+        if 'state_memory' in body:
+            self.public_state_memory = body['state_memory']
         previous_revision = (self.observation or {}).get('revision')
         previous_clock = self.elapsed_robot_seconds
         remember_close = self.revisit_close_photo and name == 'act' and arguments.get('primitive') == 'close'
@@ -433,6 +436,8 @@ class PlanningSubagent:
             'recent_action_feedback': list(self.feedback),
             'earlier_feedback_omitted': self.feedback_count - len(self.feedback),
             'actions_since_plan': self.feedback_count, 'action_seconds_since_plan': self.action_seconds}
+        if self.public_state_memory is not None:
+            context['actor_visible_state_memory'] = self.public_state_memory
         if self.track_control_requests and self.plan is not None:
             from . import control_requests
             context['previous_plan'] = {k: v for k, v in self.plan.items() if k not in control_requests.MEMORY_FIELDS}

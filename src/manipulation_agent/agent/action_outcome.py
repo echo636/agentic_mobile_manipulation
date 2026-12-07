@@ -1,6 +1,6 @@
 """Public primitive outcomes from navigation, actuator commands and gripper measurements."""
 
-from ..observations.boundary import ERROR_MESSAGES, LOCAL_STANCE_MESSAGES
+from ..observations.boundary import ERROR_MESSAGES, LOCAL_STANCE_MESSAGES, RELEASED_STAGES
 
 NAVIGATION = {
     'reached': ('success', 'Reached the selected destination.'),
@@ -34,10 +34,7 @@ COMMAND_PROBLEMS = {
     'navigation_path_blocked': 'The selected route was blocked.',
 }
 PLACEMENTS = {'place_on_top', 'place_inside', 'place_under', 'place_next_to'}
-AFTER_RELEASE = {
-    'released_placement_unconfirmed', 'released_supported_not_adjacent',
-    'released_supported_payload_unconfirmed', 'released_inside_payload_unconfirmed',
-}
+AFTER_RELEASE = RELEASED_STAGES
 
 # These codes originate in simulator state checks. Describe only the rejected
 # operation, even when the lower-level diagnostic knows the state of the world.
@@ -89,6 +86,11 @@ def classify(primitive, raw, hand, previous_hand):
                  and motor.get('status') == 'completed'
                  and motor.get('verification') == 'executor_operation_only')
 
+    if primitive in PLACEMENTS and raw.get('ok') is False:
+        if error.get('stage') == 'released_rolled_back':
+            return 'failed', 'not_placed', 'Placement failed. The original grasp was restored.'
+        if error.get('stage') == 'rollback_unconfirmed':
+            return 'failed', 'incomplete', 'Placement failed. The gripper state could not be confirmed.'
     if dispatched is False:
         return 'failed', 'not_executed', refusal_reason(primitive, error)
     problem = COMMAND_PROBLEMS.get(error.get('code'))

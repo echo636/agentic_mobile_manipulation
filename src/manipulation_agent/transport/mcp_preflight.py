@@ -45,7 +45,11 @@ def check_server(command,args,expected,output,timeout=90):
             record['timings']['tools_received']=time.monotonic()-start
             record['phase']='schema_validation'
             wanted={t['name']:t['inputSchema'] for t in expected};found={t['name']:t['inputSchema'] for t in tools}
-            if wanted!=found:raise RuntimeError('MCP tool names or schemas differ from frozen controller catalog')
+            if wanted != found:
+                record['catalog_difference'] = {'missing': sorted(wanted.keys() - found.keys()),
+                    'extra': sorted(found.keys() - wanted.keys()),
+                    'changed': sorted(k for k in wanted.keys() & found.keys() if wanted[k] != found[k])}
+                raise RuntimeError('MCP tool names or schemas differ from frozen controller catalog: ' + str(record['catalog_difference']))
             record.update(status='passed',phase='complete',protocol_version=initialized.get('protocolVersion'),tool_names=sorted(found),
                           schema_sha256=hashlib.sha256(json.dumps(found,sort_keys=True).encode()).hexdigest())
             selector.close()

@@ -1,0 +1,114 @@
+donor_path	added	removed	also_changed_on_our_branch	decision
+README.md	1	1	no	历史架构或实验数据保留在来源提交，不混入新分支评分。
+docs/multi_mode_planning_benchmark_design_20261115.md	1	1	no	历史架构或实验数据保留在来源提交，不混入新分支评分。
+docs/rc5_11tasks_all_results_20261205.json	3276	0	no	历史架构或实验数据保留在来源提交，不混入新分支评分。
+docs/rc5_11tasks_harness_vs_baseline_20261203.md	163	0	no	历史架构或实验数据保留在来源提交，不混入新分支评分。
+docs/rc5_11tasks_noret_and_ablation_20261205.md	152	0	no	历史架构或实验数据保留在来源提交，不混入新分支评分。
+docs/rc5_11tasks_results_20261203.json	1047	0	no	历史架构或实验数据保留在来源提交，不混入新分支评分。
+pyproject.toml	1	0	yes	沿用本组依赖声明与解释器，保持与原控制器兼容。
+scripts/run_codex_controller.py	150	11	yes	在原控制器上接入记忆实验开关与可选滚动交接。
+skills/_options/operation-checks.md	13	0	no	保留原有技能说明及原子动作约定；RC5 指向额外动作或额外反馈。
+skills/pick-and-place/SKILL.md	1	1	yes	保留原有技能说明及原子动作约定；RC5 指向额外动作或额外反馈。
+skills/visual-manipulation/references/material-actions.md	1	1	yes	保留原有技能说明及原子动作约定；RC5 指向额外动作或额外反馈。
+src/manipulation_agent/agent/failure_memory.py	82	0	no	原执行器已提供回执。可选状态记忆使用对 agent 公开的结果，未加重复失败后的强制提示。
+src/manipulation_agent/agent/place_options.py	160	0	no	保留 RGB 自主选点，未添加地点列表或一键返回。
+src/manipulation_agent/agent/planning_subagent.py	3	1	yes	保留本组异步 DAG 与图更新接口；启用状态记忆时让顾问读取与执行模型相同的公开摘要。
+src/manipulation_agent/agent/receipt_next_step.py	45	0	no	保留本组原执行反馈，未追加推荐下一步的动作提示。
+src/manipulation_agent/agent/skill_runtime.py	5	1	yes	使用原技能包及现有工具说明，避免混入仅 RC5 能完成的调用。
+src/manipulation_agent/agent/stance_repeat.py	88	0	no	未加重复站位提示，便于按相同条件测模型与规划的作用。
+src/manipulation_agent/agent/state_memory.py	446	74	no	选择性接入，输入仅来自模型可见的图像引用和回执，结果待确认时保留不确定性。
+src/manipulation_agent/agent/task_notes.py	1	1	yes	接入可选 VISTA 工作笔记和场景笔记，保留原 task_notes 工具兼容性。
+src/manipulation_agent/agent/vision_policy.py	1	1	yes	保留本组基本操作与 DAG 提示，记忆工具单独说明。
+src/manipulation_agent/agent/vista_harness.py	876	0	no	接入视觉历史、主动检索/裁剪、两种笔记、可选会话交接。
+src/manipulation_agent/clients/agy.py	23	7	no	接入宇杰的 Antigravity 客户端并移回后续对当前 CLI 图片、会话和事件的适配。
+src/manipulation_agent/clients/base.py	62	0	yes	保留原生客户端生命周期，合入可选交接和客户端检测修复。
+src/manipulation_agent/clients/codex.py	1	1	yes	保留本组 Codex 适配及官方订阅任务入口。
+src/manipulation_agent/executors/articulation_hold.py	253	0	no	保留原生关节动力学。锁住已经打开的门会改变后续碰撞，需要独立的动力学对照。
+src/manipulation_agent/executors/carrier_registry.py	267	0	no	保留我们已有的实际支撑和抓取时载荷记录，未引入释放后按登记关系固定货物的行为。
+src/manipulation_agent/executors/carry.py	249	42	no	合入非切割动作抑制被动切碎、容器载荷的静止边界判断和可选的失败放置回滚。容器支撑优先取实际接触。
+src/manipulation_agent/executors/closure_clearance.py	46	44	no	保留已有的关门预演，未组合依赖关节锁的预演暂停及恢复逻辑。
+src/manipulation_agent/executors/cloth_actions.py	1	1	no	合入布料放置失败的释放阶段，并按当前手是否实际放开区分两种结果。
+src/manipulation_agent/executors/custom_task.py	266	5	no	保留原任务定义和评分器。RC5 的容量、烤焦、阶段性验收属于另一套基准。
+src/manipulation_agent/executors/floor_clearance.py	86	0	no	保留原可行走图。本分支另移回本组后来做的落点局部搜索；没有移入按家具类别膨胀占用区的策略。
+src/manipulation_agent/executors/frame_occupancy.py	37	0	no	全局遮挡物占用会改变可选路线，需要对本组场景重做地图对照。
+src/manipulation_agent/executors/glass_passthrough.py	78	0	no	按玻璃名称或薄片形状穿透射线可能把选择转移至遮挡物后，保留原选点语义。
+src/manipulation_agent/executors/inside_sampling.py	143	9	yes	合入窄空间 3 mm 备选、优先空余支撑、减少门边缘摆放。沿用原持物姿态和碰撞排名。
+src/manipulation_agent/executors/local_manipulation.py	30	4	yes	合入回滚后的世界变化标记，保留原来的局部操作器和时钟。
+src/manipulation_agent/executors/local_rgb.py	36	1	no	保留我们的像素绑定和站位路径，RC5 的柜门前方站位另需实机位姿和可达性回归。
+src/manipulation_agent/executors/material_transfer.py	69	4	no	分类拒绝封闭顶面的倾倒涉及壶盖、抽屉等不同几何，保留原材料语义，待通用几何实验。
+src/manipulation_agent/executors/omnigibson_backend.py	1	1	no	保留本组后端初始化及驱动约定。
+src/manipulation_agent/executors/omnigibson_rgb.py	509	29	yes	沿用我们的相机和原子动作。单独移回 cdf6baa 对不可站立地板的落点修复与同房间判断。
+src/manipulation_agent/executors/opening_stance.py	354	0	no	前方站位有潜在价值，当前选择保留已有的可达和碰撞检查；单独验证铰链柜、抽屉和遮挡后的侧向接近。
+src/manipulation_agent/executors/place_return.py	178	0	no	不引入地点直达动作。保持逐次 RGB 选点的原导航研究条件。
+src/manipulation_agent/executors/placement.py	266	36	yes	合入新增放置对柜内已有物品的物理检查，保留原释放、沉降和 native Inside 判断。
+src/manipulation_agent/executors/placement_footprint.py	282	0	no	保留原点击区域和支撑接触验证，未引入独立的承载物摆放模板。
+src/manipulation_agent/executors/placement_overlap.py	20	4	no	延续我们的碰撞排名和原生释放，当前不组合 RC5 的周边物体姿态复原试探。
+src/manipulation_agent/executors/placement_settle.py	55	0	no	保留原沉降时间与运动窗口，避免静默改变机器人时间与加热任务等待。
+src/manipulation_agent/executors/placement_stable.py	352	0	no	抽取原有物品留存、平移和倾倒检查至 placement_residents。未引入强行恢复周边物体的位置。
+src/manipulation_agent/executors/placement_transaction.py	79	0	no	合入放置后失败的场景、粒子和抓持恢复，默认关闭，可用 MAS_PLACE_TRANSACTIONAL=on 单独比较。
+src/manipulation_agent/executors/selection_assist.py	77	0	no	保留按模型实际像素选择目标，避免把点击错误自动修正为另一个资产。
+src/manipulation_agent/executors/support_judge.py	186	0	no	保留原接触与 native 关系。RC5 的额外验收规则会改变任务可比性。
+src/manipulation_agent/executors/surface_geometry.py	29	0	yes	保留原资产允许姿态，自动扶正可能改变倾倒、托盘和器皿的实验条件。
+src/manipulation_agent/executors/timed_processes.py	255	30	yes	保留我们已有的机器人时钟、检查窗和任务时间语义。RC5 新配方需与容量和烤焦条件配套验收。
+src/manipulation_agent/mcp_server.py	806	41	yes	保留原公开工具目录；新增记忆接口挂在外层代理，motor 无需承担。
+src/manipulation_agent/observations/boundary.py	103	1	yes	保留本组传感器来源与公开错误边界，新增事务实际恢复或恢复失败的公开回执。
+src/manipulation_agent/references/full_workflow_reference.py	122	21	no	基准参考过程与 RC5 验收条件绑定，留在来源提交。
+src/manipulation_agent/runtime/place_return.py	98	0	no	不引入地点直达动作。保持逐次 RGB 选点的原导航研究条件。
+src/manipulation_agent/runtime/vision_harness.py	133	54	yes	保留本组运行循环、相机刷新和独立评分器。
+src/manipulation_agent/tasks/custom_tasks.py	13	3	no	RC5 扩展任务需配套验收规则；本次不更换用户现用任务与评分。
+src/manipulation_agent/tools/action.py	7	1	yes	保持本组动作枚举和参数语义；不增加 scoop 或直达地点。
+src/manipulation_agent/tools/finish_evidence.py	685	0	no	保留原 finish 工具，不引入另一个以证据新鲜度为准的终止机制。
+src/manipulation_agent/tools/finish_guard.py	75	25	no	保留原终止契约，避免用强制续跑改变有无 DAG 的比较。
+src/manipulation_agent/tools/judge_mcp.py	28	0	no	不把基准侧的判定结果提供给模型。
+src/manipulation_agent/tools/tolerance.py	100	0	no	保留我们对像素和动作参数的校验，避免自动纠正改变模型选点。
+src/manipulation_agent/tools/zoom_select.py	107	0	no	使用当前视图与历史图检索、裁剪；不新增自动转移目标的动作。
+src/manipulation_agent/vision_cli.py	19	1	yes	修正原有 CLI 与 VisionHarness 构造参数不匹配，原 motor 直接启动。RC5 专用参数不伪装成可用。
+task_designs/cooking_v1/after_dinner_three_zone_reset/make_recipe.py	526	0	no	这份配方依赖 RC5 的任务约束，保留来源，未标成本组已支持或已跑通的任务。
+task_designs/cooking_v1/after_dinner_three_zone_reset/recipe.json	1557	0	no	这份配方依赖 RC5 的任务约束，保留来源，未标成本组已支持或已跑通的任务。
+task_designs/cooking_v1/dinner_burn_windows_errand/make_recipe.py	426	0	no	这份配方依赖 RC5 的任务约束，保留来源，未标成本组已支持或已跑通的任务。
+task_designs/cooking_v1/dinner_burn_windows_errand/recipe.json	1915	0	no	这份配方依赖 RC5 的任务约束，保留来源，未标成本组已支持或已跑通的任务。
+task_designs/cooking_v1/thaw_then_bake_two_rooms/make_recipe.py	406	0	no	这份配方依赖 RC5 的任务约束，保留来源，未标成本组已支持或已跑通的任务。
+task_designs/cooking_v1/thaw_then_bake_two_rooms/recipe.json	1801	0	no	这份配方依赖 RC5 的任务约束，保留来源，未标成本组已支持或已跑通的任务。
+task_designs/cooking_v1/three_appliance_brunch/make_recipe.py	401	0	no	这份配方依赖 RC5 的任务约束，保留来源，未标成本组已支持或已跑通的任务。
+task_designs/cooking_v1/three_appliance_brunch/recipe.json	1428	0	no	这份配方依赖 RC5 的任务约束，保留来源，未标成本组已支持或已跑通的任务。
+tests/data/r1b_t7_cabinets_calls_53_89.json	2830	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_claude_agy_clients.py	3	0	yes	本组对应路径有独立回归或选取来源用例；按物理行为与公开工具契约验收。
+tests/test_container_heading.py	189	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_executor_v8.py	3	1	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_factual_receipts_v8.py	193	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_finish_guard.py	70	9	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_full_workflow.py	132	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_full_workflow_surfaces.py	23	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_gt_backend.py	1	1	yes	本组对应路径有独立回归或选取来源用例；按物理行为与公开工具契约验收。
+tests/test_inside_sampling.py	86	0	yes	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_place_options.py	243	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_placement_overlap.py	64	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rc1_articulation_and_nav.py	304	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rc1_carrier_registry.py	247	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rc1_place_level.py	297	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rc1_start_check.py	37	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rc2_door_open_hold.py	609	0	no	本组对应路径有独立回归或选取来源用例；按物理行为与公开工具契约验收。
+tests/test_rc2_frame_occupancy.py	47	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rc2_opening_stance.py	172	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rc2_place_footprint.py	244	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rc2_place_stable.py	777	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rc2_place_transaction.py	550	0	no	本组对应路径有独立回归或选取来源用例；按物理行为与公开工具契约验收。
+tests/test_rc2_pour_guard.py	196	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rc2_support_judge.py	225	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rc3_h5_harness_fixes.py	504	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rc3_merge_interactions.py	252	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rc4_inside_resident_guard.py	191	0	no	本组对应路径有独立回归或选取来源用例；按物理行为与公开工具契约验收。
+tests/test_rc5_benchmark_fixes.py	201	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_receipt_next_step.py	77	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_rgb_boundary.py	19	27	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_route_a_state_memory.py	2	2	no	本组对应路径有独立回归或选取来源用例；按物理行为与公开工具契约验收。
+tests/test_surface_geometry.py	13	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_timed_processes.py	322	0	yes	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_v11_fixed_supports.py	125	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_v12_bwrap_retry.py	43	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_v12_fixed_support_navmap.py	24	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_v12_harness_switches.py	203	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_v12b_zoom_rules_and_nav.py	170	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_v9_place_evidence.py	382	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。
+tests/test_vista_harness.py	523	0	no	本组对应路径有独立回归或选取来源用例；按物理行为与公开工具契约验收。
+tests/test_weak_model_facilities_v7.py	174	0	no	保留来源回归作比对。该文件测试的是 RC5 配置，直接移入无法验证本组独立运行路径。

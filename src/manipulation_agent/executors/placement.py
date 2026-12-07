@@ -845,6 +845,7 @@ class CheckedPlacement:
     def _checked_place_inside(self, target, max_steps, point=None):
         """Release once into the selected volume and report the physical result."""
         from omnigibson.object_states import Inside
+        from . import placement_residents
         from .inside_sampling import select_inside_release
         held = self._get_held()
         if held is None:
@@ -855,6 +856,7 @@ class CheckedPlacement:
         contents = list(self._carry_contents)
         moving_ids = {id(held), *[id(child) for child, _ in contents]}
         residents = [row for row in self._container_payload(target) if id(row[0]) not in moving_ids]
+        resident_poses = placement_residents.snapshot(residents)
         candidate = select_inside_release(self, held, target, contents, point=point, residents=residents)
         before = self.sampling_physics_steps
         self._placement_record({'status': 'inside_release', 'held': held.name, 'target': target.name,
@@ -870,17 +872,20 @@ class CheckedPlacement:
                 item.wake()
         self._settle_surface_contacts(held, target, payload_objs, max_steps)
         try:
+            self._step(self.primitives._empty_action())
             inside = bool(held.states[Inside].get_value(target))
             self._placement_record({'status': 'inside_result', 'held': held.name, 'target': target.name,
                 'official_inside': inside, 'position': held.get_position_orientation()[0].tolist()})
             if not inside:
                 raise SkillError('postcondition_error', 'Object did not remain inside after release',
                                  changed=True, stage='released_placement_unconfirmed')
+            displaced = placement_residents.displaced(target, resident_poses)
+            if displaced:
+                self._placement_record({'status': 'inside_residents_displaced', 'objects': displaced})
+                raise SkillError('postcondition_error', 'Placement disturbed existing contents',
+                                 changed=True, stage='released_inside_payload_unconfirmed')
         finally:
             self.frames_revision = -1
-            # This is the real outcome, including failure. Native transitions
-            # and evaluation advance once; no world state is restored.
-            self._step(self.primitives._empty_action())
         return {'primitive': 'place_inside', 'implementation': 'single_geometric_release_and_free_settling',
                 'postcondition': 'Inside_after_free_settling',
                 'failure_policy': 'retain_physical_result',

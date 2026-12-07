@@ -43,6 +43,13 @@ def reply(body, parts=(), *, error=False):
     return types.CallToolResult(content=[txt(body), *parts], isError=error)
 
 
+def actor_finish_schema(schema):
+    from copy import deepcopy
+    schema = deepcopy(schema)
+    schema['properties']['outcome']['enum'] = ['achieved', 'blocked']
+    return schema
+
+
 def receipt_id(name, args, observation):
     # Correlate a clipped native CLI transcript to its actual RGB packet without
     # exposing a simulator event counter. Identical requests at a revision are idempotent.
@@ -499,9 +506,7 @@ async def create_server(session, config):
     for index, tool in enumerate(catalog):
         if tool.name == 'finish':
             # This is the policy-facing catalog. The supervisor still owns external cancellation.
-            actor_tool = tool.model_copy(deep=True)
-            actor_tool.inputSchema['properties']['outcome']['enum'] = ['achieved', 'blocked']
-            catalog[index] = actor_tool
+            catalog[index] = tool.model_copy(update={'inputSchema': actor_finish_schema(tool.inputSchema)})
     continuation = config.get('action_continuation', False)
     if config.get('action_intent') or continuation:
         catalog = [tool.model_copy(update={'inputSchema': with_action_intent(tool.inputSchema, continuation=continuation)})

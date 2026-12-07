@@ -96,7 +96,11 @@ class LocalOperation:
         except SkillError as exc:
             if exc.code=='out_of_reach':
                 exc=SkillError('local_adjustment_blocked',str(exc),changed=exc.changed)
-            exc.changed |= self.changed or self.backend.steps>self.start_steps
+            if exc.stage == 'released_rolled_back':
+                # The snapshot was taken after the approach. Any approach still counts.
+                exc.changed |= bool(self.repositions or self.path)
+            else:
+                exc.changed |= self.changed or self.backend.steps>self.start_steps
             self.record('failed',error_code=exc.code,detail=str(exc),world_may_have_changed=exc.changed,
                         failure_stage=exc.stage)
             raise exc

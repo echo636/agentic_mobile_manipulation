@@ -104,10 +104,12 @@ class CheckedClothActions:
             self._placement_record(dict(status='cloth_settled', primitive=primitive,
                 held=held.name, target=target.name, support=support.name, checks=checks))
             if not all(checks.values()):
-                supported = checks['released'] and checks['on_top']
+                stage = None
+                if checks['released']:
+                    stage = 'released_supported_not_adjacent' if checks['on_top'] else 'released_placement_unconfirmed'
                 raise SkillError('postcondition_error',
                     'Cloth placement did not satisfy: ' + ', '.join(key for key, ok in checks.items() if not ok),
-                    changed=True, stage='released_supported_not_adjacent' if supported else None)
+                    changed=True, stage=stage)
         finally:
             self.frames_revision = -1
         return dict(primitive=primitive, implementation='single_cloth_release_then_native_physics',

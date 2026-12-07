@@ -2,11 +2,62 @@
 
 No body pose is projected during subsequent physics steps.
 """
+import contextlib
 import json
 import math
 from ..contracts import SkillError
 from ..records import now
 from .particle_payload import snapshot_particles, relocate_particles, verify_particles, particle_count
+
+
+_CONTAINER_PAYLOAD_UNMOVED_DISP_M = 0.01
+_CONTAINER_PAYLOAD_UNMOVED_SPEED_MPS = 0.05
+
+
+def _container_body_aabb(container):
+    """World AABB of the container's stationary body (`base_link`), excluding hinged doors."""
+    links = getattr(container, 'links', None) or {}
+    base = links.get(getattr(container, 'root_link_name', 'base_link')) or links.get('base_link')
+    if base is not None and hasattr(base, 'aabb'):
+        return base.aabb
+    return None
+
+
+@contextlib.contextmanager
+def suppress_slicing_rules(backend):
+    """Temporarily suspend passive SlicingRule/DicingRule during non-cut placement settling.
+
+    Explicit `cut` invokes SlicingRule/DicingRule directly via CheckedMaterialActions._checked_cut.
+    During placement, a knife settling next to or onto sliceable food would otherwise destroy the food in
+    the post-settle env.step() and also abort MAS_PLACE_TRANSACTIONAL rollback (`scene_objects_changed`).
+    Other transition rules (cooking, heating, washing, etc.) stay active.
+    """
+    env = getattr(backend, 'env', None)
+    scene = getattr(env, 'scene', None)
+    api = getattr(scene, 'transition_rule_api', None)
+    active = getattr(api, 'active_rules', None)
+    if not isinstance(active, set) or not active:
+        yield
+        return
+    try:
+        from omnigibson.transition_rules import DicingRule, SlicingRule
+        rule_types = (SlicingRule, DicingRule)
+    except Exception:
+        yield
+        return
+    removed = [rule for rule in tuple(active) if isinstance(rule, rule_types)]
+    if not removed:
+        yield
+        return
+    for rule in removed:
+        active.discard(rule)
+    try:
+        yield
+    finally:
+        live = getattr(api, 'active_rules', None)
+        if isinstance(live, set):
+            for rule in removed:
+                live.add(rule)
 
 
 def support_closure(root, objects, relation):
@@ -214,10 +265,39 @@ class ControlledCarry:
         return min(proposals, key=lambda pose: overlap(*pose[:2]) if overlap is not None else 0)
 
     def _place_state(self, primitive, target, max_steps, point, yaw_degrees=None, *, roll_degrees=None):
+        from . import placement_transaction as transaction
+        held = self._get_held()
+        contents = self._carry_contents
+        snapshot = transaction.snapshot(self) if held is not None and transaction.enabled() else None
+        try:
+            with suppress_slicing_rules(self):
+                return self._place_state_once(primitive, target, max_steps, point, yaw_degrees,
+                                              roll_degrees=roll_degrees, held=held, contents=contents)
+        except SkillError as exc:
+            if snapshot is None or not transaction.should_roll_back(exc, released=self._get_held() is not held):
+                raise
+            try:
+                restored, reason = transaction.restore(self, snapshot)
+            except Exception as restore_error:
+                self._placement_record({'status': 'transaction_restore_error', 'detail': str(restore_error)})
+                raise SkillError('postcondition_error', 'Placement and grasp could not be confirmed',
+                                 changed=True, stage='rollback_unconfirmed') from restore_error
+            self._placement_record({
+                'status': 'transaction_rolled_back' if restored else 'transaction_not_rolled_back',
+                'primitive': primitive, 'original_stage': exc.stage, 'reason': reason,
+            })
+            if restored:
+                raise SkillError('pre_condition_error', 'Placement undone; the original grasp is restored',
+                                 changed=False, stage='released_rolled_back') from exc
+            # A partial restore invalidates the original hand evidence.
+            if reason == 'grasp_not_restored':
+                raise SkillError('postcondition_error', 'Placement and grasp could not be confirmed',
+                                 changed=True, stage='rollback_unconfirmed') from exc
+            raise
+
+    def _place_state_once(self, primitive, target, max_steps, point, yaw_degrees=None, *, roll_degrees=None, held, contents):
         """Snapshot transported material once; never pin it during settling."""
         from omnigibson.utils.constants import PrimType
-        held=self._get_held()
-        contents=self._carry_contents
         self._placement_particle_payload=(held,snapshot_particles(
             self.env.scene,[held,*[child for child,_ in contents]],include_supported=True))
         try:
@@ -381,17 +461,19 @@ class ControlledCarry:
             a,b=child.aabb;center=(a+b)/2
             if not bool(((center>=lo)&(center<=hi)).all()) or not child.states[Inside].get_value(container):continue
             link=next((link for link in links if bool(link.check_points_in_volume(center.unsqueeze(0)).item())),None)
-            if link is None:
-                raise SkillError('pre_condition_error','Cannot identify the supporting volume of existing contents')
-            relative=T.relative_pose_transform(*child.get_position_orientation(),*link.get_position_orientation())
-            payload.append((child,link,relative))
-        if payload and getattr(container,'n_joints',0):
+            payload.append((child, link))
+        frames = {}
+        if payload and (getattr(container, 'n_joints', 0) or any(link is None for _, link in payload)):
             from .container_support import support_frames
-            frames=support_frames(self,container,[child for child,_,_ in payload])
-            payload=[(child,frames.get(child,link),T.relative_pose_transform(
-                *child.get_position_orientation(),*frames.get(child,link).get_position_orientation()))
-                for child,link,_ in payload]
-        return payload
+            frames = support_frames(self, container, [child for child, _ in payload])
+        anchored = []
+        for child, volume in payload:
+            anchor = frames.get(child, volume)
+            if anchor is None:
+                raise SkillError('pre_condition_error', 'Cannot identify the supporting link of existing contents')
+            relative = T.relative_pose_transform(*child.get_position_orientation(), *anchor.get_position_orientation())
+            anchored.append((child, anchor, relative))
+        return anchored
 
     def _relocate_container_payload(self,payload):
         from omnigibson.utils import transform_utils as T
@@ -400,23 +482,69 @@ class ControlledCarry:
 
     def _verify_container_payload(self,container,payload,*,stage=None):
         from omnigibson.object_states import Inside
-        escaped=[record for record in payload if not record[0].states[Inside].get_value(container)]
-        if escaped:
+        candidates = [record for record in payload
+                      if not record[0].states[Inside].get_value(container)]
+        if not candidates:
+            return
+        try:
+            from omnigibson.utils import transform_utils as T
+        except ImportError:
+            T = None
+        torch_mod = getattr(self, 'torch', None)
+        if torch_mod is None and T is not None:
+            import torch as torch_mod
+        body_aabb = _container_body_aabb(container)
+        escaped_details = []
+        waived_details = []
+        for child,link,relative in candidates:
+            if (T is None or link is None or relative is None
+                    or not hasattr(child, 'get_position_orientation')
+                    or not hasattr(child, 'get_linear_velocity')
+                    or not hasattr(child, 'aabb')):
+                escaped_details.append({
+                    'object': getattr(child, 'name', str(child)),
+                    'anchor_link': getattr(link, 'prim_path', None),
+                })
+                continue
+            position = child.get_position_orientation()[0]
+            expected = T.pose_transform(*link.get_position_orientation(),*relative)[0]
+            lo,hi = child.aabb; center = (lo+hi)/2
+            displacement_m = float(torch_mod.linalg.vector_norm(position - expected))
+            velocity = child.get_linear_velocity()
+            linear_speed_mps = float(torch_mod.linalg.vector_norm(velocity))
+            in_container_body = (
+                bool(((center >= body_aabb[0]) & (center <= body_aabb[1])).all())
+                if body_aabb is not None else False
+            )
+            detail = {
+                'object': child.name,
+                'anchor_link': getattr(link, 'prim_path', None),
+                'position': position.tolist(),
+                'expected_link_relative_position': expected.tolist(),
+                'displacement_m': displacement_m,
+                'linear_speed_mps': linear_speed_mps,
+                'aabb_center_in_anchor_volume': bool(link.check_points_in_volume(center.unsqueeze(0)).item())
+                    if getattr(link, 'is_meta_link', False) else None,
+                'aabb_center_in_container_body': in_container_body,
+                'linear_velocity': velocity.tolist(),
+            }
+            # rc2 N5a: native Inside checks only the annotated fillable volume; an item resting near the
+            # lower edge can flip Inside=False after stepping with zero physical motion (e.g. 1e-7 m in C2 r4).
+            # Waive only when the item did not move, is stationary, and remains inside the container body.
+            if (displacement_m <= _CONTAINER_PAYLOAD_UNMOVED_DISP_M
+                    and linear_speed_mps <= _CONTAINER_PAYLOAD_UNMOVED_SPEED_MPS
+                    and in_container_body):
+                detail['near_boundary_unmoved'] = True
+                waived_details.append(detail)
+            else:
+                escaped_details.append(detail)
+        if waived_details and hasattr(self, 'output'):
+            self._carry_record(event='container_payload_boundary_unmoved_waived',
+                               container=container.name, waived_contents=waived_details)
+        if escaped_details:
             if hasattr(self, 'output'):
-                from omnigibson.utils import transform_utils as T
-                details=[]
-                for child,link,relative in escaped:
-                    position=child.get_position_orientation()[0]
-                    expected=T.pose_transform(*link.get_position_orientation(),*relative)[0]
-                    lo,hi=child.aabb;center=(lo+hi)/2
-                    details.append({'object':child.name,'anchor_link':link.prim_path,
-                        'position':position.tolist(),'expected_link_relative_position':expected.tolist(),
-                        'displacement_m':float(self.torch.linalg.vector_norm(position-expected)),
-                        'aabb_center_in_anchor_volume':bool(link.check_points_in_volume(center.unsqueeze(0)).item())
-                            if link.is_meta_link else None,
-                        'linear_velocity':child.get_linear_velocity().tolist()})
                 self._carry_record(event='container_payload_violation',container=container.name,
-                                   escaped_contents=details)
+                                   escaped_contents=escaped_details)
             raise SkillError('postcondition_error','Operation displaced existing contents from the container',
                              changed=True,stage=stage)
 

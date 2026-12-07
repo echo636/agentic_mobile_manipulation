@@ -185,6 +185,56 @@ class GTBackendTests(unittest.TestCase):
         route=b._execute_base_path.call_args.args[0]
         self.assertLess(route[-1][0],0.)
 
+    def test_adjusted_floor_point_stays_on_clicked_side(self):
+        import cv2
+        b = self.backend()
+        trav = b.env.scene.trav_map
+        # The baseline doorway connects the two sides. The nearest free cell to
+        # this indoor click is outside, but there is also a local indoor stance.
+        trav.floor_map[0][20:35, 26:31] = 0
+        layout = self.output / 'layout'
+        layout.mkdir()
+        labels = np.ones((600, 600), dtype=np.uint8)
+        labels[:, 300:] = 2
+        cv2.imwrite(str(layout / 'floor_insseg_0.png'), labels)
+        b.env.scene.seg_map = SimpleNamespace(map_default_resolution=.01, scene_dir=str(self.output))
+        target = SimpleNamespace(get_position_orientation=lambda: (b.torch.tensor([-.02, 0., 0.]), None))
+        result = b._navigate(target, 700)
+        self.assertEqual(result['nav_status'], 'incomplete')
+        self.assertLess(b._position[0].item(), 0)
+
+    def test_distant_opening_does_not_make_a_wall_snap_local(self):
+        b = self.backend(blocked=True)
+        # Without room labels, walking to the nearer opposite cell requires
+        # going all the way to the top edge and back.
+        trav = b.env.scene.trav_map
+        trav.floor_map[0][20:40, 26:31] = 0
+        trav.floor_map[0][:2, 30] = 255
+        target = SimpleNamespace(get_position_orientation=lambda: (b.torch.tensor([.06, 0., 0.]), None))
+        result = b._navigate(target, 700)
+        self.assertEqual(result['nav_status'], 'incomplete')
+        self.assertLess(b._position[0].item(), 0)
+
+    def test_no_local_stance_in_clicked_room_leaves_robot_in_place(self):
+        b = self.backend()
+        target = SimpleNamespace(get_position_orientation=lambda: (b.torch.tensor([.02, 0., 0.]), None))
+        def room_labels(scene, xy, floor):
+            rooms = b.torch.ones(len(xy), dtype=b.torch.int64)
+            rooms[0] = 2  # Only the unwalkable click is in this room.
+            return rooms
+        with patch('manipulation_agent.executors.omnigibson_rgb.fine_room_of_points', side_effect=room_labels):
+            with self.assertRaisesRegex(SkillError, 'another visible floor point'):
+                b._navigate(target, 700)
+        b._execute_base_path.assert_not_called()
+
+    def test_explicit_walkable_floor_across_wall_still_uses_doorway(self):
+        b = self.backend()
+        target = SimpleNamespace(get_position_orientation=lambda: (b.torch.tensor([.25, 0., 0.]), None))
+        result = b._navigate(target, 700)
+        self.assertEqual(result['nav_status'], 'reached')
+        self.assertAlmostEqual(b._position[0].item(), .25)
+        self.assertIsNone(json.loads((self.output/'navigation_plans.jsonl').read_text())['floor_click_snap_m'])
+
     def test_floor_click_far_inside_unwalkable_area_is_refused(self):
         b=self.backend()
         # 2.55 m past the walkable map edge, beyond the 2.0 m limit.

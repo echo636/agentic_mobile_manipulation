@@ -54,6 +54,50 @@ def astar(search_map, start, goal, eight_connected=True):
     return None
 
 
+def nearby_floor_cells(occupancy, source, clicked, snap_cells):
+    """Walkable endpoints near the click, reachable without a long detour on the native 8-neighbor grid.
+
+    Allow a local diversion by the snap radius on the way in and back. Use the
+    unobstructed grid distance so diagonal rasterization consumes no detour allowance.
+    Exact walkable clicks never require this search.
+    """
+    import numpy as np
+
+    rows, cols = occupancy.shape
+    reach = math.ceil(snap_cells) + 1  # cells straddling the continuous snap circle
+    r, c = clicked
+    lo_r, hi_r = max(0, r-reach), min(rows, r+reach+1)
+    lo_c, hi_c = max(0, c-reach), min(cols, c+reach+1)
+    if lo_r >= hi_r or lo_c >= hi_c or not occupancy[lo_r:hi_r, lo_c:hi_c].any():
+        return np.empty((0, 2), dtype=np.intp)
+
+    dy, dx = sorted((abs(source[0]-r), abs(source[1]-c)))
+    diagonal = math.sqrt(2)
+    budget = dx + (diagonal-1)*dy + 2*snap_cells
+    neighbors = ((-1,0,1), (1,0,1), (0,-1,1), (0,1,1),
+                 (-1,-1,diagonal), (-1,1,diagonal), (1,-1,diagonal), (1,1,diagonal))
+    pending = [(0., *source)]
+    best = {source: 0.}
+    result = []
+    while pending:
+        distance, y, x = heapq.heappop(pending)
+        if distance != best[y, x]:
+            continue
+        if lo_r <= y < hi_r and lo_c <= x < hi_c and occupancy[y, x]:
+            result.append((y, x))
+        for dr, dc, cost in neighbors:
+            yy, xx = y+dr, x+dc
+            if not (0 <= yy < rows and 0 <= xx < cols and occupancy[yy, xx]):
+                continue
+            walked = distance + cost
+            # Lower bound to any remaining candidate in the click's neighborhood.
+            remaining = max(lo_r-yy, yy-hi_r+1, lo_c-xx, xx-hi_c+1, 0)
+            if walked+remaining <= budget and walked < best.get((yy, xx), math.inf):
+                best[yy, xx] = walked
+                heapq.heappush(pending, (walked, yy, xx))
+    return np.asarray(result, dtype=np.intp).reshape(-1, 2)
+
+
 def install_sparse_native_astar():
     from omnigibson.maps import traversable_map
 

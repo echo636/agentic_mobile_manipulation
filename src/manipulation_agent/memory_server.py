@@ -1,0 +1,183 @@
+"""Optional episode memory around the actor's public robot tools."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+
+from .agent.state_memory import StateMemory, STATE_MEMORY_LABEL_KEYS, state_memory_catalog
+from .agent.vista_harness import VisualMemoryStore, VistaNotes, vista_catalog
+from .records import write_json
+
+
+def memory_catalog(catalog, config):
+    return vista_catalog(state_memory_catalog(catalog, enabled=config['state_memory']),
+                         visual_memory=config['visual_history'], notes=config['notes'])
+
+
+class EpisodeMemory:
+    def __init__(self, config):
+        self.root = Path(config['directory'])
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.gallery = VisualMemoryStore(self.root / 'images.json') if config['visual_history'] else None
+        self.notes = VistaNotes(self.root / 'notes.json') if config['notes'] else None
+        self.ledger = None
+        if config['state_memory']:
+            path = self.root / 'state.json'
+            if path.exists():
+                self.ledger = StateMemory.from_dict(json.loads(path.read_text()))
+            else:
+                self.ledger = StateMemory()
+                self.ledger.hand_holding['status'] = 'unknown'
+        self.step_limit = config['rolling_steps']
+        self.image_limit = config['rolling_images']
+        self.filtered_hand = bool(config.get('filtered_hand'))
+        self.steps = self.images = 0
+        self.due = False
+
+    def image_path(self, ref):
+        return self.root / ('frame-' + hashlib.sha256(ref.encode()).hexdigest())
+
+    def record(self, name, args, body, parts):
+        obs = body.get('observation') or {}
+        frames = obs.get('images') or []
+        # The upstream contract puts the current four images first. Derived comparison
+        # panels and historical attachments never get indexed as a current camera.
+        images = [p for p in parts if p.type == 'image']
+        if self.gallery and frames:
+            if len(images) < len(frames):
+                raise ValueError('Missing public camera attachment')
+            for frame, part in zip(frames, images):
+                path = self.image_path(frame['image_ref'])
+                if not path.exists():
+                    data = base64.b64decode(part.data)
+                    if hashlib.sha256(data).hexdigest() != frame['sha256']:
+                        raise ValueError('Camera attachment differs from the advertised frame')
+                    tmp = path.with_suffix('.tmp')
+                    tmp.write_bytes(data)
+                    tmp.replace(path)
+            if not (name == 'initialize' and args.get('reference_image_ref')):
+                self.gallery.observe(name, args, body)
+        if self.ledger and name in {'initialize', 'act', 'look'}:
+            # Accept only public receipt fields. In particular, never give the ledger
+            # simulator odometry, attachment handles, material states or evaluator data.
+            public = {key: body[key] for key in ('ok', 'observation', 'execution_budget', 'robot_time', 'effect', 'error') if key in body}
+            hand = body.get('hand') or {}
+            measured = self.filtered_hand or hand.get('source') == 'gripper_sensor'
+            if hand.get('state') in ('empty', 'holding') and measured:
+                public['robot'] = {'hand': 'empty' if hand['state'] == 'empty' else 'holding_item'}
+            if name == 'act' and (body.get('ok') is None or (body.get('effect') or {}).get('status') == 'request_processed'):
+                # An inconclusive receipt cannot establish a change in the world.
+                public['outcome'] = 'unconfirmed'
+            effect = public.get('effect') or {}
+            if name == 'act' and args.get('primitive') == 'navigate_to' and effect.get('status') in ('reached', 'approached'):
+                public['effect'] = {**effect, 'status': 'completed', 'navigation_status': effect['status']}
+            self.ledger.observe(name, args, public)
+            write_json(self.root / 'state.json', self.ledger.to_dict())
+            body['state_memory'] = self.ledger.public_view()
+        if name == 'initialize' and self.notes and self.notes.updates_count:
+            body['notes'] = self.notes.read()
+        if name in ('act','look') and frames and (body.get('error') or {}).get('action_step_used') is not False:
+            self.steps += 1
+        self.count_images(len(images), body)
+
+    def count_images(self, count, body):
+        self.images += count
+        if self.steps > 0 and ((self.step_limit and self.steps >= self.step_limit) or
+                (self.image_limit and self.images >= self.image_limit)):
+            self.due = True
+            write_json(self.root / 'handoff-due.json', {'steps': self.steps, 'images': self.images})
+            body['rolling_handoff'] = {'due': True, 'message': 'The next session continues this episode. Save any useful observations in available notes.'}
+
+    async def recall(self, name, args):
+        if name == 'visual_history':
+            return self.gallery.query_history(**args), []
+        if name == 'inspect_views':
+            body, images = await asyncio.to_thread(
+                self.gallery.inspect, args, lambda ref: self.image_path(ref).read_bytes(), limit_repeats=False)
+            self.count_images(len(images), body)
+            return body, images
+        if name == 'read_notes':
+            return self.notes.read(), []
+        return self.notes.update(**args, step=self.gallery.step if self.gallery else
+                                 (self.ledger.steps_observed if self.ledger else self.steps)), []
+
+
+async def create_server(session, config):
+    from mcp import types
+    from mcp.server.fastmcp import FastMCP
+    from mcp.server.fastmcp.tools import Tool
+    from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase, FuncMetadata
+    from pydantic import ConfigDict
+    from jsonschema import Draft202012Validator
+
+    class Arguments(ArgModelBase):
+        model_config = ConfigDict(extra='allow')
+        def model_dump_one_level(self):
+            return dict(self.model_extra or {})
+
+    memory = EpisodeMemory(config)
+    lock = asyncio.Lock()
+    upstream = (await session.list_tools()).tools
+    existing = {s.name for s in upstream}
+    catalog = memory_catalog([s.model_dump(exclude_none=True, by_alias=True) for s in upstream], config)
+
+    def wrap(spec):
+        name = spec['name']
+        validator = Draft202012Validator(spec['inputSchema']) if name not in existing else None
+        async def invoke(**args):
+            if name == 'finish':
+                return await session.call_tool(name, args)
+            async with lock:
+                if name not in existing:
+                    validator.validate(args)
+                    body, images = await memory.recall(name, args)
+                    parts = [types.TextContent(type='text', text=json.dumps(body, ensure_ascii=False))]
+                    for caption, data in images:
+                        parts.extend([types.TextContent(type='text', text=caption),
+                                      types.ImageContent(type='image', mimeType='image/jpeg', data=base64.b64encode(data).decode())])
+                    return types.CallToolResult(content=parts)
+                if memory.due and name in ('act', 'look'):
+                    write_json(memory.root / 'handoff-request.json', {'tool': name})
+                    return types.CallToolResult(content=[types.TextContent(type='text', text=json.dumps({
+                        'ok': False, 'error': {'code': 'rolling_handoff_checkpoint', 'action_step_used': False},
+                        'rolling_handoff': {'due': True}}))])
+                forwarded = args
+                if name == 'act' and memory.ledger:
+                    forwarded = {k: v for k, v in args.items() if k not in STATE_MEMORY_LABEL_KEYS}
+                result = await session.call_tool(name, forwarded)
+                if name not in ('initialize', 'act', 'look') or result.isError or not result.content:
+                    return result
+                first, *parts = result.content
+                if first.type != 'text':
+                    return result
+                body = json.loads(first.text)
+                memory.record(name, args, body, parts)
+                return result.model_copy(update={'content': [first.model_copy(update={
+                    'text': json.dumps(body, ensure_ascii=False)}), *parts]})
+        return invoke
+
+    return FastMCP('robot-episode-memory', log_level='WARNING', tools=[
+        Tool(name=s['name'], description=s.get('description', ''), parameters=s['inputSchema'],
+             fn=wrap(s), is_async=True, fn_metadata=FuncMetadata(arg_model=Arguments),
+             annotations=types.ToolAnnotations(**s['annotations']) if s.get('annotations') else None,
+             meta=s.get('_meta')) for s in catalog])
+
+
+async def run(config):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    server = StdioServerParameters(command=config['upstream_command'], args=config['upstream_args'], env=dict(os.environ))
+    async with stdio_client(server) as streams, ClientSession(*streams) as session:
+        await session.initialize()
+        await (await create_server(session, config)).run_stdio_async()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--config', type=Path, required=True)
+    asyncio.run(run(json.loads(parser.parse_args().config.read_text())))

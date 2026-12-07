@@ -27,6 +27,35 @@ from .local_manipulation import LocalLimits
 # fixed-pose switch test needs additional rendered frames at unchanged time.
 OBSERVATION_RENDER_PASSES = 64
 
+_FINE_ROOM_MAPS = {}
+
+
+def fine_room_of_points(scene, points, floor=0):
+    """Room-instance id (0 = no room) of each world xy point from layout/floor_insseg_<floor>.png at its native
+    resolution (SegmentationMap.map_default_resolution, 0.01 m), same centring as SegmentationMap. None if missing."""
+    try:
+        seg = scene.seg_map
+        res = float(seg.map_default_resolution)
+        path = os.path.join(seg.scene_dir, 'layout', f'floor_insseg_{int(floor)}.png')
+    except Exception:
+        return None
+    if path not in _FINE_ROOM_MAPS:
+        import cv2
+        img = cv2.imread(path, cv2.IMREAD_GRAYSCALE) if os.path.exists(path) else None
+        _FINE_ROOM_MAPS[path] = img
+    img = _FINE_ROOM_MAPS[path]
+    if img is None:
+        return None
+    import torch
+    xy = torch.as_tensor(points, dtype=torch.float64).reshape(-1, 2)
+    idx = (xy / res + img.shape[0] / 2.0).int()
+    row, col = idx[:, 1].long(), idx[:, 0].long()
+    ok = (row >= 0) & (row < img.shape[0]) & (col >= 0) & (col < img.shape[1])
+    out = torch.zeros(len(xy), dtype=torch.long)
+    out[ok] = torch.as_tensor(img)[row[ok], col[ok]].long()
+    return out
+
+
 class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedMaterialActions, CheckedMaterialTransfer, ControlledCarry, CheckedPlacement, OmniGibsonBackend):
     mode="rgb_only"
 
@@ -699,7 +728,7 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         """Select one walkable destination and call OmniGibson's native pathfinder."""
         import cv2
         import numpy as np
-        from .compat.native_astar import endpoint_route, sync_added_fixture_map, sync_open_door_map
+        from .compat.native_astar import endpoint_route, nearby_floor_cells, sync_added_fixture_map, sync_open_door_map
         opened_doors = sync_open_door_map(self)
         added_fixtures = sync_added_fixture_map(self)
         trav=self.env.scene.trav_map
@@ -730,15 +759,18 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             walkable=(0<=clicked[0]<occupancy.shape[0] and 0<=clicked[1]<occupancy.shape[1]
                       and occupancy[clicked]!=0)
             if not walkable:
-                # A floor spot under a chair or beside a wall is a real place the
-                # base cannot occupy. Go to the closest connected walkable cell
-                # and report the move as incomplete. A walkable click in another,
-                # disconnected region is still refused by the pathfinder below.
-                points=trav.map_to_world(self.torch.as_tensor(cells,dtype=start.dtype)+.5)
-                distances=self.torch.linalg.norm(points-hint,dim=1)
-                nearest=int(self.torch.argmin(distances))
-                if float(distances[nearest])>self.local_limits.floor_click_snap_m:
-                    raise SkillError('navigation_unreachable','Selected floor point is not walkable and no walkable floor is near it')
+                radius = self.local_limits.floor_click_snap_m
+                local_cells = nearby_floor_cells(occupancy, source, clicked, radius / trav.map_resolution)
+                points = trav.map_to_world(self.torch.as_tensor(local_cells, dtype=start.dtype) + .5)
+                distances = self.torch.linalg.norm(points - hint, dim=1)
+                eligible = distances <= radius
+                rooms = fine_room_of_points(self.env.scene, self.torch.cat((hint[None], points)), floor)
+                if rooms is not None and rooms[0] > 0:
+                    eligible &= rooms[1:] == rooms[0]
+                if not eligible.any():
+                    raise SkillError('navigation_unreachable', 'No local approach to the selected floor point. Select another visible floor point.')
+                points, distances = points[eligible], distances[eligible]
+                nearest = int(self.torch.argmin(distances))
                 endpoint=points[nearest];floor_snap=float(distances[nearest])
         else:
             # Use cell centers for object approaches. Both explicit navigation

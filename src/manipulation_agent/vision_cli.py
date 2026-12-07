@@ -33,7 +33,7 @@ def main():
     p.add_argument('--port',type=int,default=29440);p.add_argument('--controller',default='unspecified')
     p.add_argument('--rgb-reference-review', action='store_true',
                    help='Allow initialize to retrieve a previously published RGB view beside the current snapshot.')
-    p.add_argument('--agent-profile', choices=['minimal','basic-skills','goal-tree','skills','skills_inline','workflow'], default='skills')
+    p.add_argument('--agent-profile', choices=['minimal','basic-skills','goal-tree','skills','workflow'], default='skills')
     p.add_argument('--goal-skill',choices=['hierarchical','tree','none'],default='hierarchical')
     p.add_argument('--scheduling-mode', choices=['none','text','program'], default='none',
                    help='Harness option: strategy supplementation mode (default none)')
@@ -59,6 +59,9 @@ def main():
     p.add_argument('--image-history-captures', type=int, default=0,
                    help='Native loop: keep the latest N RGB captures in requests; zero preserves all. Raw records are retained.')
     a=p.parse_args()
+    if (a.require_tool_intent or a.scheduling_mode != 'none' or a.planning_mode != 'off'
+            or a.auxiliary_feedback == 'on' or a.state_memory == 'on'):
+        p.error('This motor exposes the original robot tools. Configure optional memory, feedback and planning on the controller.')
     if a.max_agent_steps is not None:
         if a.max_agent_steps<=0:p.error('--max-agent-steps must be positive')
         a.wall_seconds=None
@@ -117,12 +120,7 @@ def main():
                                                           wall_seconds=a.wall_seconds),profile=a.agent_profile,
                                   rgb_reference_review=a.rgb_reference_review,
                                   agent_step_limit=a.max_agent_steps,goal_skill=a.goal_skill,
-                                  unbounded_episode=a.unbounded_episode,
-                                  require_tool_intent=a.require_tool_intent,
-                                  scheduling_mode=a.scheduling_mode,
-                                  planning_mode=a.planning_mode,
-                                  auxiliary_feedback=a.auxiliary_feedback == 'on',
-                                  state_memory=a.state_memory == 'on')
+                                  unbounded_episode=a.unbounded_episode)
         if policy:
             harness.start_standalone_clock()
             policy.run(harness,with_scoring_objective(a.instruction),image_history_captures=a.image_history_captures)

@@ -58,6 +58,32 @@ class ClaudeAndAgyAdapterTests(unittest.TestCase):
             self.assertEqual(resumed.stdin, "Continue episode.")
             self.assertEqual(resumed.cwd, prepared.cwd)
 
+    def test_claude_reconnects_empty_robot_catalog_before_accepting_a_turn(self):
+        import sys
+        from manipulation_agent.clients.base import run_process
+        from manipulation_agent.clients.types import PreparedProject
+
+        program = """
+import json
+from pathlib import Path
+p=Path('launch_count')
+n=int(p.read_text()) if p.exists() else 0
+p.write_text(str(n+1))
+state=['pending','failed','connected'][n]
+print(json.dumps({'type':'system','subtype':'init','tools':['mcp__manipulation__act'] if n==2 else [],
+                  'mcp_servers':[{'name':'manipulation','status':state}]}))
+print(json.dumps({'type':'result','is_error':False,'subtype':'success','stop_reason':'end_turn'}))
+"""
+        with tempfile.TemporaryDirectory() as folder, patch('manipulation_agent.clients.base.BWRAP_RETRY_WAIT_SECONDS', 0):
+            root = Path(folder)
+            project = PreparedProject([sys.executable, '-c', program], root, 'Act.')
+            result = run_process(project, root, 10, event_client='claude')
+            self.assertEqual(result.returncode, 0)
+            self.assertIsNone(result.cleanup_reason)
+            self.assertEqual((root / 'launch_count').read_text(), '3')
+            for index in [1, 2]:
+                self.assertTrue((root / f'robot_mcp_start_{index}.jsonl').is_file())
+
     def test_isolated_claude_actor_keeps_advisor_secret_out_of_mcp_file(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             "ANTHROPIC_API_KEY": "test-actor-key", "MAS_TEST_ADVISOR": "test-advisor-key",
@@ -90,7 +116,8 @@ class ClaudeAndAgyAdapterTests(unittest.TestCase):
                     ["initialize", "act", "finish"],
                 )
             self.assertEqual(prepared.argv[0], shutil.which("bwrap"))
-            self.assertTrue(prepared.argv[-1].startswith("-p=Use ONLY `call_mcp_tool`"))
+            self.assertIn("call_mcp_tool", prepared.argv[-1])
+            self.assertIn("finish", prepared.argv[-1])
             self.assertIsNone(prepared.stdin)
             # Auth token file in episode output is an empty mount point, never a copy of secret bytes!
             mount_placeholder = output / "agy_isolated_gemini" / "antigravity-cli" / "antigravity-oauth-token"

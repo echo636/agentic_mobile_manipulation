@@ -50,6 +50,24 @@ def codex_thread_id(events):
                  if event.get('type') == 'thread.started' and event.get('thread_id')), None)
 
 
+def session_thread_id(events, client: str):
+    if client == 'codex':
+        return codex_thread_id(events)
+    if client == 'claude':
+        return next((event.get('session_id') for event in events
+                     if isinstance(event, dict) and event.get('session_id')), None)
+    if client == 'agy':
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            if event.get('conversation_id'):
+                return event['conversation_id']
+            su = event.get('step_update') or event.get('result') or {}
+            if isinstance(su, dict) and su.get('conversation_id'):
+                return su['conversation_id']
+    return None
+
+
 def provider_recovery_mode(events, *, resumes, forks, max_resumes, max_forks):
     """Only the observed unavailable sticky route may fork; auth failures cannot."""
     terminal = next((event for event in reversed(events)
@@ -115,11 +133,22 @@ def preflight_server(command, args, expected, output, deadline, *, attempt_timeo
 def main(argv=None, *, allow_client=False):
     argv = list(sys.argv[1:] if argv is None else argv)
     probing = allow_client and '--probe' in argv
-    p = argparse.ArgumentParser()
+    from manipulation_agent.agent.experiment_arms import ARMS, controller_defaults
+    presets = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    presets.add_argument('--experiment-arm', choices=ARMS, help='Matched DAG and public-memory conditions on the original motor')
+    arm = presets.parse_known_args(argv)[0].experiment_arm
+    p = argparse.ArgumentParser(parents=[presets])
     if allow_client:
-        p.add_argument('--client', choices=['codex', 'claude', 'opencode', 'kimi'], default='codex')
+        p.add_argument('--client', choices=['codex', 'claude', 'opencode', 'kimi', 'agy'], default='codex')
         p.add_argument('--probe', action='store_true', help='Report installed CLI capabilities; does not call a model')
     p.add_argument("--model", default='gpt-6.1-sol')
+    p.add_argument('--vista-visual-memory', action='store_true', help='Index and inspect the RGB actually returned in this episode')
+    p.add_argument('--vista-notes', action='store_true', help='Enable persistent actor-authored notes')
+    p.add_argument('--state-memory', choices=('off','on'), default='off', help='Summarize public manipulation receipts')
+    p.add_argument('--unfinished-turn-nudges', type=int, default=-1,
+                   help='Resume a normal text-only turn in the same robot episode. -1 means unlimited.')
+    p.add_argument('--rolling-handoff-steps', type=int, default=0)
+    p.add_argument('--rolling-handoff-images', type=int, default=0)
     p.add_argument("--instruction", required=not probing)
     p.add_argument("--mcp-command", required=not probing)
     p.add_argument("--mcp-args-json", required=not probing)
@@ -140,6 +169,8 @@ def main(argv=None, *, allow_client=False):
     p.add_argument('--model-provider-gateway', help='Optional loopback request queue for this provider')
     p.add_argument('--planner-provider-profile', help='Provider profile for the planning advisor; defaults to the actor profile')
     p.add_argument('--planner-provider-gateway', help='Request gateway for the planning advisor; defaults to the actor gateway')
+    p.add_argument('--planner-client', choices=['codex','gemini'], default='codex', help='Protocol used by the independent visual advisor')
+    p.add_argument('--planner-ordering', choices=['default','model','solver'], default='default', help='Compare the advisor and local scheduler on the same cost model')
     p.add_argument('--planner-model', help='Optional independent visual planning model; basic-skills profile only')
     p.add_argument('--async-planner', action='store_true',
                    help='Continue operating the robot while the planning advisor prepares a DAG')
@@ -250,8 +281,25 @@ def main(argv=None, *, allow_client=False):
                    help='Compare an earlier camera frame when an opening visibly reverses a close')
     p.add_argument('--compare-route-observations', action='store_true', help='Compare earlier departures and arrivals using public robot RGB.')
     p.add_argument('--revisit-memory', action='store_true', help='Recall public requests at similar RGB viewpoints')
+    if arm:
+        p.set_defaults(**controller_defaults(arm))
     args = p.parse_args(argv)
+    if arm:
+        for key, expected in controller_defaults(arm).items():
+            actual = getattr(args, key)
+            if key == 'planner_model' and expected and actual:
+                continue
+            if actual != expected:
+                p.error(f'--experiment-arm {arm} conflicts with --{key.replace("_", "-")}')
+
     client = getattr(args, 'client', 'codex')
+    rolling = bool(args.rolling_handoff_steps or args.rolling_handoff_images)
+    if args.unfinished_turn_nudges < -1:
+        p.error('--unfinished-turn-nudges must be -1 or nonnegative')
+    if min(args.rolling_handoff_steps, args.rolling_handoff_images) < 0:
+        p.error('Rolling handoff thresholds must be nonnegative')
+    if rolling and client not in ('codex','claude','agy'):
+        p.error('Rolling handoff requires a client that supports fresh sessions')
     subagent_dag = bool(args.planner_model and not args.actor_dag)
     if args.work_boundary_handoff is None:
         args.work_boundary_handoff = subagent_dag and client == 'codex'
@@ -363,6 +411,13 @@ def main(argv=None, *, allow_client=False):
         p.error('Permanent route forks require Codex and a nonnegative count')
     planner_provider = args.planner_provider_profile or args.model_provider_profile
     planner_gateway = args.planner_provider_gateway or args.model_provider_gateway
+    if (args.planner_client == 'gemini' or args.planner_ordering != 'default') and not args.planner_model:
+        p.error('Advisor client and ordering options require --planner-model')
+    if args.planner_client == 'gemini':
+        planner_provider = args.planner_provider_profile or 'gemini'
+        planner_gateway = args.planner_provider_gateway
+        if not os.environ.get('MAS_GEMINI_PLANNER_KEY'):
+            p.error('Set MAS_GEMINI_PLANNER_KEY for the Gemini advisor')
     if args.planner_model and (args.agent_profile != 'basic-skills' or not planner_provider or not planner_gateway):
         p.error('The planning subagent requires basic-skills and an explicit provider/gateway')
     if args.actor_dag and (args.agent_profile != 'basic-skills' or args.planner_model):
@@ -375,6 +430,8 @@ def main(argv=None, *, allow_client=False):
     planner_config = None
     mcp_env_vars = ()
     if feedback_mode != 'off':
+        from manipulation_agent.evidence_server import actor_finish_schema
+        catalog = [{**t, 'inputSchema': actor_finish_schema(t['inputSchema'])} if t['name'] == 'finish' else t for t in catalog]
         from manipulation_agent.agent.action_evidence import INSPECT_TOOL, SENSOR_INSTRUCTION, EVIDENCE_INSTRUCTION
         if args.action_intent:
             from manipulation_agent.tools.feedback_help import with_action_intent
@@ -407,10 +464,31 @@ def main(argv=None, *, allow_client=False):
                 instructions += '\n' + HELP + '\n'
                 if args.placement_history == 'after-grasp':
                     instructions += GRASP_HELP + '\n'
+    memory_config = None
+    if args.vista_visual_memory or args.vista_notes or args.state_memory == 'on' or rolling:
+        from manipulation_agent.memory_server import memory_catalog
+        from manipulation_agent.agent.vista_harness import vista_instructions
+        memory_root = (args.output / 'episode_memory').resolve()
+        memory_config = dict(directory=str(memory_root), filtered_hand=feedback_mode in ('sensor_only', 'evidence'), visual_history=args.vista_visual_memory, notes=args.vista_notes,
+                             state_memory=args.state_memory == 'on', rolling_steps=args.rolling_handoff_steps,
+                             rolling_images=args.rolling_handoff_images)
+        catalog = memory_catalog(catalog, memory_config)
+        hint = vista_instructions(visual_memory=args.vista_visual_memory, notes=args.vista_notes,
+                                 dag_progress=bool(args.planner_model or args.actor_dag))
+        if hint:
+            instructions += '\n' + hint + '\n'
+        memory_path = (args.output / 'episode_memory_config.json').resolve()
+        write_json(memory_path, dict(**memory_config, upstream_command=args.mcp_command,
+                                     upstream_args=json.loads(args.mcp_args_json)))
+        args.mcp_command = args.planner_python
+        args.mcp_args_json = json.dumps(['-m', 'manipulation_agent.memory_server', '--config', str(memory_path)])
+        mcp_env_vars = ('PYTHONPATH',)
     if args.planner_model or args.actor_dag:
         # Codex filters MCP subprocess environments. Forward names, never write credential values.
         mcp_env_vars = ('PYTHONPATH', 'CODEX_HOME', 'MAS_CLIENT_STATE_ROOT', 'no_proxy', 'NO_PROXY')
-        if args.planner_model:
+        if args.planner_client == 'gemini':
+            mcp_env_vars += ('MAS_GEMINI_PLANNER_KEY',)
+        elif args.planner_model:
             provider_path = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))) / 'config.toml'
             provider = tomllib.loads(provider_path.read_text())['model_providers'][planner_provider]
             if provider.get('env_key'):
@@ -445,6 +523,7 @@ def main(argv=None, *, allow_client=False):
             plan_process_window=args.plan_process_window, plan_transfer_cost=args.plan_transfer_cost,
             plan_trip_handoffs=args.plan_trip_handoffs, continue_ready_work=args.continue_ready_work,
             instruction=args.instruction, provider=planner_provider, gateway=planner_gateway,
+            planner_client=args.planner_client, ordering=args.planner_ordering,
             upstream_command=args.mcp_command, upstream_args=json.loads(args.mcp_args_json),
             output=str((args.output / 'planner').resolve()))
         planner_path = (args.output / 'planner_config.json').resolve()
@@ -529,7 +608,7 @@ def main(argv=None, *, allow_client=False):
                           json.loads(args.mcp_args_json), args.output, args.timeout,
                           args.agent_profile, args.isolate_client_storage,
                           args.reasoning_effort, args.model_provider_profile, args.model_provider_gateway,
-                          mcp_env_vars=mcp_env_vars)
+                          mcp_env_vars=mcp_env_vars, tool_catalog=tuple(catalog))
     capability = adapter.probe()
     if capability.status != 'available':
         write_json(args.output / 'controller.json', {
@@ -551,6 +630,8 @@ def main(argv=None, *, allow_client=False):
             'failure_stage': 'prepare_project', 'failure_type': type(exc).__name__, 'reason': str(exc),
             'formal_finish_observed': False, 'tools_called': [], 'task_success': None})
         return 3
+    if rolling:
+        project.handoff_request = memory_root / 'handoff-request.json'
     command = project.argv
     native_sessions = project.native_sessions
     metadata = {"started_at": now(), "status": "running", "model": args.model,
@@ -562,6 +643,10 @@ def main(argv=None, *, allow_client=False):
                 "host": os.uname().nodename, "controller": client + "_cli", "command": command,
                 "instruction": args.instruction, "source": source_version(),
                 "client_version": capability.version, "client_capability": asdict(capability)}
+    if arm:
+        metadata['experiment_arm'] = arm
+    if memory_config:
+        metadata['episode_memory'] = memory_config
     if planner_config is not None:
         metadata['actor_dag' if args.actor_dag else 'planning_subagent'] = planner_config
     if project.client_storage is not None:
@@ -620,21 +705,34 @@ def main(argv=None, *, allow_client=False):
     policy_started_monotonic=time.monotonic()
     process = adapter.run(project, args.output, deadline.remaining(args.timeout), on_start)
     raw_events=args.output/'model_events.jsonl'
-    first_events=adapter.parse(raw_events).raw_events
-    thread_id=codex_thread_id(first_events) if client == 'codex' else None
-    segment_events=first_events
+    parsed_segment = adapter.parse(raw_events)
+    thread_id = session_thread_id(parsed_segment.raw_events, client)
+    segment_events = parsed_segment.compat
+    idle_resumes = 0
     continuations=[]
     resume_count = fork_count = 0
+    finish_seen = process.finish_received or parsed_segment.formal_finish_observed
     for attempt in itertools.count(1):
         remaining=(None if metadata['effective_timeout_seconds'] is None else
                    metadata['effective_timeout_seconds']-(time.monotonic()-policy_started_monotonic))
         mode = provider_recovery_mode(segment_events, resumes=resume_count, forks=fork_count,
             max_resumes=args.rate_limit_resumes, max_forks=args.permanent_route_forks)
         handoff = args.work_boundary_handoff and process.cleanup_reason == 'dag_work_handoff'
-        if process.finish_received or process.timed_out or not thread_id:
+        roll_due = rolling and (memory_root / 'handoff-due.json').exists() and (
+            process.returncode == 0 or process.cleanup_reason == 'memory_handoff')
+        if process.finish_received or finish_seen or process.timed_out or (not thread_id and not roll_due):
             break
-        if handoff:
+        terminal = next((event for event in reversed(segment_events)
+                         if event.get('type') in ('turn.completed', 'turn.failed', 'error')), {})
+        open_turn = (process.returncode == 0 and terminal.get('type') == 'turn.completed' and
+                     not str(terminal.get('source', '')).endswith('_partial') and
+                     (args.unfinished_turn_nudges == -1 or idle_resumes < args.unfinished_turn_nudges))
+        if roll_due:
+            mode = 'memory_handoff'
+        elif handoff:
             mode = 'work_handoff'
+        elif open_turn:
+            mode = 'continue_open_turn'
         elif (process.returncode == 0 or mode is None or
               (remaining is not None and remaining <= args.resume_backoff_seconds+30)):
             break
@@ -644,7 +742,7 @@ def main(argv=None, *, allow_client=False):
             time.sleep(args.resume_backoff_seconds)
         remaining=(None if metadata['effective_timeout_seconds'] is None else
                    metadata['effective_timeout_seconds']-(time.monotonic()-policy_started_monotonic))
-        if remaining is not None and remaining <= (0 if handoff else 30):
+        if remaining is not None and remaining <= (0 if handoff or roll_due or open_turn else 30):
             break
         segment_dir=args.output/'continuations'/str(attempt)
         segment_dir.mkdir(parents=True,exist_ok=False)
@@ -653,11 +751,22 @@ def main(argv=None, *, allow_client=False):
                        'Use the prior conversation and current RGB tool feedback; continue choosing '
                        'actions yourself, then call finish. Do not restart the task or claim success '
                        'without visual evidence.')
+        if mode == 'continue_open_turn':
+            resume_prompt = ('The robot episode is still open. Continue the unfinished task from the same '
+                             'robot state. When finished, call the robot finish tool.')
         if mode == 'fork':
             resume_prompt += (' A previous tool response may have been lost. Do not replay any pending call. '
                               'First call initialize to read the current RGB; '
                               'initialize does not reset or advance the scene. Then continue from that observation.')
-        if handoff:
+        if roll_due:
+            prompt = ('Continue the same robot task in the existing simulator. Initialize for current views and '
+                      'available episode memory. Use any saved notes and DAG to continue.\n' + args.instruction)
+            for filename in ('handoff-request.json', 'handoff-due.json'):
+                (memory_root / filename).unlink(missing_ok=True)
+            resume_project = (adapter.prepare_handoff(project, prompt) if client == 'agy'
+                              else replace(project, stdin=prompt))
+            resume_project.handoff_request = project.handoff_request
+        elif handoff:
             # The native thread is new, but its MCP robot and outstanding DAG are the same.
             resume_project = replace(project, stdin=(
                 "Continue the running robot episode after a work handoff. "
@@ -670,18 +779,22 @@ def main(argv=None, *, allow_client=False):
                             else adapter.prepare_resume(project,thread_id,resume_prompt))
         resumed=adapter.run(resume_project,segment_dir,remaining,on_start)
         segment_path=segment_dir/'model_events.jsonl'
-        segment_events=adapter.parse(segment_path).raw_events
+        segment_parsed = adapter.parse(segment_path)
+        segment_events = segment_parsed.compat
+        finish_seen = resumed.finish_received or segment_parsed.formal_finish_observed
         with raw_events.open('ab') as combined,segment_path.open('rb') as segment:
             combined.write(segment.read())
-        continued_thread = codex_thread_id(segment_events)
+        continued_thread = session_thread_id(segment_parsed.raw_events, client)
         continuations.append({'attempt':attempt,'mode':mode,'parent_thread_id':thread_id,
                               'thread_id':continued_thread or thread_id,
                               'returncode':resumed.returncode,'timed_out':resumed.timed_out,
                               'raw_events':str(segment_path.relative_to(args.output))})
-        if handoff:
+        if roll_due:
+            metadata.setdefault('memory_handoffs', []).append(continuations[-1])
+        elif handoff:
             metadata.setdefault('work_handoffs', []).append(continuations[-1])
         else:
-            metadata['provider_recovery'].update(state='resumed', attempts=[x for x in continuations if x['mode'] != 'work_handoff'])
+            metadata['provider_recovery'].update(state='resumed', attempts=[x for x in continuations if x['mode'] not in ('memory_handoff', 'work_handoff', 'continue_open_turn')])
         write_json(args.output/'controller.json',metadata)
         process.returncode=resumed.returncode
         process.timed_out=process.timed_out or resumed.timed_out
@@ -689,11 +802,16 @@ def main(argv=None, *, allow_client=False):
         process.finish_received=resumed.finish_received
         process.cleanup_reason=resumed.cleanup_reason
         process.duration_seconds=time.monotonic()-policy_started_monotonic
-        if handoff:
+        if roll_due:
+            thread_id = continued_thread
+        elif handoff:
             if not continued_thread or continued_thread == thread_id:
                 metadata['work_handoff_error'] = 'Fresh actor thread did not start'
                 break
             thread_id = continued_thread
+        elif mode == 'continue_open_turn':
+            idle_resumes = 0 if any(t in ('act', 'look') for t in segment_parsed.tools_called) else idle_resumes + 1
+            thread_id = continued_thread or thread_id
         elif mode == 'fork':
             fork_count += 1
             if not continued_thread or continued_thread == thread_id:
@@ -703,7 +821,9 @@ def main(argv=None, *, allow_client=False):
             thread_id = continued_thread
         else:
             resume_count += 1
-    recovery_attempts = [x for x in continuations if x['mode'] != 'work_handoff']
+    if continuations:
+        metadata['session_continuations'] = continuations
+    recovery_attempts = [x for x in continuations if x['mode'] not in ('memory_handoff', 'work_handoff', 'continue_open_turn')]
     if recovery_attempts:
         metadata['rate_limit_continuations']=recovery_attempts
     policy_finished_at = process.policy_finished_at_unix
