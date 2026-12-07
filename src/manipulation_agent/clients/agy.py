@@ -271,7 +271,8 @@ class AgyAdapter(ClientAdapter):
             # credentials out of both the episode files and the recorded command line.
             config_index = prefix.index(str(mcp_cfg_path))
             prefix[config_index - 1:config_index + 1] = ['--ro-bind-data', 'MCP_CONFIG_FD']
-            prefix = [sys.executable, str(Path(__file__).with_name('agy_namespace.py')),
+            # This stdlib-only launcher sits next to clients/types.py.
+            prefix = [sys.executable, '-I', str(Path(__file__).with_name('agy_namespace.py')),
                       str(mcp_cfg_path), json.dumps(list(dict.fromkeys(config.mcp_env_vars))), *prefix]
 
         agy_cmd = [
