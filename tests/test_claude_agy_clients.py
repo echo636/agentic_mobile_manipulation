@@ -119,7 +119,9 @@ print(json.dumps({'type':'result','is_error':False,'subtype':'success','stop_rea
                     ["initialize", "act", "finish"],
                 )
             self.assertEqual(prepared.argv[0], shutil.which("bwrap"))
-            self.assertTrue(prepared.argv[-1].startswith("-p=Use ONLY `call_mcp_tool`"))
+            self.assertIn("call_mcp_tool", prepared.argv[-1])
+            self.assertIn("read_file", prepared.argv[-1])
+            self.assertIn("read_file", adapter.prepare_handoff(prepared, "Continue.").argv[-1])
             self.assertIsNone(prepared.stdin)
             # Auth token file in episode output is an empty mount point, never a copy of secret bytes!
             mount_placeholder = output / "agy_isolated_gemini" / "antigravity-cli" / "antigravity-oauth-token"

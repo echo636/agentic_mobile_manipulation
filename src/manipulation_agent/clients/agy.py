@@ -65,8 +65,7 @@ for prefix in ("mcp_manipulation_", "mcp__manipulation__", "manipulation_"):
 print(json.dumps({
     "decision": "deny",
     "reason": (
-        f"Built-in tool {tool!r} is disabled in robot policy evaluation (only isolated MCP schema/media files "
-        "under ~/.gemini/antigravity-cli/mcp/manipulation/ may be read). "
+        f"Built-in tool {tool!r} is disabled for that request. Use read_file for returned robot media or MCP tool schemas. "
         "Do NOT use shell, workspace filesystem, browser, or built-in finish/wait tools. "
         "Use `call_mcp_tool` with `ServerName='manipulation'` (including `ToolName='finish'` to end the episode)."
     ),
@@ -75,6 +74,13 @@ print(json.dumps({
 
 
 MCP_TOOL_TIMEOUT_SECONDS = 2400  # must exceed the executor stall guard (LocalLimits.wall_seconds) with margin
+
+
+ROBOT_TOOL_PROMPT = (
+    "Use call_mcp_tool with ServerName='manipulation' for robot tools. "
+    "Camera results list local media files. To see the pixels, open the relevant JPGs with read_file "
+    "using their absolute paths. Read the view you use before choosing a point in it."
+)
 
 
 class AgyAdapter(ClientAdapter):
@@ -127,10 +133,7 @@ class AgyAdapter(ClientAdapter):
             arg for i, arg in enumerate(argv[:-1])
             if arg != "--conversation" and (i == 0 or argv[i - 1] != "--conversation")
         ]
-        agy_prompt = (
-            "Use ONLY `call_mcp_tool` with `ServerName='manipulation'` (including `ToolName='finish'` to end the episode) "
-            "to complete this simulation task.\n" + prompt
-        )
+        agy_prompt = f"{ROBOT_TOOL_PROMPT} End the episode with the robot's finish tool.\n{prompt}"
         command = [*base_argv, f"-p={agy_prompt}"]
         if prefix:
             command = [*prefix, "--", *command]
@@ -286,12 +289,8 @@ class AgyAdapter(ClientAdapter):
             effort = "max" if config.reasoning_effort == "ultra" else config.reasoning_effort
             agy_cmd += ["--effort", effort]
 
-        agy_prompt = (
-            "Use ONLY `call_mcp_tool` with `ServerName='manipulation'` (including `ToolName='finish'` to end the episode) "
-            "to complete this simulation task.\n" + config.instruction
-        )
-        if 'finish' not in tool_names:
-            agy_prompt = "Use only the listed manipulation MCP tools.\n" + config.instruction
+        finish_instruction = " End the episode with the robot's finish tool." if 'finish' in tool_names else ""
+        agy_prompt = f"{ROBOT_TOOL_PROMPT}{finish_instruction}\n{config.instruction}"
         agy_cmd.append(f"-p={agy_prompt}")
 
         command = [*prefix, "--", *agy_cmd]
