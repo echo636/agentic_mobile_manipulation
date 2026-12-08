@@ -11,12 +11,14 @@ from typing import Iterable, Optional, Sequence
 
 class LiveCraftSession:
     def __init__(self, *, seed: int, resolution: Sequence[int] = (960, 540), gui_scale: int = 2, gpu: int = 0,
-                 initial_commands: Iterable[str] = (), world_path=None, video_dir=None, max_action_ticks: int = 400):
+                 initial_commands: Iterable[str] = (), world_path=None, video_dir=None, max_action_ticks: int = 400,
+                 warmup_ticks: int = 20):
         from livecraft import MinecraftEnv   # noqa: deferred so CPU tests never need the game
         self.max_action_ticks = int(max_action_ticks)
         self.env = MinecraftEnv(resolution=tuple(int(v) for v in resolution), gui_scale=int(gui_scale), gl='egl',
                                 gpu=int(gpu), visual_state=True, timing_mode='step',
                                 initial_commands=tuple(initial_commands), max_action_ticks=self.max_action_ticks,
+                                warmup_ticks=int(warmup_ticks),
                                 world_path=world_path, video_dir=video_dir)
         obs, info = self.env.reset(seed=int(seed))
         self.frame = obs['image']

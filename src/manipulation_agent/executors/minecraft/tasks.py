@@ -2,7 +2,7 @@
 
 A task file is JSON:
   task_id, public_instruction, public_context (list of str)       -- the only text the controller may show
-  world: {seed, resolution [w, h], gui_scale, initial_commands [...], world_path (optional)}
+  world: {seed, resolution [w, h], gui_scale, initial_commands [...], warmup_ticks, world_path (optional)}
   goal: a condition tree evaluated on the host-side state (never shown to the agent):
     {"all": [cond, ...]} | {"any": [cond, ...]}
     {"inventory_count_at_least": {"items": ["minecraft:oak_log", ...], "count": 3}}
@@ -27,6 +27,7 @@ def load_task(path) -> dict:
     world.setdefault('resolution', [960, 540])
     world.setdefault('gui_scale', 2)
     world.setdefault('initial_commands', [])
+    world.setdefault('warmup_ticks', 20)        # ticks run after the initial commands (chunk loading after a teleport)
     _check(task['goal'])
     return task
 

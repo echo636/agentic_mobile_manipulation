@@ -71,7 +71,8 @@ class MinecraftBackend:
             session_factory = LiveCraftSession
         self.session = session_factory(seed=world['seed'], resolution=self.resolution, gui_scale=world['gui_scale'],
                                        gpu=gpu, initial_commands=world['initial_commands'],
-                                       world_path=world.get('world_path'), video_dir=video_dir)
+                                       world_path=world.get('world_path'), video_dir=video_dir,
+                                       warmup_ticks=world['warmup_ticks'])
         self.steps = 0
         self.capture = 0
         self.images = {}

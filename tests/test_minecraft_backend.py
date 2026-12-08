@@ -27,7 +27,8 @@ FACE_OF = {(0, 1, 0): 'up', (0, -1, 0): 'down', (1, 0, 0): 'east', (-1, 0, 0): '
 
 
 class FakeSession:
-    def __init__(self, *, seed, resolution, gui_scale, gpu, initial_commands, world_path=None, video_dir=None):
+    def __init__(self, *, seed, resolution, gui_scale, gpu, initial_commands, world_path=None, video_dir=None,
+                 warmup_ticks=20):
         self.resolution = tuple(resolution)
         self.blocks = {(x, 63, z): 'minecraft:grass_block' for x in range(-15, 16) for z in range(-15, 16)}
         self.blocks[(3, 64, 0)] = self.blocks[(3, 65, 0)] = 'minecraft:oak_log'
