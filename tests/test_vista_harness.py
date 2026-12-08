@@ -41,6 +41,21 @@ def _obs(revision: int, prefix: str | None = None) -> dict:
 
 
 class TestVistaHarnessUnit(unittest.TestCase):
+    def test_timeline_keeps_the_public_outcome_after_reload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'images.json'
+            gallery = VisualMemoryStore(path)
+            cases = [(None, 'unconfirmed', 'open'), (None, 'unconfirmed', 'close'),
+                     (True, 'success', 'grasp'), (False, 'failed', 'grasp')]
+            for rev, (ok, outcome, action) in enumerate(cases, 1):
+                reply = dict(ok=ok, outcome=outcome, observation=_obs(rev))
+                gallery.observe('act', {'primitive': action}, reply)
+            restored = VisualMemoryStore(path)
+            timeline = restored.query_history()['timeline']
+            for record, line, (ok, outcome, action) in zip(restored.records, timeline, cases):
+                self.assertIs(record['ok'], ok)
+                self.assertIn(f'act:{action} -> {outcome}', line)
+
     def test_default_off_does_not_mutate_catalog_or_instructions(self):
         base = [{'name': 'act', 'inputSchema': {'type': 'object', 'properties': {}}}]
         self.assertEqual(vista_catalog(base, visual_memory=False, notes=False), base)

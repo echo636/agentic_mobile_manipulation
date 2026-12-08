@@ -407,8 +407,16 @@ class VisualMemoryStore:
             self.seen_in_step.clear()
 
         prim = str(args.get('primitive') or name) if name == 'act' else name
-        ok = bool(result.get('ok', name == 'initialize'))
-        if name == 'act' and ok and prim in ('navigate_to', 'return_to'):
+        ok = result.get('ok', True if name == 'initialize' else None)
+        outcome = result.get('outcome')
+        if not outcome:
+            if ok is None or (ok and (result.get('effect') or {}).get('status') == 'request_processed'):
+                outcome = 'unconfirmed'
+            elif ok:
+                outcome = 'completed'
+            else:
+                outcome = str((error or {}).get('code') or 'failed')
+        if name == 'act' and outcome in ('completed', 'success') and prim in ('navigate_to', 'return_to'):
             self.stance += 1
 
         views_map: dict[str, str] = {}
@@ -445,7 +453,6 @@ class VisualMemoryStore:
         )
         sm = result.get('state_memory') if isinstance(result.get('state_memory'), dict) else {}
         place = _clean_short(args.get('name_here')) or _clean_short(sm.get('current_location_name')) or _clean_short(sm.get('current_location'))
-        outcome = 'completed' if ok else str((error or {}).get('code') or 'failed')
         entry = {
             'step': self.step,
             'revision': rev,
@@ -454,6 +461,7 @@ class VisualMemoryStore:
             'action': f'act:{prim}' if name == 'act' else name,
             'ok': ok,
             'outcome': outcome,
+            **({'error_code': error['code']} if error and error.get('code') and outcome == 'failed' else {}),
             'label': label,
             'images': views_map,
         }
@@ -482,9 +490,10 @@ class VisualMemoryStore:
             refs = ', '.join(f'{v}={r}' for v, r in imgs.items())
             loc_str = f' @{rec["place"]}' if rec.get('place') else ''
             lbl_str = f' [{rec["label"]}]' if rec.get('label') else ''
+            reason = f' ({rec["error_code"]})' if rec.get('error_code') else ''
             lines.append(
                 f'step {rec["step"]} (rev {rec["revision"]}, stance {rec["stance"]}{loc_str}): '
-                f'{rec["action"]} -> {rec["outcome"]}{lbl_str} | {refs}'
+                f'{rec["action"]} -> {rec["outcome"]}{reason}{lbl_str} | {refs}'
             )
         return {
             'ok': True,

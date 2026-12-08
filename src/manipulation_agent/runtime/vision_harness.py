@@ -1,11 +1,13 @@
 """RGB-only model boundary, workflow tools, bounded actions and private evaluation."""
 import copy
 import json
+import os
 import threading
 import time
 from dataclasses import asdict
 from ..contracts import Budget, SkillError, validate
 from .deadline import DEADLINE_STEP_SENTINEL, FINISH_GRACE_SECONDS, EpisodeDeadline
+from .elapsed_clock import elapsed_seconds
 from .harness import Harness as LegacyPlanHelpers
 from ..observations.boundary import ATTACHMENT_SUCCESS, public_observation, public_execution_error
 from ..records import write_json
@@ -203,6 +205,10 @@ class VisionHarness:
             if hand_state is not None:
                 result['hand'] = hand_state()
         observation = result.get('observation')
+        if name in {'initialize', 'act', 'look'} and observation and os.environ.get('MAS_PUBLIC_ELAPSED_CLOCK') == '1':
+            reading = elapsed_seconds(getattr(getattr(self.backend, 'robot_clock', None), 'total_s', None))
+            if reading is not None:
+                result['elapsed_robot_seconds'] = reading
         if self.rgb_reference_review and origin == 'controller' and observation and observation.get('observation_mode') == 'rgb_only':
             for frame in observation['images']:
                 self._published_rgb.setdefault(frame['image_ref'], {

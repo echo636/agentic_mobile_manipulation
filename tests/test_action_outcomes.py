@@ -8,6 +8,81 @@ from test_action_evidence import body, cmd, packet
 
 
 class PublicActionOutcomes(unittest.TestCase):
+    def test_motor_stopwatch_reaches_gallery_memory_and_planner_receipt(self):
+        import base64
+        from unittest.mock import patch
+        from mcp import types
+        from manipulation_agent.agent.planning_subagent import PlanningSubagent
+        from manipulation_agent.memory_server import EpisodeMemory
+        from manipulation_agent.observations.mock_rgb import MockRGBBackend
+        from manipulation_agent.records import Recorder
+        from manipulation_agent.runtime.robot_clock import RobotClock
+        from manipulation_agent.runtime.vision_harness import VisionHarness
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', MAS_PUBLIC_ELAPSED_CLOCK='1'):
+            root = Path(tmp) / 'episode'
+            backend = MockRGBBackend(root)
+            backend.robot_clock = RobotClock()
+            motor = VisionHarness(backend, Recorder(root, {'backend': 'mock'}), profile='minimal')
+            memory = EpisodeMemory(dict(directory=str(root/'memory'), state_memory=True, visual_history=True,
+                                        notes=False, rolling_steps=0, rolling_images=0))
+            feedback = Feedback('evidence')
+            planner = PlanningSubagent(instruction='Move', model='fixture', effort='low', request=None,
+                                       output=root/'planner', capabilities=[])
+            self.addCleanup(planner.events.close)
+
+            def call(name, args, request_id):
+                raw = motor.call(name, args, request_id)
+                parts = [txt(raw)]
+                for frame in raw['observation']['images']:
+                    data, mime = backend.image_bytes(frame['image_ref'])
+                    parts.append(types.ImageContent(type='image', mimeType=mime, data=base64.b64encode(data).decode()))
+                reply = feedback.receive(name, args, types.CallToolResult(content=parts))
+                result = body(reply)
+                memory.record(name, args, result, reply.content[1:])
+                planner.observe(name, args, types.CallToolResult(content=[txt(result), *reply.content[1:]]))
+                return result
+
+            start = call('initialize', {}, 'start')
+            self.assertEqual(start['elapsed_robot_seconds'], 0)
+            self.assertIn('clock=0.0s', start['state_memory']['summary'])
+
+            def move(*args, **kwargs):
+                backend.robot_clock.add_motion(1.37, 5.744, turn_seconds=0.)
+                return {'nav_status': 'reached'}
+
+            backend.execute_visual = move
+            args = cmd('navigate_to', 0)
+            args['target']['image_ref'] = motor.snapshot['images'][0]['image_ref']
+            moved = call('act', args, 'move')
+            self.assertEqual(moved['elapsed_robot_seconds'], 5.7)
+            self.assertEqual(planner.elapsed_robot_seconds, 5.7)
+            self.assertIn('clock=5.7s', moved['state_memory']['summary'])
+            self.assertEqual(list(moved['state_memory']['measured_travel_s'].values()), [5.7])
+            self.assertIsNone(memory.ledger.travel_edges()[0]['meters'])
+            self.assertNotIn('robot_time', moved)
+
+            with patch.dict('os.environ', MAS_PUBLIC_ELAPSED_CLOCK='0'):
+                raw = motor.call('initialize', {}, 'disabled')
+                self.assertNotIn('elapsed_robot_seconds', raw)
+            del backend.robot_clock
+            raw = motor.call('initialize', {}, 'missing')
+            self.assertNotIn('elapsed_robot_seconds', raw)
+
+    def test_unmeasured_memory_clock_is_unknown_and_gaps_are_not_charged_to_one_move(self):
+        from manipulation_agent.agent.state_memory import StateMemory
+
+        mem = StateMemory()
+        mem.observe('initialize', {}, {'observation': {'revision': 0}})
+        self.assertIn('clock=unknown', mem.public_view()['summary'])
+        for rev, elapsed in [(1, 10.), (3, 40.), (4, 46.)]:
+            mem.observe('act', {'revision': rev - 1, 'primitive': 'navigate_to'},
+                        dict(ok=True, outcome='success', effect={'status':'completed', 'navigation_status':'reached'},
+                             elapsed_robot_seconds=elapsed, observation={'revision':rev}))
+        self.assertEqual([r['seconds'] for r in mem.travel_edges()], [6.])
+        self.assertIsNone(StateMemory.from_dict({'steps_observed':21,'robot_clock_s':0.}).robot_clock_s)
+        self.assertEqual(StateMemory.from_dict(mem.to_dict()).robot_clock_s, 46.)
+
     def test_settled_attachment_reaches_the_actor_and_memory_without_a_hand_sensor(self):
         from manipulation_agent.memory_server import EpisodeMemory
         from manipulation_agent.observations.mock_rgb import MockRGBBackend

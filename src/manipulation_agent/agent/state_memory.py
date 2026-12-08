@@ -29,6 +29,7 @@ from typing import Any
 
 from ..observations.boundary import RELEASED_STAGES
 from ..records import write_json
+from ..runtime.elapsed_clock import elapsed_seconds
 
 HAND_RELEASING_PRIMITIVES = frozenset({
     'place_inside', 'place_on_top', 'place_next_to', 'place_under',
@@ -277,7 +278,7 @@ class StateMemory:
         self.output_dir = Path(output_dir) if output_dir is not None else None
         self.steps_observed: int = 0
         self.last_revision: int = 0
-        self.robot_clock_s: float = 0.0
+        self.robot_clock_s: float | None = None
         self._loc_seq: int = 0
         self._item_seq: int = 0
         self._container_seq: int = 0
@@ -341,7 +342,8 @@ class StateMemory:
         return {
             'steps_observed': self.steps_observed,
             'last_revision': self.last_revision,
-            'robot_clock_s': round(self.robot_clock_s, 2),
+            'robot_clock_s': self.robot_clock_s,
+            'clock_observed': self.robot_clock_s is not None,
             'counters': {
                 'loc': self._loc_seq,
                 'item': self._item_seq,
@@ -368,7 +370,10 @@ class StateMemory:
             return mem
         mem.steps_observed = int(data.get('steps_observed') or 0)
         mem.last_revision = int(data.get('last_revision') or 0)
-        mem.robot_clock_s = float(data.get('robot_clock_s') or 0.0)
+        mem.robot_clock_s = elapsed_seconds(data.get('robot_clock_s'))
+        if mem.robot_clock_s == 0 and not data.get('clock_observed'):
+            # Older snapshots used zero even when no clock had ever been received.
+            mem.robot_clock_s = None
         counters = data.get('counters') or {}
         mem._loc_seq = int(counters.get('loc') or 0)
         mem._item_seq = int(counters.get('item') or 0)
@@ -411,7 +416,7 @@ class StateMemory:
     def _edge_key(u: str, v: str) -> str:
         return f'{u}->{v}'
 
-    def _record_travel(self, src: str, dst: str, seconds: float, meters: float, step: int) -> None:
+    def _record_travel(self, src: str, dst: str, seconds: float, meters: float | None, step: int) -> None:
         if src == dst or not math.isfinite(seconds) or seconds < 0:
             return
         for a, b in ((src, dst), (dst, src)):
@@ -422,7 +427,7 @@ class StateMemory:
                     'from_location': a,
                     'to_location': b,
                     'seconds': round(seconds, 2),
-                    'meters': round(max(0.0, meters), 2),
+                    'meters': round(max(0.0, meters), 2) if meters is not None else None,
                     'min_seconds': round(seconds, 2),
                     'max_seconds': round(seconds, 2),
                     'samples': 1,
@@ -431,10 +436,12 @@ class StateMemory:
             else:
                 n = int(existing['samples']) + 1
                 avg_s = (float(existing['seconds']) * (n - 1) + seconds) / n
-                avg_m = (float(existing['meters']) * (n - 1) + max(0.0, meters)) / n
+                avg_m = None
+                if existing['meters'] is not None and meters is not None:
+                    avg_m = round((existing['meters'] * (n - 1) + max(0.0, meters)) / n, 2)
                 existing.update(
                     seconds=round(avg_s, 2),
-                    meters=round(avg_m, 2),
+                    meters=avg_m,
                     min_seconds=round(min(float(existing['min_seconds']), seconds), 2),
                     max_seconds=round(max(float(existing['max_seconds']), seconds), 2),
                     samples=n,
@@ -459,13 +466,13 @@ class StateMemory:
             })
         return edges
 
-    def travel_from(self, src: str) -> dict[str, tuple[float, float]]:
+    def travel_from(self, src: str) -> dict[str, tuple[float, float | None]]:
         """Shortest measured (seconds, meters) from `src` to every location reachable over measured travel edges."""
         import heapq
         adj: dict[str, list[tuple[str, float, float]]] = {}
         for rec in self.travel_records.values():
             adj.setdefault(rec['from_location'], []).append(
-                (rec['to_location'], float(rec['seconds']), float(rec['meters'])))
+                (rec['to_location'], rec['seconds'], rec['meters'] if rec['meters'] is not None else math.inf))
         best: dict[str, tuple[float, float]] = {src: (0.0, 0.0)}
         heap: list[tuple[float, float, str]] = [(0.0, 0.0, src)]
         while heap:
@@ -477,7 +484,7 @@ class StateMemory:
                 if cand < best.get(v, (math.inf, math.inf)):
                     best[v] = cand
                     heapq.heappush(heap, (cand[0], cand[1], v))
-        return best
+        return {loc: (sec, met if math.isfinite(met) else None) for loc, (sec, met) in best.items()}
 
     def _listed_places(self) -> list[dict[str, Any]]:
         locs = list(self.visited_locations.values())
@@ -493,7 +500,7 @@ class StateMemory:
                 out[key] = 'here'
             elif r['id'] in best:
                 sec, met = best[r['id']]
-                out[key] = f'~{met:.0f} m / ~{sec:.0f} s'
+                out[key] = (f'~{met:.0f} m / ' if met is not None else '') + f'~{sec:.0f} s'
             else:
                 out[key] = 'not measured'
         return out
@@ -577,7 +584,7 @@ class StateMemory:
             'verified_closed_containers': self.verified_closed_containers(),
             'process_state': copy.deepcopy(self.process_state),
             'tool_state': copy.deepcopy(self.tool_state),
-            'robot_clock_s': round(self.robot_clock_s, 2),
+            'robot_clock_s': self.robot_clock_s,
         }
 
     # ------------------------------------------------------------------
@@ -871,6 +878,8 @@ class StateMemory:
         args = arguments if isinstance(arguments, dict) else {}
 
         obs = result.get('observation') if isinstance(result.get('observation'), dict) else {}
+        previous_revision = self.last_revision
+        previous_clock = self.robot_clock_s
         if isinstance(obs.get('revision'), int):
             self.last_revision = obs['revision']
         image_refs = [
@@ -885,8 +894,10 @@ class StateMemory:
 
         rt = result.get('robot_time') if isinstance(result.get('robot_time'), dict) else {}
         # Only the public robot clock is read (v10): simulator physics time is not an interface a real robot has.
-        if isinstance(rt.get('total_s'), (int, float)) and math.isfinite(float(rt['total_s'])):
-            self.robot_clock_s = max(self.robot_clock_s, float(rt['total_s']))
+        if name in {'initialize', 'act', 'look'}:
+            self.robot_clock_s = elapsed_seconds(result.get('elapsed_robot_seconds'))
+            if self.robot_clock_s is None:
+                self.robot_clock_s = elapsed_seconds(rt.get('total_s'))
 
         if name == 'initialize':
             init_loc = _clean_short(args.get('location'), 40) or self.current_location
@@ -959,9 +970,14 @@ class StateMemory:
             )
             if moved_macro and nav_status != 'already_at_closest_approach':
                 dst_loc = self._resolve_location_on_move(args, hint)
-                measured_s = travel_s if has_clock else 0.0
-                if dst_loc != prev_loc and has_clock:
-                    self._record_travel(prev_loc, dst_loc, measured_s, travel_m, step)
+                if has_clock:
+                    self._record_travel(prev_loc, dst_loc, travel_s, travel_m, step)
+                elif (previous_clock is not None and self.robot_clock_s is not None
+                      and previous_revision + 1 == self.last_revision and args.get('revision') == previous_revision
+                      and self.robot_clock_s >= previous_clock):
+                    # Navigation charges base motion only. Two consecutive readings give
+                    # its duration, without exposing a route or estimating metres.
+                    self._record_travel(prev_loc, dst_loc, self.robot_clock_s - previous_clock, None, step)
                 self._touch_location(dst_loc, step, self.last_revision, image_refs, hint=hint)
             else:
                 self._touch_location(prev_loc, step, self.last_revision, image_refs)
@@ -1296,7 +1312,7 @@ class StateMemory:
         msgs = proc.get('messages') or ([proc['message']] if isinstance(proc.get('message'), str) else [])
 
         if running and not was_running:
-            self.process_state['active_since_clock_s'] = round(self.robot_clock_s, 1)
+            self.process_state['active_since_clock_s'] = self.robot_clock_s
             self.process_state['active_location'] = self.current_location
         elif not running and was_running:
             self.process_state['completed_transitions'] = int(self.process_state.get('completed_transitions') or 0) + 1
@@ -1307,7 +1323,7 @@ class StateMemory:
         since = self.process_state.get('active_since_clock_s')
         self.process_state['elapsed_active_s'] = (
             round(max(0.0, self.robot_clock_s - float(since)), 1)
-            if running and isinstance(since, (int, float))
+            if running and self.robot_clock_s is not None and isinstance(since, (int, float))
             else None
         )
         recent = list(self.process_state.get('recent_messages') or [])
@@ -1315,7 +1331,7 @@ class StateMemory:
             if isinstance(m, str) and m.strip():
                 recent.append({
                     'step': step,
-                    'clock_s': round(self.robot_clock_s, 1),
+                    'clock_s': self.robot_clock_s,
                     'location': self.current_location,
                     'message': _clean_short(m, 96),
                 })
@@ -1347,8 +1363,9 @@ class StateMemory:
             if self.hand_holding.get('status') == 'holding_item'
             else self.hand_holding.get('status', 'unknown')
         )
+        clock = 'unknown' if self.robot_clock_s is None else f'{self.robot_clock_s:.1f}s'
         header = (
-            f"[StateMemory | step={self.steps_observed} | clock={self.robot_clock_s:.1f}s "
+            f"[StateMemory | step={self.steps_observed} | clock={clock} "
             f"| stop={self.current_location} | hand={hand_desc}]"
         )
         lines = [header]
