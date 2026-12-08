@@ -173,7 +173,9 @@ class PlannerContracts(unittest.IsolatedAsyncioTestCase):
             bg=AsyncPlanner(planner)
             bg.submit('First.')
             await bg.task
-            self.assertEqual(bg.collect()['status'],'failed')
+            failed = bg.collect()
+            self.assertEqual(failed['status'], 'failed')
+            self.assertIn('call plan_task again', failed['result']['error'])
             self.assertTrue(bg.opening_work_allowed())
             planner.request=lambda payload: response(PLAN)
             self.assertTrue(planner.consult('Retry')['ok'])
@@ -353,6 +355,7 @@ class PlannerContracts(unittest.IsolatedAsyncioTestCase):
             result = await server.call_tool('plan_task', {'progress': 'Reconsider route.'})
             self.assertFalse(json.loads(result[0].text)['ok'])
             self.assertEqual(planner.plan, previous)
+            self.assertIn('saved DAG', json.loads(result[0].text)['error'])
             acted = await server.call_tool('act', {'primitive': 'grasp', 'revision': 0})
             self.assertFalse(acted.isError)
             planner.events.close()

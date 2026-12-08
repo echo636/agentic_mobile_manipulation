@@ -488,8 +488,12 @@ class PlanningSubagent:
         return self.install_consultation(ticket, response, time.monotonic() - ticket.started)
 
     def consultation_error(self, ticket, exc):
-        error = {'ok': False, 'error': 'Planner did not return a usable plan; keep the previous selected work if any, or retry plan_task.',
-                 'error_type': type(exc).__name__}
+        if self.plan is None:
+            message = ('No DAG is available. After a failed opening request, call plan_task again with your '
+                       'latest progress. If that retry also fails, continue from the task and observations.')
+        else:
+            message = 'The requested revision failed. Continue from the saved DAG; read_plan shows the current work.'
+        error = {'ok': False, 'error': message, 'error_type': type(exc).__name__}
         self.events.append({'at': now(), 'kind': 'planner_error', 'call_id': ticket.call_id, **error})
         return error
 
