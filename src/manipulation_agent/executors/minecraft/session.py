@@ -2,7 +2,7 @@
 
 Runs in the LiveCraft Python (>= 3.12, with our fork's ``core`` on PYTHONPATH so ``probe(grid=...)`` exists).
 Frames are RGB numpy arrays; ``png`` encodes one. ``hud`` is the player-readable HUD/F3/inventory state of the
-last tick (read without advancing the game). ``command``/``probe``/``state`` are host-only and executor-private.
+last tick (read without advancing the game). ``command``/``probe``/``state``/``executor`` are host-only and executor-private.
 """
 from __future__ import annotations
 
@@ -57,6 +57,12 @@ class LiveCraftSession:
     def hud(self) -> dict:
         with self.env._condition:          # same guard as LiveCraft's EvaluationReader
             return self.env._backend.hud()
+
+    def executor(self, **query) -> dict:
+        """Executor inventory operation of our LiveCraft fork (craft / put / take / hotbar); never advances the game.
+        Host-side and executor-private, like command/probe."""
+        with self.env._condition:
+            return self.env._backend.executor(**query)
 
     def command(self, command: str) -> dict:
         return self.env.evaluation.command(command)

@@ -336,7 +336,8 @@ class VisionHarness:
             if name=='act' and isinstance(arguments,dict):
                 # Only options the enabled act schema has (the minecraft domain has no placement options).
                 options=self.catalog['act']['inputSchema']['properties'] if 'act' in self.catalog else {}
-                arguments={**{k:None for k in ('placement_yaw_degrees','placement_roll_degrees','wait_seconds')
+                arguments={**{k:None for k in ('placement_yaw_degrees','placement_roll_degrees','wait_seconds',
+                                                 'item','count')
                               if k in options},**arguments}
             validate(arguments,self.catalog[name]['inputSchema'])
             if name!='finish': self.deadline.check()
@@ -481,10 +482,18 @@ class VisionHarness:
         if self.legacy_limits_active and (
                 self.actions>=self.budget.max_actions or self.backend.steps>=self.budget.max_sim_steps):
             raise SkillError('budget_exhausted','Action/step budget exhausted')
-        no_target=primitive in {'look','release','wait'}
-        if no_target!=(target is None): raise SkillError('invalid_target','Use a current RGB point, or null for release/wait')
+        # Backends may declare extra target-free primitives and ones whose target is optional (minecraft: inventory;
+        # craft/select). Robot backends declare neither, so the robot rule is unchanged.
+        extra_free=tuple(getattr(self.backend,'NO_TARGET_PRIMITIVES',()))
+        no_target=primitive in {'look','release','wait',*extra_free}
+        if primitive not in tuple(getattr(self.backend,'OPTIONAL_TARGET_PRIMITIVES',())) and no_target!=(target is None):
+            raise SkillError('invalid_target','Use a current RGB point, or null for '
+                             +('/'.join(('wait',*extra_free)) if extra_free else 'release/wait'))
         if target and target['image_ref'] not in {i['image_ref'] for i in self.snapshot['images']}:
             raise SkillError('stale_image_ref','Select a point in the latest returned image')
+        # Optional backend argument check (minecraft item/count), before the action counts or the world moves.
+        check=getattr(self.backend,'check_action_arguments',None)
+        if check is not None: check(primitive,target,**kwargs)
         self.actions+=1
         remaining=(DEADLINE_STEP_SENTINEL if self.unrestricted_physics else self.budget.max_sim_steps)-self.backend.steps
         # A managed episode has one execution deadline. Counters remain recorded,

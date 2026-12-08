@@ -16,20 +16,32 @@ Actions (target = a pixel {image_ref, point} of the latest observation):
   place        place the selected hotbar item against the clicked face (right click).
   use          right click the block or entity under the pixel (doors, buttons, beds, containers ...). A screen that
                opens is shown as the front view of the next observation and then closed.
-  select       a point on one of the nine hotbar slots selects that slot.
+  select       a point on one of the nine hotbar slots selects that slot; or target=null + item brings that item
+               from the inventory into the hotbar (first empty slot, else the selected one) and selects it.
+  craft        craft `item` with the game's own recipes: target=null uses the inventory's 2x2 grid, a point on a
+               crafting table within reach the 3x3 grid; `count` = result items wanted (null = one crafting).
+  put          move `count` (null = all carried) of `item` into the container under the pixel (chest, barrel ...;
+               a furnace's input slot).
+  put_fuel     the same into a furnace's fuel slot (fuel items only).
+  take         move `count` of `item` out of the container (item=null: a furnace's result slot / everything).
+  inventory    target=null: open the inventory screen; it is the front view of the next observation.
   wait         let the world run for wait_seconds.
   look         turn by yaw_degrees (positive = left, as for the robot) and set an absolute pitch.
 Simplifications (recorded): walking is a teleport to the path end plus the path's walking time; drops are pulled
-to the player; screens are view-only.
+to the player; screens are view-only; item moves inside crafting/container screens are one executor operation
+(fork ExecutorOps) instead of slot-by-slot mouse drags, with the game's recipes and slot rules kept. Smelting is
+the furnace's own ticking in game time. Receipts carry counts only, never item names.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 
 from ...contracts import SkillError
+from ...observations.boundary import ERROR_MESSAGES
 from ...records import now
 from . import view_geometry as vg
 from .block_grid import BlockGrid, path_length, walking_ticks
@@ -37,7 +49,11 @@ from .clock import TickClock
 from .gui_geometry import hotbar_slot_at
 from .tasks import evaluate_goal, load_task
 
-PRIMITIVES = ('navigate_to', 'mine', 'place', 'use', 'select', 'wait')
+PRIMITIVES = ('navigate_to', 'mine', 'place', 'use', 'select', 'craft', 'put', 'put_fuel', 'take', 'inventory', 'wait')
+NO_TARGET_PRIMITIVES = ('inventory',)              # besides look/wait (harness defaults)
+OPTIONAL_TARGET_PRIMITIVES = ('craft', 'select')    # craft: null = 2x2 grid; select: null + item
+ITEM_PRIMITIVES = ('craft', 'put', 'put_fuel', 'take', 'select')
+COUNT_PRIMITIVES = ('craft', 'put', 'put_fuel', 'take')
 # Capture order turns right in 90-degree steps and ends facing front again (Minecraft: +yaw turns right).
 CAPTURE = (('right', 90.0), ('back', 90.0), ('left', 90.0), ('front', 90.0))
 VIEW_OFFSET = {'front': 0.0, 'right': 90.0, 'back': 180.0, 'left': -90.0}
@@ -49,6 +65,20 @@ PICKUP_TICKS = 12           # dropped items cannot be picked up for 10 ticks
 MAX_WAIT_SECONDS = 120.0
 PICKUP_RADIUS = 3.0
 PLACE_CONFIRM_TICKS = 5
+SCREEN_TICKS = 10           # open a crafting/container screen, move the stacks, close it (about half a second)
+CRAFT_TICKS_PER_OPERATION = 2
+HOTBAR_MOVE_TICKS = 10      # open the inventory and drag a stack into the hotbar
+ITEM_NAME = re.compile(r'^[a-z0-9_.\-/]+(:[a-z0-9_.\-/]+)?$')
+
+
+def item_id(name):
+    """Model-typed item name -> registry id: 'Oak Planks' / 'oak_planks' / 'minecraft:oak_planks' -> 'minecraft:oak_planks'."""
+    if not isinstance(name, str):
+        return None
+    text = re.sub(r'[\s\-]+', '_', name.strip().lower())
+    if not text or not ITEM_NAME.match(text):
+        return None
+    return text if ':' in text else f'minecraft:{text}'
 
 
 def _cell(pos):
@@ -58,6 +88,8 @@ def _cell(pos):
 class MinecraftBackend:
     mode = 'rgb_only'
     tool_domain = 'minecraft'
+    NO_TARGET_PRIMITIVES = NO_TARGET_PRIMITIVES
+    OPTIONAL_TARGET_PRIMITIVES = OPTIONAL_TARGET_PRIMITIVES
 
     def __init__(self, task_path, output, *, gpu=0, session_factory=None, video_dir=None):
         self.output = Path(output)
@@ -164,12 +196,44 @@ class MinecraftBackend:
             return self._wait(kwargs.get('seconds', 5.0))
         if primitive not in PRIMITIVES:
             raise SkillError('mc_unsupported_primitive', f'unsupported primitive {primitive}')
+        self.check_action_arguments(primitive, target, **kwargs)
+        item, count = kwargs.get('item'), kwargs.get('count')
+        item = None if item is None else item_id(item)
+        if primitive == 'inventory':
+            return self._open_inventory()
+        if target is None:
+            if primitive == 'craft':
+                return self._craft(None, item, count)
+            return self._select_item(item)          # check_action_arguments admits only select + item here
         meta = self.views[target['image_ref']]
         u = float(target['point'][0]) * meta['width'] - 0.5
         v = float(target['point'][1]) * meta['height'] - 0.5
+        if primitive == 'craft':
+            return self._craft((meta, u, v), item, count)
+        if primitive in ('put', 'put_fuel', 'take'):
+            return self._container(primitive, meta, u, v, item, count)
         handler = {'navigate_to': self._navigate, 'mine': self._mine, 'place': self._place,
                    'use': self._use, 'select': self._select}[primitive]
         return handler(meta, u, v)
+
+    def check_action_arguments(self, primitive, target, **kwargs):
+        """Argument rules of the minecraft primitives; called by the harness before the action counts (and again on
+        dispatch). Messages are the fixed public texts of observations.boundary."""
+        def fail(code):
+            raise SkillError(code, ERROR_MESSAGES[code])
+        if primitive in ('look', 'wait'):
+            return
+        if primitive not in PRIMITIVES:
+            fail('mc_unsupported_primitive')
+        item, count = kwargs.get('item'), kwargs.get('count')
+        if (item is not None and primitive not in ITEM_PRIMITIVES) or (count is not None and primitive not in COUNT_PRIMITIVES):
+            fail('mc_item_not_used')
+        if primitive in ('craft', 'put', 'put_fuel') and item is None:
+            fail('mc_item_required')
+        if item is not None and item_id(item) is None:
+            fail('mc_unknown_item')
+        if primitive == 'select' and (target is None) == (item is None):
+            fail('mc_select_arguments')
 
     def _aim(self, meta, u, v, kind):
         """Turn the crosshair onto pixel (u, v) of a captured view; return the HUD after the turn."""
@@ -321,7 +385,7 @@ class MinecraftBackend:
         if hud.get('target_entity') is None:
             self._target_block(hud, need_reach=True)
         _, hud = self._tick({'use': 1}, 1, 'manipulation')
-        _, hud = self._tick({}, 1, 'manipulation')
+        _, hud = self._tick(self._park_cursor(), 1, 'manipulation')
         opened = bool(hud.get('is_gui_open'))
         effect = {'screen_opened': opened,
                   'message': ('A game screen opened; it is the front view of this observation and was closed '
@@ -335,6 +399,117 @@ class MinecraftBackend:
         self._tick({f'hotbar.{slot + 1}': 1}, 1, 'manipulation')
         return {'public_effect': {'selected_slot': slot + 1,
                                   'message': f'Hotbar slot {slot + 1} (from the left) is selected.'}}
+
+    # ---- inventory operations (fork ExecutorOps; game recipes and slot rules) ------------------------------------
+
+    def _op(self, **query):
+        reply = self.session.executor(**query)
+        self._event('inventory_op', {'request': query, 'reply': reply, 'tick': self.session.tick_count})
+        if not reply.get('ok'):
+            raise SkillError('execution_error', f'executor op failed: {reply}')
+        return reply
+
+    def _craft(self, aimed, item, count):
+        table = None
+        if aimed is not None:
+            hud = self._aim(*aimed, 'manipulation')
+            block = self._target_block(hud, need_reach=True)
+            table = [int(c) for c in block['pos']]
+        reply = self._op(kind='craft', item=item, count=count, table=table)
+        status = reply['status']
+        failures = {'unknown_item': 'mc_unknown_item', 'no_recipe': 'mc_no_recipe',
+                    'needs_crafting_table': 'mc_needs_crafting_table', 'not_crafting_table': 'mc_not_crafting_table',
+                    'out_of_reach': 'mc_out_of_reach', 'missing_ingredients': 'mc_missing_ingredients'}
+        if status in failures:
+            self._tick({}, SCREEN_TICKS if status == 'missing_ingredients' else 1, 'manipulation')
+            raise SkillError(failures[status], f'craft: {status}')
+        crafted, operations, dropped = int(reply['crafted']), int(reply['operations']), int(reply['dropped'])
+        self._tick({}, SCREEN_TICKS + CRAFT_TICKS_PER_OPERATION * operations, 'manipulation')
+        effect = {'items_crafted': crafted, 'crafting_operations': operations}
+        message = f'Crafted {crafted} item(s) in {operations} crafting operation(s).'
+        if count is not None and crafted < int(count):
+            effect['requested_items'] = int(count)
+            message += f' Fewer than the {int(count)} requested: the ingredients ran out.'
+        if dropped:
+            effect['items_dropped_inventory_full'] = dropped
+            message += f' The inventory was full; {dropped} item(s) were dropped at your feet.'
+        effect['message'] = message + ' The crafted items are in the inventory (check the hotbar or open the inventory).'
+        return {'public_effect': effect, 'private_reply': reply}
+
+    def _container(self, primitive, meta, u, v, item, count):
+        hud = self._aim(meta, u, v, 'manipulation')
+        block = self._target_block(hud, need_reach=True)
+        pos = [int(c) for c in block['pos']]
+        if primitive == 'take':
+            reply = self._op(kind='take', pos=pos, item=item, count=count)
+        else:
+            reply = self._op(kind='put', pos=pos, item=item, count=count,
+                             slot='fuel' if primitive == 'put_fuel' else 'input')
+        status = reply['status']
+        failures = {'unknown_item': 'mc_unknown_item', 'not_container': 'mc_not_container',
+                    'container_blocked': 'mc_container_blocked', 'out_of_reach': 'mc_out_of_reach',
+                    'not_furnace': 'mc_not_furnace', 'not_fuel': 'mc_not_fuel',
+                    'not_in_inventory': 'mc_not_in_inventory', 'container_full': 'mc_container_full',
+                    'nothing_to_take': 'mc_nothing_to_take', 'inventory_full': 'mc_inventory_full'}
+        if status in failures:
+            opened = status in ('container_full', 'nothing_to_take', 'inventory_full', 'not_in_inventory')
+            self._tick({}, SCREEN_TICKS if opened else 1, 'manipulation')
+            raise SkillError(failures[status], f'{primitive}: {status}')
+        moved = int(reply['moved'])
+        self._tick({}, SCREEN_TICKS, 'manipulation')
+        if primitive == 'take':
+            effect = {'items_taken': moved}
+            message = f'Took {moved} item(s) into the inventory.'
+            if reply.get('inventory_full'):
+                message += ' The inventory is full; the rest stayed in the container.'
+            elif count is not None and moved < int(count):
+                effect['requested_items'] = int(count)
+                message += f' Fewer than the {int(count)} requested were there.'
+        else:
+            effect = {'items_moved': moved}
+            message = f'Moved {moved} item(s) into the ' + ('fuel slot.' if primitive == 'put_fuel' else 'container.')
+            if count is not None and moved < int(count):
+                effect['requested_items'] = int(count)
+                message += (f' Fewer than the {int(count)} requested: you carried only {moved}.'
+                            if int(reply['held_before']) <= moved else
+                            f' Fewer than the {int(count)} requested: no more room.')
+        effect['message'] = message
+        return {'public_effect': effect, 'private_reply': reply}
+
+    def _select_item(self, item):
+        reply = self._op(kind='hotbar', item=item)
+        status = reply['status']
+        if status == 'unknown_item':
+            raise SkillError('mc_unknown_item', 'select: unknown item')
+        if status == 'not_in_inventory':
+            self._tick({}, 1, 'manipulation')
+            raise SkillError('mc_not_in_inventory', 'select: item not carried')
+        slot = int(reply['slot'])
+        moved = status == 'moved_to_hotbar'
+        if moved:
+            self._tick({}, HOTBAR_MOVE_TICKS, 'manipulation')
+        self._tick({f'hotbar.{slot + 1}': 1}, 1, 'manipulation')
+        message = (f'Moved the item from the inventory into hotbar slot {slot + 1} (from the left) and selected it.'
+                   if moved else f'The item was already in hotbar slot {slot + 1} (from the left); selected it.')
+        return {'public_effect': {'selected_slot': slot + 1, 'moved_from_inventory': moved, 'message': message},
+                'private_reply': reply}
+
+    def _park_cursor(self):
+        """Screens are view-only: move the GUI pointer to the bottom-right corner, off the slots (ignored when no
+        screen opened)."""
+        width, height = self.resolution
+        return {'cursor': [float(width - 2), float(height - 2)]}
+
+    def _open_inventory(self):
+        self._tick({'inventory': 1}, 1, 'manipulation')
+        _, hud = self._tick(self._park_cursor(), 1, 'manipulation')
+        opened = bool(hud.get('is_gui_open'))
+        if not opened:
+            raise SkillError('execution_error', 'inventory screen did not open')
+        return {'public_effect': {'screen_opened': True,
+                                  'message': 'The inventory screen is the front view of the returned observation; '
+                                             'it was closed afterwards.'},
+                'private_screen': hud.get('screen')}
 
     # ---- scoring and lifecycle -----------------------------------------------------
 

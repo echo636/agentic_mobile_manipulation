@@ -22,6 +22,16 @@ from manipulation_agent.runtime.deadline import EpisodeDeadline
 from manipulation_agent.runtime.vision_harness import VisionHarness
 
 BREAK_TICKS = 15
+# Fake crafting recipes: result -> (grid size, ingredients (one item each), result count). Not the game's table.
+RECIPES = {'minecraft:oak_planks': (2, ['minecraft:oak_log'], 4),
+           'minecraft:stick': (2, ['minecraft:oak_planks'] * 2, 4),
+           'minecraft:crafting_table': (2, ['minecraft:oak_planks'] * 4, 1),
+           'minecraft:furnace': (3, ['minecraft:cobblestone'] * 8, 1)}
+KNOWN_ITEMS = set(RECIPES) | {'minecraft:oak_log', 'minecraft:cobblestone', 'minecraft:coal', 'minecraft:raw_iron',
+                              'minecraft:iron_ingot', 'minecraft:chest', 'minecraft:grass_block'}
+FUEL_TICKS = {'minecraft:coal': 1600, 'minecraft:oak_planks': 300, 'minecraft:oak_log': 300, 'minecraft:stick': 100}
+SMELTS = {'minecraft:raw_iron': 'minecraft:iron_ingot'}
+SMELT_TICKS = 200
 FACE_OF = {(0, 1, 0): 'up', (0, -1, 0): 'down', (1, 0, 0): 'east', (-1, 0, 0): 'west',
            (0, 0, 1): 'south', (0, 0, -1): 'north'}
 
@@ -35,6 +45,7 @@ class FakeSession:
         self.blocks[(8, 64, 3)] = 'minecraft:oak_log'
         self.pos, self.yaw, self.pitch = [0.5, 64.0, 0.5], -90.0, 0.0     # facing +X
         self.inventory, self.selected = [], 0
+        self.containers, self.gui_open, self.executor_calls = {}, False, []
         self.ticks, self.progress, self.drops = 0, (None, 0), []
         self.frame = b'frame-0'
         self.commands = list(initial_commands)
@@ -62,7 +73,7 @@ class FakeSession:
         return None
 
     def hud(self):
-        hud = {'yaw': self.yaw, 'pitch': self.pitch, 'pos': list(self.pos), 'gui_scale': 2, 'is_gui_open': False,
+        hud = {'yaw': self.yaw, 'pitch': self.pitch, 'pos': list(self.pos), 'gui_scale': 2, 'is_gui_open': self.gui_open,
                'selected_slot': self.selected, 'inventory': [dict(s) for s in self.inventory], 'tick': self.ticks}
         target = self.raycast()
         if target:
@@ -86,6 +97,13 @@ class FakeSession:
         for k in range(1, 10):
             if action.get(f'hotbar.{k}'):
                 self.selected = k - 1
+        if first and action.get('inventory'):
+            self.gui_open = True
+        if first and action.get('ESC'):
+            self.gui_open = False
+        for box in self.containers.values():
+            if box['kind'] == 'furnace':
+                self._smelt_tick(box)
         target = self.raycast()
         if action.get('attack') and target and target['in_reach']:
             key = tuple(target['pos'])
@@ -111,7 +129,7 @@ class FakeSession:
         action = dict(action or {})
         for i in range(int(frames)):
             self._one_tick(action, i == 0)
-        self.frame = f'frame-{self.ticks}-{self.yaw:.0f}'.encode()
+        self.frame = f'frame-{self.ticks}-{self.yaw:.0f}{"-gui" if self.gui_open else ""}'.encode()
         self.last_hud = self.hud()
         return self.frame, self.last_hud
 
@@ -135,6 +153,124 @@ class FakeSession:
                 self._add_item(block)
             self.drops = []
         return {'success': True}
+
+    # -- fake furnace and executor inventory operations (mirror of the fork's ExecutorOps replies) --
+    def add_container(self, pos, kind, block):
+        self.blocks[pos] = block
+        self.containers[pos] = {'kind': kind, 'slots': [None] * (3 if kind == 'furnace' else 27), 'burn': 0, 'cook': 0}
+
+    def _smelt_tick(self, box):
+        source, fuel, result = box['slots']
+        output = SMELTS.get(source['item']) if source else None
+        if box['burn'] == 0 and output and fuel:
+            box['burn'] = FUEL_TICKS[fuel['item']]
+            fuel['count'] -= 1
+            if fuel['count'] == 0:
+                box['slots'][1] = None
+        if box['burn'] > 0:
+            box['burn'] -= 1
+            if output:
+                box['cook'] += 1
+                if box['cook'] >= SMELT_TICKS:
+                    box['cook'] = 0
+                    source['count'] -= 1
+                    if source['count'] == 0:
+                        box['slots'][0] = None
+                    if result:
+                        result['count'] += 1
+                    else:
+                        box['slots'][2] = {'item': output, 'count': 1}
+
+    def _held(self, item):
+        return sum(s['count'] for s in self.inventory if s['item'] == item)
+
+    def _remove(self, item, n):
+        for stack in sorted((s for s in self.inventory if s['item'] == item), key=lambda s: s['slot']):
+            k = min(n, stack['count'])
+            stack['count'] -= k
+            n -= k
+        self.inventory = [s for s in self.inventory if s['count'] > 0]
+
+    def executor(self, kind, **q):
+        op = kind
+        self.executor_calls.append((op, q))
+        reply = lambda status, **kw: {'ok': True, 'status': status, **kw}
+        item = q.get('item')
+        if item is not None and item not in KNOWN_ITEMS:
+            return reply('unknown_item')
+        if op == 'craft':
+            if item not in RECIPES:
+                return reply('no_recipe')
+            size, needs, makes = RECIPES[item]
+            if q.get('table') is not None:
+                if self.blocks.get(tuple(q['table'])) != 'minecraft:crafting_table':
+                    return reply('not_crafting_table')
+            elif size > 2:
+                return reply('needs_crafting_table')
+            crafted = operations = 0
+            while operations == 0 or crafted < (q.get('count') or 0):
+                if any(self._held(i) < needs.count(i) for i in set(needs)):
+                    break
+                for i in set(needs):
+                    self._remove(i, needs.count(i))
+                self._add_item(item, makes)
+                crafted, operations = crafted + makes, operations + 1
+            return reply('crafted' if operations else 'missing_ingredients', crafted=crafted, operations=operations,
+                         dropped=0, requested=q.get('count') or 0)
+        if op in ('put', 'take'):
+            box = self.containers.get(tuple(q['pos']))
+            if box is None:
+                return reply('not_container')
+            furnace = box['kind'] == 'furnace'
+            if op == 'put':
+                fuel = q.get('slot') == 'fuel'
+                if fuel and not furnace:
+                    return reply('not_furnace')
+                if fuel and item not in FUEL_TICKS:
+                    return reply('not_fuel')
+                have = self._held(item)
+                if have == 0:
+                    return reply('not_in_inventory')
+                limit = min(q.get('count') or have, have)
+                slots = [1 if fuel else 0] if furnace else range(len(box['slots']))
+                moved = 0
+                for i in slots:
+                    cur = box['slots'][i]
+                    if cur is None or cur['item'] == item:
+                        n = min(limit - moved, 64 - (cur['count'] if cur else 0))
+                        if n > 0:
+                            box['slots'][i] = {'item': item, 'count': (cur['count'] if cur else 0) + n}
+                            moved += n
+                self._remove(item, moved)
+                return reply('moved' if moved else 'container_full', moved=moved, held_before=have,
+                             requested=q.get('count') or 0)
+            slots = ([2] if item is None else [2, 0, 1]) if furnace else range(len(box['slots']))
+            limit, moved = q.get('count') or 10 ** 9, 0
+            for i in slots:
+                cur = box['slots'][i]
+                if cur and (item is None or cur['item'] == item) and moved < limit:
+                    n = min(cur['count'], limit - moved)
+                    self._add_item(cur['item'], n)
+                    cur['count'] -= n
+                    moved += n
+                    if cur['count'] == 0:
+                        box['slots'][i] = None
+            return reply('moved' if moved else 'nothing_to_take', moved=moved, inventory_full=False,
+                         requested=q.get('count') or 0)
+        if op == 'hotbar':
+            stacks = sorted((s for s in self.inventory if s['item'] == item), key=lambda s: s['slot'])
+            if not stacks:
+                return reply('not_in_inventory')
+            if stacks[0]['slot'] < 9:
+                return reply('in_hotbar', slot=stacks[0]['slot'])
+            used = {s['slot'] for s in self.inventory}
+            target = next((i for i in range(9) if i not in used), self.selected)
+            for s in self.inventory:
+                if s['slot'] == target:
+                    s['slot'] = stacks[0]['slot']
+            stacks[0]['slot'] = target
+            return reply('moved_to_hotbar', slot=target)
+        raise ValueError(op)
 
     def probe(self, grid=None, **_):
         r, down, up = grid['radius'], grid['down'], grid['up']
@@ -163,7 +299,8 @@ TASK = {'task_id': 'fixture_logs', 'public_instruction': 'Collect one log.',
         'goal': {'inventory_count_at_least': {'items': ['minecraft:oak_log', 'minecraft:birch_log'], 'count': 1}}}
 
 
-class MinecraftBackendTests(unittest.TestCase):
+class HarnessCase(unittest.TestCase):
+    """Real VisionHarness (minimal profile) over MinecraftBackend on the fake session; helpers only."""
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -187,18 +324,26 @@ class MinecraftBackendTests(unittest.TestCase):
         u, v = vg.project(world_point, meta['eye'], meta['yaw'], meta['pitch'], meta['width'], meta['height'])
         return {'image_ref': image['image_ref'], 'point': [(u + 0.5) / meta['width'], (v + 0.5) / meta['height']]}
 
-    def act(self, primitive, target=None, wait_seconds=None):
+    def act(self, primitive, target=None, wait_seconds=None, item=None, count=None):
         self.n += 1
         return self.h.call('act', {'primitive': primitive, 'target': target, 'revision': self.h.revision,
-                                   'wait_seconds': wait_seconds}, f'r{self.n}')
+                                   'wait_seconds': wait_seconds, 'item': item, 'count': count}, f'r{self.n}')
 
     def assert_nameless(self, result):
         self.assertNotIn('minecraft:', json.dumps(result))
         self.assertNotIn('_private_odometry', result.get('effect', {}))
+        for name in ('oak', 'plank', 'iron', 'coal', 'cobble', 'furnace_', 'stick'):
+            self.assertNotIn(name, json.dumps(result.get('effect', {})).lower())
+
+
+class MinecraftBackendTests(HarnessCase):
 
     def test_catalog_and_four_views(self):
         self.assertEqual(self.h.catalog['act']['inputSchema']['properties']['primitive']['enum'],
-                         ['navigate_to', 'mine', 'place', 'use', 'select', 'wait'])
+                         ['navigate_to', 'mine', 'place', 'use', 'select', 'craft', 'put', 'put_fuel', 'take',
+                          'inventory', 'wait'])
+        self.assertEqual(set(self.h.catalog['act']['inputSchema']['properties']),
+                         {'primitive', 'target', 'revision', 'item', 'count', 'wait_seconds'})
         self.assertIn('pitch_degrees', self.h.catalog['look']['inputSchema']['properties'])
         init = self.h.call('initialize', {}, 'init')
         views = {i['view']: i['image_ref'] for i in init['observation']['images']}
@@ -283,6 +428,157 @@ class MinecraftBackendTests(unittest.TestCase):
         result = self.act('navigate_to', {'image_ref': self.front()['image_ref'], 'point': [0.5, 0.02]})
         self.assertEqual(result['error']['code'], 'mc_no_block_at_point')
         self.assert_nameless(result)
+
+
+
+class MinecraftInventoryOpsTests(HarnessCase):
+    """craft / put / put_fuel / take / inventory / select-by-item on the fake session."""
+    TABLE, FURNACE, CHEST = (2, 64, 2), (2, 64, -2), (0, 64, 3)
+
+    def setUp(self):
+        super().setUp()
+        s = self.backend.session
+        s.blocks[self.TABLE] = 'minecraft:crafting_table'
+        s.add_container(self.FURNACE, 'furnace', 'minecraft:furnace')
+        s.add_container(self.CHEST, 'chest', 'minecraft:chest')
+
+    def give(self, item, count, slot=None):
+        s = self.backend.session
+        s._add_item(item, count)
+        if slot is not None:
+            next(x for x in s.inventory if x['item'] == item)['slot'] = slot
+
+    def centre(self, pos, view='front'):
+        return self.point_of(tuple(c + 0.5 for c in pos), view)
+
+    def visible(self, pos):
+        centre = tuple(c + 0.5 for c in pos)
+        for view in ('front', 'right', 'left', 'back'):
+            image = next(i for i in self.h.snapshot['images'] if i['view'] == view)
+            meta = self.backend.views[image['image_ref']]
+            if vg.project(centre, meta['eye'], meta['yaw'], meta['pitch'], meta['width'], meta['height']) is None:
+                continue                                    # behind this view
+            target = self.centre(pos, view)
+            if 0 < target['point'][0] < 1 and 0 < target['point'][1] < 1:
+                return target
+        raise AssertionError(f'{pos} not in any view')
+
+    def manip_ticks(self):
+        return self.backend.robot_clock.tick_counts['manipulation']
+
+    def test_craft_in_inventory_grid(self):
+        self.give('minecraft:oak_log', 3)
+        before = self.manip_ticks()
+        planks = self.act('craft', None, item='Oak Planks', count=12)
+        self.assertTrue(planks['ok'], planks)
+        self.assertEqual(planks['effect']['items_crafted'], 12)
+        self.assertEqual(planks['effect']['crafting_operations'], 3)
+        self.assertEqual(self.manip_ticks() - before, 10 + 2 * 3)
+        table = self.act('craft', None, item='crafting_table')
+        self.assertEqual(table['effect']['items_crafted'], 1)
+        sticks = self.act('craft', None, item='minecraft:stick', count=20)
+        self.assertEqual(sticks['effect']['items_crafted'], 16)         # 8 planks left -> 4 crafts, then ran out
+        self.assertEqual(sticks['effect']['requested_items'], 20)
+        self.assertIn('ran out', sticks['effect']['message'])
+        for result in (planks, table, sticks):
+            self.assert_nameless(result)
+        missing = self.act('craft', None, item='crafting_table')
+        self.assertEqual(missing['error']['code'], 'mc_missing_ingredients')
+        self.assertIn('act inventory', missing['error']['message'])
+        self.assert_nameless(missing)
+
+    def test_three_by_three_needs_a_table_in_reach(self):
+        self.give('minecraft:cobblestone', 8)
+        refused = self.act('craft', None, item='furnace')
+        self.assertEqual(refused['error']['code'], 'mc_needs_crafting_table')
+        self.assertIn('navigate_to', refused['error']['message'])
+        wrong = self.act('craft', self.visible((3, 64, 0)), item='furnace')
+        self.assertEqual(wrong['error']['code'], 'mc_not_crafting_table')
+        made = self.act('craft', self.visible(self.TABLE), item='furnace')
+        self.assertTrue(made['ok'], made)
+        self.assertEqual(made['effect']['items_crafted'], 1)
+        self.assertEqual(self.backend.session._held('minecraft:furnace'), 1)
+        self.assertEqual(self.backend.session.executor_calls[-1][1]['table'], list(self.TABLE))
+        no_recipe = self.act('craft', None, item='cobblestone')
+        self.assertEqual(no_recipe['error']['code'], 'mc_no_recipe')
+
+    def test_furnace_smelts_in_game_time(self):
+        self.give('minecraft:raw_iron', 2)
+        self.give('minecraft:coal', 1)
+        furnace = self.visible(self.FURNACE)
+        wrong_fuel = self.act('put_fuel', furnace, item='raw_iron')
+        self.assertEqual(wrong_fuel['error']['code'], 'mc_not_fuel')
+        put = self.act('put', self.visible(self.FURNACE), item='raw_iron')
+        self.assertEqual(put['effect']['items_moved'], 2)
+        fuel = self.act('put_fuel', self.visible(self.FURNACE), item='coal', count=1)
+        self.assertEqual(fuel['effect']['items_moved'], 1)
+        early = self.act('take', self.visible(self.FURNACE))
+        self.assertEqual(early['error']['code'], 'mc_nothing_to_take')
+        self.act('wait', None, wait_seconds=21)
+        took = self.act('take', self.visible(self.FURNACE))
+        self.assertTrue(took['ok'], took)
+        self.assertEqual(took['effect']['items_taken'], 2)
+        self.assertEqual(self.backend.session._held('minecraft:iron_ingot'), 2)
+        for result in (put, fuel, early, took):
+            self.assert_nameless(result)
+
+    def test_chest_put_take_and_not_a_container(self):
+        self.give('minecraft:oak_log', 3)
+        put = self.act('put', self.visible(self.CHEST), item='oak_log', count=2)
+        self.assertEqual(put['effect']['items_moved'], 2)
+        self.assertEqual(self.backend.session._held('minecraft:oak_log'), 1)
+        more = self.act('put', self.visible(self.CHEST), item='oak_log', count=5)
+        self.assertEqual(more['effect']['items_moved'], 1)
+        self.assertIn('carried only', more['effect']['message'])
+        took = self.act('take', self.visible(self.CHEST), item='oak_log', count=5)
+        self.assertEqual(took['effect']['items_taken'], 3)
+        self.assertEqual(took['effect']['requested_items'], 5)
+        empty = self.act('take', self.visible(self.CHEST))
+        self.assertEqual(empty['error']['code'], 'mc_nothing_to_take')
+        absent = self.act('put', self.visible(self.CHEST), item='coal')
+        self.assertEqual(absent['error']['code'], 'mc_not_in_inventory')
+        not_box = self.act('put', self.visible((3, 64, 0)), item='oak_log')
+        self.assertEqual(not_box['error']['code'], 'mc_not_container')
+        no_fuel_box = self.act('put_fuel', self.visible(self.CHEST), item='oak_log')
+        self.assertEqual(no_fuel_box['error']['code'], 'mc_not_furnace')
+        for result in (put, more, took, empty, absent, not_box):
+            self.assert_nameless(result)
+
+    def test_select_by_item_and_argument_checks_do_not_count(self):
+        self.give('minecraft:coal', 4, slot=0)
+        self.give('minecraft:raw_iron', 5, slot=20)
+        moved = self.act('select', None, item='raw iron')
+        self.assertTrue(moved['ok'], moved)
+        self.assertEqual(moved['effect']['selected_slot'], 2)          # first empty hotbar slot, 1-based
+        self.assertTrue(moved['effect']['moved_from_inventory'])
+        self.assertEqual(self.backend.session.selected, 1)
+        again = self.act('select', None, item='raw_iron')
+        self.assertFalse(again['effect']['moved_from_inventory'])
+        actions = self.h.actions
+        for primitive, target, item, count, code in (
+                ('select', self.front_point(), 'coal', None, 'mc_select_arguments'),
+                ('select', None, None, None, 'mc_select_arguments'),
+                ('mine', self.front_point(), 'coal', None, 'mc_item_not_used'),
+                ('craft', None, None, 2, 'mc_item_required'),
+                ('craft', None, 'Oak Planks!!', None, 'mc_unknown_item')):
+            result = self.act(primitive, target, item=item, count=count)
+            self.assertEqual(result['error']['code'], code, (primitive, result))
+        self.assertEqual(self.h.actions, actions)
+        bad_target = self.act('put', None, item='coal')
+        self.assertEqual(bad_target['error']['code'], 'invalid_target')
+
+    def front_point(self):
+        return {'image_ref': self.front()['image_ref'], 'point': [0.5, 0.5]}
+
+    def test_inventory_screen_is_next_front_view(self):
+        opened = self.act('inventory')
+        self.assertTrue(opened['ok'], opened)
+        self.assertTrue(opened['effect']['screen_opened'])
+        front = self.front()
+        self.assertTrue(self.backend.images[front['image_ref']].endswith(b'-gui'))
+        self.assertFalse(self.backend.session.gui_open)
+        refused = self.act('inventory', self.front_point())
+        self.assertEqual(refused['error']['code'], 'invalid_target')
 
 
 if __name__ == '__main__':

@@ -18,7 +18,7 @@ Inspect the returned images and feedback, including after failures.""", object_s
     "placement_roll_degrees":{"type":["number","null"],"minimum":-180,"maximum":180},
     "wait_seconds":{"type":["number","null"],"minimum":0.1,"maximum":120}}))
 def act(ctx, primitive, target, revision, placement_yaw_degrees=None, wait_seconds=None,
-        placement_roll_degrees=None, return_revision=None):
+        placement_roll_degrees=None, return_revision=None, item=None, count=None):
     if primitive == 'return_to':
         # Harness option --place-return (default off): the bridge schema only lists return_to when it is installed.
         from ..runtime.place_return import perform_return
@@ -35,4 +35,7 @@ def act(ctx, primitive, target, revision, placement_yaw_degrees=None, wait_secon
     if placement_yaw_degrees is not None:options['placement_yaw_degrees']=placement_yaw_degrees
     if placement_roll_degrees is not None:options['placement_roll_degrees']=placement_roll_degrees
     if wait_seconds is not None:options['seconds']=wait_seconds
+    # item/count exist only in the minecraft act schema; the backend checks which primitives use them.
+    if item is not None:options['item']=item
+    if count is not None:options['count']=count
     return ctx.perform(primitive, target, revision,**options)
