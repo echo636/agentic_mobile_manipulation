@@ -171,6 +171,7 @@ def main(argv=None, *, allow_client=False):
     p.add_argument('--planner-provider-profile', help='Provider profile for the planning advisor; defaults to the actor profile')
     p.add_argument('--planner-provider-gateway', help='Request gateway for the planning advisor; defaults to the actor gateway')
     p.add_argument('--planner-client', choices=['codex','gemini'], default='codex', help='Protocol used by the independent visual advisor')
+    p.add_argument('--actor-solver', action='store_true', help='Let the actor schedule its own work on the local CPU')
     p.add_argument('--planner-ordering', choices=['default','model','solver'], default='default', help='Compare the advisor and local scheduler on the same cost model')
     p.add_argument('--planner-model', help='Optional independent visual planning model; basic-skills profile only')
     p.add_argument('--async-planner', action='store_true',
@@ -421,6 +422,8 @@ def main(argv=None, *, allow_client=False):
             p.error('Set MAS_GEMINI_PLANNER_KEY for the Gemini advisor')
     if args.planner_model and (args.agent_profile != 'basic-skills' or not planner_provider or not planner_gateway):
         p.error('The planning subagent requires basic-skills and an explicit provider/gateway')
+    if args.actor_solver and (args.planner_model or args.actor_dag):
+        p.error('--actor-solver uses the local scheduler as its only planner')
     if args.actor_dag and (args.agent_profile != 'basic-skills' or args.planner_model):
         p.error('--actor-dag requires basic-skills without --planner-model')
     args.output.mkdir(parents=True, exist_ok=False)
@@ -467,16 +470,19 @@ def main(argv=None, *, allow_client=False):
                 if args.placement_history == 'after-grasp':
                     instructions += GRASP_HELP + '\n'
     memory_config = None
-    if args.vista_visual_memory or args.vista_notes or args.state_memory == 'on' or rolling:
+    if args.vista_visual_memory or args.vista_notes or args.state_memory == 'on' or rolling or args.actor_solver:
         from manipulation_agent.memory_server import memory_catalog
         from manipulation_agent.agent.vista_harness import vista_instructions
         memory_root = (args.output / 'episode_memory').resolve()
-        memory_config = dict(directory=str(memory_root), filtered_hand=feedback_mode in ('sensor_only', 'evidence'), visual_history=args.vista_visual_memory, notes=args.vista_notes,
+        memory_config = dict(directory=str(memory_root), actor_solver=args.actor_solver, filtered_hand=feedback_mode in ('sensor_only', 'evidence'), visual_history=args.vista_visual_memory, notes=args.vista_notes,
                              state_memory=args.state_memory == 'on', rolling_steps=args.rolling_handoff_steps,
                              rolling_images=args.rolling_handoff_images)
         catalog = memory_catalog(catalog, memory_config)
         hint = vista_instructions(visual_memory=args.vista_visual_memory, notes=args.vista_notes,
                                  dag_progress=bool(args.planner_model or args.actor_dag))
+        if args.actor_solver:
+            from manipulation_agent.agent.rolling_schedule import GUIDANCE
+            instructions += '\n' + GUIDANCE + '\n'
         if hint:
             instructions += '\n' + hint + '\n'
         memory_path = (args.output / 'episode_memory_config.json').resolve()

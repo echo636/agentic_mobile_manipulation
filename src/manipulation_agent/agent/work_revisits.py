@@ -22,7 +22,7 @@ _SCHEMA = {'type': 'array', 'items': {'type': 'object', 'properties': _fields,
 
 
 HANDOFF_PLANNING = """
-When independent work is safe even if a start request had no effect, make the start node cover observable setup and issuing the request. Put confirmation of activation and the eventual process outcome in the check node. Name the exact listed primitive in handoff_after_request. Choose useful independent work that fits the interval and a cue or provisional time for returning. At an inconclusive check, specify a feasible next action and what new evidence another inspection could provide. If leaving really requires confirmed operation, keep confirmation in the start node and set handoff_after_request to null. Use physical prerequisites for DAG edges.
+When independent work is safe even if a start request had no effect, make the start node cover observable setup and issuing the request. Put confirmation of activation and the eventual process outcome in the check node. In the matching top-level revisits entry, set handoff_after_request to the requested primitive. Choose useful independent work that fits the interval and a cue or provisional time for returning. At an inconclusive check, specify a feasible next action and what new evidence another inspection could provide. If leaving really requires confirmed operation, keep confirmation in the start node and set handoff_after_request to null. Use physical prerequisites for DAG edges.
 """
 
 HANDOFF_EXECUTION = """

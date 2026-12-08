@@ -15,6 +15,9 @@ from .records import write_json
 
 
 def memory_catalog(catalog, config):
+    if config.get('actor_solver'):
+        from .agent.rolling_schedule import TOOL
+        catalog = [*catalog, TOOL]
     return vista_catalog(state_memory_catalog(catalog, enabled=config['state_memory']),
                          visual_memory=config['visual_history'], notes=config['notes'])
 
@@ -24,6 +27,10 @@ class EpisodeMemory:
         self.root = Path(config['directory'])
         self.root.mkdir(parents=True, exist_ok=True)
         self.gallery = VisualMemoryStore(self.root / 'images.json') if config['visual_history'] else None
+        self.schedule = None
+        if config.get('actor_solver'):
+            from .agent.rolling_schedule import ScheduleLedger
+            self.schedule = ScheduleLedger(self.root)
         self.notes = VistaNotes(self.root / 'notes.json') if config['notes'] else None
         self.ledger = None
         if config['state_memory']:
@@ -62,6 +69,10 @@ class EpisodeMemory:
                     tmp.replace(path)
             if not (name == 'initialize' and args.get('reference_image_ref')):
                 self.gallery.observe(name, args, body)
+        if self.schedule and name in ('initialize','act','look') and not args.get('reference_image_ref'):
+            self.schedule.observe(body)
+            if name == 'initialize' and (schedule := self.schedule.current()) is not None:
+                body['schedule'] = schedule
         if self.ledger and name in {'initialize', 'act', 'look'}:
             # Accept only public receipt fields. In particular, never give the ledger
             # simulator odometry, attachment handles, material states or evaluator data.
@@ -88,6 +99,11 @@ class EpisodeMemory:
             body['rolling_handoff'] = {'due': True, 'message': 'The next session continues this episode. Save any useful observations in available notes.'}
 
     async def recall(self, name, args):
+        if name == 'solve_schedule':
+            try:
+                return self.schedule.apply(args), []
+            except (ValueError, KeyError, TypeError) as exc:
+                return {'ok': False, 'error': str(exc)}, []
         if name == 'visual_history':
             return self.gallery.query_history(**args), []
         if name == 'inspect_views':

@@ -47,7 +47,7 @@ Record the public basis and assumptions, distinguishing observed timings from ro
 Name coarse zones by visible landmarks or explicit hypotheses; start_zone is the current zone.
 Each work item uses the one actor for active_s seconds, including internal motion from entry to
 exit, then can run unattended for passive_s seconds (zero if none). An after prerequisite
-normally requires the parent's result, including passive time. List a parent in after_active
+normally requires the parent's result, including passive time. List a parent in cost_model.work[].after_active
 (a subset of after) only when its active phase must have occurred but its result need not be
 ready. Work already feasible at the snapshot needs no edge to a future launch. A non-null resource
 names an exclusive site or tool locked for this item's active and passive duration. Reuse its name

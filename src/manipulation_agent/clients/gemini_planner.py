@@ -24,7 +24,20 @@ def gemini_body(payload):
             raise ValueError('Unknown planner input type')
     level = payload['reasoning']['effort']
     level = {'max': 'high', 'ultra': 'high', 'xhigh': 'high'}.get(level, level)
-    return {'systemInstruction': {'parts': [{'text': payload['instructions']}]},
+    output = payload['text']['format']
+    instructions = payload['instructions']
+    if output.get('name') == 'remaining_work':
+        rows = []
+        def fields(path, schema):
+            if 'properties' in schema:
+                rows.append(path + ' = ' + ', '.join(schema['properties']))
+                for key, child in schema['properties'].items():
+                    fields(key if path == 'root' else path + '.' + key, child)
+            elif 'items' in schema:
+                fields(path + '[]', schema['items'])
+        fields('root', output['schema'])
+        instructions += '\nJSON field locations for this request:\n' + '\n'.join(rows)
+    return {'systemInstruction': {'parts': [{'text': instructions}]},
             'contents': [{'role': 'user', 'parts': parts}],
             'generationConfig': {'responseMimeType': 'application/json',
                                  'responseJsonSchema': payload['text']['format']['schema'],

@@ -25,7 +25,7 @@ The wait duration in the action interface describes one robot command. Estimate 
 """
 
 TRANSFER_COST_GUIDANCE = """
-When several items must change places, compare taking each item directly to a ready destination with staging or moving items together. Consider whether a different ordering makes a destination ready sooner. Estimate extra pickups, releases, equipment moves and return trips for each feasible option using the robot's capabilities and the observed layout. If a missing observation about distance, access or capacity would change the choice, say which one. Choose the ordering with lower expected work while preserving the requested placements and sequence. Give the decisive tradeoff briefly in the relevant work node.
+When several items must change places, compare taking each item directly to a ready destination with staging or moving items together. Consider whether a different ordering makes a destination ready sooner. Estimate extra pickups, releases, equipment moves and return trips for each feasible option using the robot's capabilities and the observed layout. If a missing observation about distance, access or capacity would change the choice, say which one. Choose the ordering with lower expected work while preserving the requested placements and sequence. Summarize the decisive tradeoff in that node’s work text.
 """
 
 
