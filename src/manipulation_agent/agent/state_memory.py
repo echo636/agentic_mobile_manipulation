@@ -27,6 +27,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from ..observations.boundary import RELEASED_STAGES
 from ..records import write_json
 
 HAND_RELEASING_PRIMITIVES = frozenset({
@@ -562,6 +563,7 @@ class StateMemory:
 
     def for_planner(self, *, default_unobserved_travel_s: float | None = None) -> dict[str, Any]:
         """Structured zero-assumption state export for task graph planners."""
+        occupancy = self.hand_holding.get('status')
         return {
             'current_location': self.current_location,
             'locations': list(self.visited_locations.keys()),
@@ -569,7 +571,7 @@ class StateMemory:
             'travel_cost': self.travel_cost_matrix(default_unobserved_s=default_unobserved_travel_s),
             'travel_edges': self.travel_edges(),
             'hand_holding': copy.deepcopy(self.hand_holding),
-            'hand_occupied': self.hand_holding.get('status') == 'holding_item',
+            'hand_occupied': {'holding_item': True, 'empty': False}.get(occupancy),
             'object_states': copy.deepcopy(self.object_states),
             'container_states': copy.deepcopy(self.container_states),
             'verified_closed_containers': self.verified_closed_containers(),
@@ -890,8 +892,7 @@ class StateMemory:
             init_loc = _clean_short(args.get('location'), 40) or self.current_location
             self._touch_location(init_loc, self.steps_observed, self.last_revision, image_refs)
             hand = (result.get('robot') or {}).get('hand') if isinstance(result.get('robot'), dict) else None
-            if hand in {'empty', 'holding_item'}:
-                self.hand_holding['status'] = hand
+            self._reconcile_hand_proprioception(hand, {})
             self._persist()
             return
 
@@ -917,14 +918,22 @@ class StateMemory:
             self.steps_observed += 1
         step = self.steps_observed
 
-        if result.get('outcome') == 'unconfirmed':
-            hand = (result.get('robot') or {}).get('hand')
-            if hand in {'empty', 'holding_item'}:
-                self._reconcile_hand_proprioception(hand, error)
+        primitive = str(args.get('primitive') or name)
+        robot = result.get('robot')
+        hand = robot.get('hand') if isinstance(robot, dict) else None
+        outcome = result.get('outcome')
+        effect = result.get('effect') if isinstance(result.get('effect'), dict) else {}
+        status = effect.get('status')
+        if hand is None and (primitive == 'grasp' or primitive in HAND_RELEASING_PRIMITIVES):
+            if status == 'release_executed':
+                hand = 'empty'
+            elif outcome == 'unconfirmed' or (outcome == 'failed' and status == 'incomplete'):
+                hand = 'unknown'
+        if outcome == 'unconfirmed':
+            self._reconcile_hand_proprioception(hand, error)
             self._persist()
             return
 
-        primitive = str(args.get('primitive') or name)
         target = args.get('target') if isinstance(args.get('target'), dict) else None
         view = _view_from_ref((target or {}).get('image_ref'))
         point = _point_pair(target)
@@ -935,7 +944,7 @@ class StateMemory:
         travel_s = float(this_call.get('travel_s') or 0.0)
 
         ok = bool(result.get('ok'))
-        effect = result.get('effect') if (ok and isinstance(result.get('effect'), dict)) else {}
+        effect = effect if ok else {}
         completed = ok and (name == 'look' or effect.get('status') == 'completed')
 
         # 1. Location & measured travel matrix update
@@ -1015,8 +1024,7 @@ class StateMemory:
             self._update_tool_state(tool_rcpt, step=step)
 
         # 5. Reconcile against public gripper proprioception & postcondition release errors
-        hand_prop = (result.get('robot') or {}).get('hand') if isinstance(result.get('robot'), dict) else None
-        self._reconcile_hand_proprioception(hand_prop, error, step=step)
+        self._reconcile_hand_proprioception(hand, error, step=step)
 
         self._persist()
 
@@ -1251,31 +1259,26 @@ class StateMemory:
         cur_step = self.steps_observed if step is None else step
         stage = str(error.get('stage') or '')
         code = str(error.get('code') or '')
-        released_on_error = stage.startswith('released_') or code == 'empty_hand'
+        if hand_prop not in {'empty', 'holding_item'}:
+            if stage in RELEASED_STAGES or code == 'empty_hand':
+                hand_prop = 'empty'
+            elif code == 'hand_occupied':
+                hand_prop = 'holding_item'
 
-        if hand_prop == 'empty' or released_on_error:
-            if self.hand_holding.get('status') == 'holding_item':
-                dropped_id = self.hand_holding.get('item')
-                if dropped_id and code != 'empty_hand':
-                    prev_obj = self.object_states.get(dropped_id, {})
-                    self.object_states[dropped_id] = {
-                        **prev_obj,
-                        'id': dropped_id,
-                        'location': f'unverified_at:{self.current_location}',
-                        'area': self.current_location,
-                        'status': 'unverified_after_release',
-                        'verified_placement': False,
-                        'last_step': cur_step,
-                        'last_revision': self.last_revision,
-                    }
-                self.hand_holding = {
-                    'status': 'empty',
-                    'item': None,
-                    'since_step': cur_step,
-                    'from_location': None,
-                    'hint': None,
+        if hand_prop in {'unknown', 'empty'} and self.hand_holding.get('status') != hand_prop:
+            old_item = self.hand_holding.get('item')
+            if old_item:
+                previous = self.object_states.get(old_item, {})
+                self.object_states[old_item] = {
+                    **previous, 'id': old_item,
+                    'location': f'unverified_at:{self.current_location}' if hand_prop == 'empty' else 'unknown',
+                    'area': self.current_location,
+                    'status': 'unverified_after_release' if hand_prop == 'empty' else 'hand_outcome_unconfirmed',
+                    'verified_placement': False, 'last_step': cur_step, 'last_revision': self.last_revision,
                 }
-        elif hand_prop == 'holding_item' or code == 'hand_occupied':
+            self.hand_holding = {'status': hand_prop, 'item': None, 'since_step': cur_step,
+                                 'from_location': None, 'hint': None}
+        elif hand_prop == 'holding_item':
             if self.hand_holding.get('status') != 'holding_item':
                 self._item_seq += 1
                 inferred_id = f'item_{self._item_seq}'
@@ -1346,7 +1349,7 @@ class StateMemory:
         )
         header = (
             f"[StateMemory | step={self.steps_observed} | clock={self.robot_clock_s:.1f}s "
-            f"| loc={self.current_location} | hand={hand_desc}]"
+            f"| stop={self.current_location} | hand={hand_desc}]"
         )
         lines = [header]
 
@@ -1360,7 +1363,7 @@ class StateMemory:
             + (f"({r['hint']})" if r.get('hint') else '') + f":v{r['visits']}"
             for r in shown
         ]
-        loc_prefix = f"Locations({len(locs)}): " + ', '.join(loc_parts)
+        loc_prefix = "Navigation records (different IDs can describe the same place): " + ', '.join(loc_parts)
         edges = self.travel_edges()
         if edges:
             edge_str = ', '.join(

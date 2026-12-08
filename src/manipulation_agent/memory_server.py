@@ -65,7 +65,7 @@ class EpisodeMemory:
         if self.ledger and name in {'initialize', 'act', 'look'}:
             # Accept only public receipt fields. In particular, never give the ledger
             # simulator odometry, attachment handles, material states or evaluator data.
-            public = {key: body[key] for key in ('ok', 'observation', 'execution_budget', 'robot_time', 'effect', 'error') if key in body}
+            public = {key: body[key] for key in ('ok', 'outcome', 'observation', 'execution_budget', 'robot_time', 'effect', 'error') if key in body}
             hand = body.get('hand') or {}
             measured = self.filtered_hand or hand.get('source') == 'gripper_sensor'
             if hand.get('state') in ('empty', 'holding') and measured:

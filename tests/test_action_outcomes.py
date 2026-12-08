@@ -39,6 +39,53 @@ class PublicActionOutcomes(unittest.TestCase):
         self.assertEqual(receipt['hand']['state'], 'unavailable')
         self.assertEqual(receipt['state_memory']['hand_holding']['status'], 'empty')
 
+    def test_hand_memory_separates_release_occupancy_and_placement(self):
+        from manipulation_agent.memory_server import EpisodeMemory
+
+        for primitive, status, outcome, sensor, expected in (
+                ('attach', 'command_completed', 'unconfirmed', 'unavailable', 'unknown'),
+                ('attach', 'command_completed', 'unconfirmed', 'empty', 'empty'),
+                ('attach', 'command_completed', 'unconfirmed', 'holding', 'holding_item'),
+                ('hang', 'started', 'unconfirmed', 'unavailable', 'unknown'),
+                ('place_on_top', 'release_executed', 'unconfirmed', 'unavailable', 'empty'),
+                ('place_inside', 'release_executed', 'unconfirmed', 'holding', 'holding_item'),
+                ('release', 'unknown', 'unconfirmed', 'unavailable', 'unknown'),
+                ('place_inside', 'incomplete', 'failed', 'unavailable', 'unknown'),
+                ('attach', 'not_executed', 'failed', 'unavailable', 'holding_item'),
+                ('place_inside', 'not_placed', 'failed', 'unavailable', 'holding_item'),
+                ('toggle_on', 'command_completed', 'unconfirmed', 'unavailable', 'holding_item')):
+            with self.subTest(primitive=primitive, status=status, sensor=sensor), tempfile.TemporaryDirectory() as d:
+                config = dict(directory=d, state_memory=True, filtered_hand=True, visual_history=False,
+                              notes=False, rolling_steps=0, rolling_images=0)
+                memory = EpisodeMemory(config)
+                pick = dict(ok=True, outcome='success', effect={'status': 'completed'}, hand={'state':'unavailable'})
+                memory.record('act', {'primitive':'grasp','item_label':'bulb'}, pick, [])
+                reply = dict(ok=False if outcome == 'failed' else None, outcome=outcome,
+                             effect={'status':status}, hand={'state':sensor})
+                memory.record('act', {'primitive':primitive}, reply, [])
+                self.assertEqual(reply['state_memory']['hand_holding']['status'], expected)
+                memory = EpisodeMemory(config)
+                self.assertEqual(memory.ledger.for_planner()['hand_occupied'],
+                                 {'empty': False, 'holding_item': True}.get(expected))
+                self.assertFalse(memory.ledger.object_states['bulb']['verified_placement'])
+                if expected != 'holding_item':
+                    self.assertIsNone(memory.ledger.hand_holding['item'])
+                    self.assertNotEqual(memory.ledger.object_states['bulb']['location'], 'in_hand')
+                    self.assertNotIn('holding(bulb)', memory.ledger.build_handoff_context(''))
+
+    def test_unnamed_navigation_records_do_not_claim_distinct_places(self):
+        from manipulation_agent.memory_server import EpisodeMemory
+        with tempfile.TemporaryDirectory() as d:
+            memory = EpisodeMemory(dict(directory=d, state_memory=True, visual_history=False, notes=False,
+                                        rolling_steps=0, rolling_images=0))
+            for rev in (1, 2):
+                reply = dict(ok=True, outcome='success', effect={'status':'reached'},
+                             observation={'revision': rev, 'images':[{'image_ref': f'photo-{rev}'}]})
+                memory.record('act', {'primitive': 'navigate_to'}, reply, [])
+            self.assertIn('different IDs can describe the same place', reply['state_memory']['summary'])
+            self.assertEqual(memory.ledger.resolve_place('loc_1'), ('loc_1', 1))
+            self.assertEqual(memory.ledger.visited_locations['loc_1']['latest_image_refs'], ['photo-1'])
+
     def test_partial_open_reports_command_scope_only(self):
         args = cmd('open', 0)
         motor = {'primitive': 'open', 'status': 'completed', 'verification': 'executor_operation_only',
