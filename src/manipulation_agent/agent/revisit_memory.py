@@ -8,6 +8,7 @@ from PIL import Image
 
 from .request_history import pattern_summary
 from .action_evidence import load_rgb, valid_point
+from .navigation_memory import match_error, panorama_key, pixels
 
 VIEWS = ('front', 'right', 'back', 'left')
 ACTIONS = {'navigate_to', 'open', 'close', 'grasp', 'place_inside', 'place_on_top'}
@@ -63,9 +64,28 @@ class RevisitMemory:
         else:
             departures = [r for r in prior if r['action'] == 'navigate_to']
             prior = departures or prior
-        self.records.append(dict(record, rgb=base64.b64encode(starts).decode('ascii')))
-        self.records = self.records[-LIMIT:]
+        entry = dict(record, rgb=base64.b64encode(starts).decode('ascii'))
         result = {}
+        if kind == 'navigate_to' and record['controller_status'] in {'reached', 'approached'}:
+            # Compare arrival cameras with earlier arrivals. A departure photo
+            # and its click may describe the opposite side of a doorway.
+            key = panorama_key(after)
+            revision = previous_revision + 1
+            arrivals = [r for r in self.records if 'arrival_key' in r]
+            candidates = [r for r in arrivals[-48:-1] if revision - r['arrival_revision'] >= 3]
+            if candidates:
+                current = pixels(key)
+                error, index = min((match_error(current, pixels(r['arrival_key'])), i)
+                                   for i, r in enumerate(candidates))
+                if error <= 24:
+                    past = candidates[index]
+                    result['similar_arrival'] = {
+                        'basis': 'The surrounding views resemble this earlier stop.',
+                        'revision': past['arrival_revision'], 'image_refs': past['arrival_refs']}
+            entry.update(arrival_key=key, arrival_revision=revision,
+                         arrival_refs={f['view']: f['image_ref'] for f in after})
+        self.records.append(entry)
+        self.records = self.records[-LIMIT:]
         if kind == 'open' and record['controller_status'] != 'not_executed':
             result['observation_scope'] = ('The request addressed the selected mechanism. Count contents from visible '
                 'surfaces. Areas behind other panels or outside the view are uninspected.')

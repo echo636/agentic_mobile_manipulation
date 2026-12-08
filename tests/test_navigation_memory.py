@@ -24,6 +24,35 @@ def capture(revision, patterns):
     return frames
 
 
+def test_arrival_recall_uses_earlier_arrival_photos_and_requires_several_views(tmp_path):
+    from mcp import types
+    from manipulation_agent.evidence_server import Feedback, txt
+
+    path = tmp_path / 'memory'
+    proxy = Feedback('evidence', path, revisit_memory=True)
+    def observe(rev, patterns, *, nav='reached'):
+        frames = capture(rev, patterns)
+        args = dict(primitive='navigate_to', revision=rev-1,
+                    target={'image_ref': f'rgb-{rev-1}-front', 'point': [.4,.5]}) if rev else {}
+        raw = dict(ok=True, initialized=True,
+                   effect={'primitive':'navigate_to', 'navigation_status':nav},
+                   observation={'observation_mode':'rgb_only','revision':rev,
+                                'images':[{k:v for k,v in f.items() if k!='data'} for f in frames]})
+        result = proxy.receive('act' if rev else 'initialize', args, types.CallToolResult(content=[
+            txt(raw), *[types.ImageContent(type='image', data=f['data'], mimeType=f['mime_type']) for f in frames]]))
+        return json.loads(result.content[0].text).get('visual_history', {})
+
+    observe(0, [33,34,35,36])
+    observe(1, [1,2,3,4])
+    observe(2, [21,22,23,24])
+    assert 'similar_arrival' not in observe(3, [1,12,13,14])
+    proxy = Feedback('evidence', path, revisit_memory=True)
+    match = observe(4, [3,4,1,2])['similar_arrival']
+    assert match['revision'] == 1
+    assert match['image_refs'] == {v:f'rgb-1-{v}' for v in VIEWS}
+    assert 'similar_arrival' not in observe(5, [3,4,1,2], nav='incomplete')
+
+
 def advance(memory, prev, rev, patterns, name='act', *, ok=True):
     frames = capture(rev, patterns)
     args = dict(revision=rev-1, primitive='navigate_to', target=dict(image_ref=prev[0]['image_ref'], point=[.43,.81]))
