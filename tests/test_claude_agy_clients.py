@@ -109,12 +109,17 @@ print(json.dumps({'type':'result','is_error':False,'subtype':'success','stop_rea
             output = root / "episode"
             output.mkdir()
             adapter = get_adapter("agy")
+            from manipulation_agent.tools import tool_specs
+            catalog = tuple(tool_specs('basic-skills'))
             with patch("pathlib.Path.home", return_value=fake_home):
                 prepared = adapter.prepare_project(
-                    self.config(output, "agy", reasoning_effort="low"),
+                    self.config(output, "agy", reasoning_effort="low", tool_catalog=catalog),
                     "Policy instructions for agy.",
-                    ["initialize", "act", "finish"],
+                    ["initialize", "look", "act", "finish"],
                 )
+            rules = (prepared.cwd / "GEMINI.md").read_text()
+            self.assertIn(next(s['description'] for s in catalog if s['name'] == 'look'), rules)
+            self.assertIn("Use null for unused options (placement_yaw_degrees, placement_roll_degrees, wait_seconds)", rules)
             self.assertEqual(prepared.argv[0], shutil.which("bwrap"))
             self.assertIn("call_mcp_tool", prepared.argv[-1])
             self.assertIn("finish", prepared.argv[-1])

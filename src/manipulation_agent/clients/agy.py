@@ -261,6 +261,12 @@ class AgyAdapter(ClientAdapter):
                 choices = schema.get('properties', {}).get(key, {}).get('enum')
                 if choices:
                     line += f" {key}: {', '.join(choices)}"
+            if spec['name'] == 'look' and spec.get('description'):
+                line += ' ' + spec['description']
+            if spec['name'] == 'act':
+                options = [k for k in required if set(schema['properties'][k].get('type', ())) == {'number', 'null'}]
+                if options:
+                    line += f". Use null for unused options ({', '.join(options)})."
             schema_lines.append(line)
         rule_header = (
             "# EMBODIED POLICY EVALUATION INSTRUCTIONS\n\n"
