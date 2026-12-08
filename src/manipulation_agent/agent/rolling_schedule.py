@@ -18,7 +18,8 @@ work_fields = {**COST_MODEL['properties']['work']['items']['properties'], 'after
                'conditions': array(obj(name=STRING, value=STRING))}
 TOOL = dict(name='solve_schedule', description=(
     'Order your remaining work on the local CPU. This call uses no advisor or robot action. '
-    'Supply the current zone, evidence for costs and one row per work item. '
+    'Supply the current zone and evidence. Give one row per work item initially. '
+    'To record progress, send finished or running with work=[] to keep the existing rows. '
     'A missing exit means the entry zone; omitted dependencies are empty, passive time is zero '
     'and resource is unrestricted. Unknown transfer times default to null.'),
     inputSchema=dict(type='object', additionalProperties=False,

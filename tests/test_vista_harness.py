@@ -67,6 +67,20 @@ class TestVistaHarnessUnit(unittest.TestCase):
         for forbidden in ('microwave', 'hotdog', 'fridge', 'tray', 'washer', 'dryer', 'kiln', 'pantry', 'apple', 'knife'):
             self.assertNotIn(forbidden, blob)
 
+    def test_notes_tool_help_matches_the_enabled_planner(self):
+        from manipulation_agent.memory_server import memory_catalog
+        for solver, dag, progress in [(True, False, 'solve_schedule'), (False, True, 'update_plan'),
+                                      (False, False, None)]:
+            with self.subTest(progress=progress):
+                config = dict(actor_solver=solver, dag_progress=dag, notes=True, visual_history=False, state_memory=False)
+                tools = {s['name']: s for s in memory_catalog([], config)}
+                notes_help = json.dumps([tools['read_notes'], tools['update_notes']])
+                if progress:
+                    self.assertNotIn('checklist', notes_help)
+                    self.assertIn(progress, tools['update_notes']['description'])
+                else:
+                    self.assertIn('checklist', notes_help)
+
     def test_normalize_region_clamps_swaps_and_expands_tiny_boxes(self):
         self.assertEqual(normalize_region(None), [0.0, 0.0, 1.0, 1.0])
         r = normalize_region([0.8, 0.9, 0.2, 0.1])

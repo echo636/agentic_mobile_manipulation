@@ -475,11 +475,12 @@ def main(argv=None, *, allow_client=False):
         from manipulation_agent.agent.vista_harness import vista_instructions
         memory_root = (args.output / 'episode_memory').resolve()
         memory_config = dict(directory=str(memory_root), actor_solver=args.actor_solver, filtered_hand=feedback_mode in ('sensor_only', 'evidence'), visual_history=args.vista_visual_memory, notes=args.vista_notes,
+                             dag_progress=bool(args.planner_model or args.actor_dag),
                              state_memory=args.state_memory == 'on', rolling_steps=args.rolling_handoff_steps,
                              rolling_images=args.rolling_handoff_images)
         catalog = memory_catalog(catalog, memory_config)
         hint = vista_instructions(visual_memory=args.vista_visual_memory, notes=args.vista_notes,
-                                 dag_progress=bool(args.planner_model or args.actor_dag), solver_progress=args.actor_solver)
+                                 dag_progress=memory_config['dag_progress'], solver_progress=args.actor_solver)
         if args.actor_solver:
             from manipulation_agent.agent.rolling_schedule import GUIDANCE
             instructions += '\n' + GUIDANCE + '\n'

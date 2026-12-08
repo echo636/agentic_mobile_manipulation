@@ -15,11 +15,13 @@ from .records import write_json
 
 
 def memory_catalog(catalog, config):
+    progress_tool = 'update_plan' if config.get('dag_progress') else None
     if config.get('actor_solver'):
         from .agent.rolling_schedule import TOOL
         catalog = [*catalog, TOOL]
+        progress_tool = TOOL['name']
     return vista_catalog(state_memory_catalog(catalog, enabled=config['state_memory']),
-                         visual_memory=config['visual_history'], notes=config['notes'])
+                         visual_memory=config['visual_history'], notes=config['notes'], progress_tool=progress_tool)
 
 
 class EpisodeMemory:

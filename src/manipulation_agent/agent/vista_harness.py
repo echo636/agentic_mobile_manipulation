@@ -161,13 +161,25 @@ VISTA_TOOL_NAMES = frozenset({
 
 
 def vista_catalog(catalog: list[dict[str, Any]], *, visual_memory: bool = False,
-                  notes: bool = False) -> list[dict[str, Any]]:
+                  notes: bool = False, progress_tool: str | None = None) -> list[dict[str, Any]]:
     """Return tool catalog with enabled VISTA tools appended (idempotent)."""
     extras: list[dict[str, Any]] = []
     if visual_memory:
         extras.extend([deepcopy(VISUAL_HISTORY_TOOL), deepcopy(INSPECT_VIEWS_TOOL)])
     if notes:
-        extras.extend([deepcopy(READ_NOTES_TOOL), deepcopy(UPDATE_NOTES_TOOL)])
+        read = deepcopy(READ_NOTES_TOOL)
+        update = deepcopy(UPDATE_NOTES_TOOL)
+        if progress_tool:
+            read['description'] = 'Read saved scene observations, object identities and photo references (0 robot steps).'
+            update['description'] = (
+                'Save scene observations and photo references in scene_map or working (0 robot steps). '
+                'Each supplied string replaces that note. Omit a note to keep it. '
+                f'Record confirmed milestone progress with {progress_tool}.'
+            )
+            update['inputSchema']['properties']['working']['description'] = (
+                'Observations and photo references relevant to the current work.'
+            )
+        extras.extend([read, update])
     if not extras:
         return catalog
     existing = {spec['name'] for spec in catalog}
