@@ -166,7 +166,7 @@ class GTBackendTests(unittest.TestCase):
         with self.assertRaises(SkillError):b._navigate(target,700)
         b._execute_base_path.assert_not_called()
 
-    def test_floor_click_on_an_unwalkable_cell_moves_beside_it_and_reports_incomplete(self):
+    def test_floor_click_on_an_unwalkable_cell_moves_beside_it_and_reports_approach(self):
         b=self.backend()
         # The walkable map ends at x=2.95; this floor spot lies 0.35 m past it.
         target=SimpleNamespace(get_position_orientation=lambda:(b.torch.tensor([3.3,0.,0.]),None))
@@ -174,7 +174,7 @@ class GTBackendTests(unittest.TestCase):
         route=b._execute_base_path.call_args.args[0]
         distance=float(b.torch.linalg.norm(b.torch.tensor(route[-1])-b.torch.tensor([3.3,0.])))
         self.assertLess(distance,.45)
-        self.assertEqual(result['nav_status'],'incomplete')
+        self.assertEqual(result['nav_status'],'approached')
         record=json.loads((self.output/'navigation_plans.jsonl').read_text())
         self.assertAlmostEqual(record['floor_click_snap_m'],distance,places=5)
 
@@ -200,7 +200,7 @@ class GTBackendTests(unittest.TestCase):
         b.env.scene.seg_map = SimpleNamespace(map_default_resolution=.01, scene_dir=str(self.output))
         target = SimpleNamespace(get_position_orientation=lambda: (b.torch.tensor([-.02, 0., 0.]), None))
         result = b._navigate(target, 700)
-        self.assertEqual(result['nav_status'], 'incomplete')
+        self.assertEqual(result['nav_status'], 'approached')
         self.assertLess(b._position[0].item(), 0)
 
     def test_distant_opening_does_not_make_a_wall_snap_local(self):
@@ -212,7 +212,7 @@ class GTBackendTests(unittest.TestCase):
         trav.floor_map[0][:2, 30] = 255
         target = SimpleNamespace(get_position_orientation=lambda: (b.torch.tensor([.06, 0., 0.]), None))
         result = b._navigate(target, 700)
-        self.assertEqual(result['nav_status'], 'incomplete')
+        self.assertEqual(result['nav_status'], 'approached')
         self.assertLess(b._position[0].item(), 0)
 
     def test_no_local_stance_in_clicked_room_leaves_robot_in_place(self):
@@ -247,6 +247,8 @@ class GTBackendTests(unittest.TestCase):
         b=self.backend()
         b._execute_base_path=Mock(return_value={'actual_path_distance_m':0.,'nav_status':'endpoint_applied'})
         target=SimpleNamespace(get_position_orientation=lambda:(b.torch.tensor([2.,0.,0.]),None))
+        self.assertEqual(b._navigate(target,700)['nav_status'],'incomplete')
+        target=SimpleNamespace(get_position_orientation=lambda:(b.torch.tensor([3.3,0.,0.]),None))
         self.assertEqual(b._navigate(target,700)['nav_status'],'incomplete')
 
     def test_capture_rejects_physics_tick_even_if_robot_and_env_counter_stand_still(self):

@@ -823,6 +823,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             tolerance=(trav.map_resolution if floor_click else self.local_limits.reach_m if reach_fallback is None
                        else min(self.local_limits.fallback_reach_m,reach_fallback+2*float(trav.map_resolution)))
             nav_status=('reached' if floor_click else 'approached') if target_distance<=tolerance else 'incomplete'
+            if nav_status == 'incomplete' and floor_snap is not None and self.torch.linalg.norm(actual - endpoint) <= trav.map_resolution:
+                nav_status = 'approached'
             return {**result,'strategy':record['strategy'],'path_distance_m':float(length),
                     'nav_status':nav_status,
                     'dynamic_collision_check':False,'precomputed_walkability':True}

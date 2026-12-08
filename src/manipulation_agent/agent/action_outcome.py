@@ -4,7 +4,7 @@ from ..observations.boundary import ERROR_MESSAGES, LOCAL_STANCE_MESSAGES, RELEA
 
 NAVIGATION = {
     'reached': ('success', 'Reached the selected destination.'),
-    'approached': ('success', 'Reached an approach to the selected target.'),
+    'approached': ('success', 'Reached a feasible position near the selected point.'),
     'incomplete': ('failed', 'Did not reach the selected destination.'),
     'already_at_closest_approach': ('failed', 'No closer approach was reached.'),
     'endpoint_applied': ('unconfirmed', 'Navigation command applied. Arrival is unconfirmed.'),
@@ -146,7 +146,7 @@ def classify(primitive, raw, hand, previous_hand):
         # These motor paths all passed the release command. Suppress their
         # simulator-only support, containment and payload checks on both paths.
         if ((completed and (motor.get('local_adjustment') or {}).get('operation_committed') is True)
-                or (dispatched is True and error.get('code') == 'postcondition_error'
+                or (raw.get('ok') is False and error.get('code') == 'postcondition_error'
                     and error.get('stage') in AFTER_RELEASE)):
             return 'unconfirmed', 'release_executed', 'Released. Final placement unconfirmed.'
     if primitive == 'release' and previous_hand == 'holding' and hand == 'empty':

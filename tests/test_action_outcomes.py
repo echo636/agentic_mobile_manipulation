@@ -200,6 +200,8 @@ class PublicActionOutcomes(unittest.TestCase):
         self.assertEqual(success, failure)
         self.assertEqual(failure['outcome'], 'unconfirmed')
         self.assertEqual(failure['effect']['status'], 'release_executed')
+        del raw['manipulation_command']
+        self.assertEqual(public_result('act', cmd('place_inside', 0), raw, controller_feedback=True), failure)
 
     def test_grasp_uses_terminal_controller_result_without_an_occupancy_sensor(self):
         args = cmd('grasp', 0)
