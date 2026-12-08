@@ -479,7 +479,7 @@ def main(argv=None, *, allow_client=False):
                              rolling_images=args.rolling_handoff_images)
         catalog = memory_catalog(catalog, memory_config)
         hint = vista_instructions(visual_memory=args.vista_visual_memory, notes=args.vista_notes,
-                                 dag_progress=bool(args.planner_model or args.actor_dag))
+                                 dag_progress=bool(args.planner_model or args.actor_dag), solver_progress=args.actor_solver)
         if args.actor_solver:
             from manipulation_agent.agent.rolling_schedule import GUIDANCE
             instructions += '\n' + GUIDANCE + '\n'
@@ -771,8 +771,11 @@ def main(argv=None, *, allow_client=False):
                               'First call initialize to read the current RGB; '
                               'initialize does not reset or advance the scene. Then continue from that observation.')
         if roll_due:
+            resume_work = ('Compare the returned schedule with your observations and notes. If it is behind, '
+                           'call solve_schedule with the missing progress before resuming work.'
+                           if args.actor_solver else 'Use any saved notes and DAG to continue.')
             prompt = ('Continue the same robot task in the existing simulator. Initialize for current views and '
-                      'available episode memory. Use any saved notes and DAG to continue.\n' + args.instruction)
+                      'available episode memory. ' + resume_work + '\n' + args.instruction)
             for filename in ('handoff-request.json', 'handoff-due.json'):
                 (memory_root / filename).unlink(missing_ok=True)
             resume_project = (adapter.prepare_handoff(project, prompt) if client == 'agy'

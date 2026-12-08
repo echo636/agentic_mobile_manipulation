@@ -185,7 +185,8 @@ def vista_catalog(catalog: list[dict[str, Any]], *, visual_memory: bool = False,
 
 
 def vista_instructions(*, visual_memory: bool = False, notes: bool = False,
-                       predict_observe: bool = False, dag_progress: bool = False) -> str:
+                       predict_observe: bool = False, dag_progress: bool = False,
+                       solver_progress: bool = False) -> str:
     """Concise, strictly environment-neutral operating guidance for enabled VISTA switches."""
     parts: list[str] = []
     if predict_observe:
@@ -202,7 +203,12 @@ def vista_instructions(*, visual_memory: bool = False, notes: bool = False,
             'to zoom or compare earlier frames. To act, use the current displayed picture’s image_ref and '
             'point on that picture, normalized from top left [0,0] to bottom right [1,1].'
         )
-    if notes and dag_progress:
+    if notes and solver_progress:
+        parts.append(
+            'Save milestone progress with solve_schedule. Use notes for scene landmarks, object identities '
+            'and photo references. Checking off an item in notes leaves the schedule unchanged.'
+        )
+    elif notes and dag_progress:
         parts.append(
             'Record work status and next steps in the DAG. Use read_notes and update_notes for '
             'observed places, object identities, and useful photo references across sessions.'
