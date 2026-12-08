@@ -9,7 +9,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
 
 INSPECT_TOOL = {
     'name': 'inspect_target',
-    'description': 'Magnify a point you choose in a current RGB image without moving. Coordinates in act always refer to a full current view.',
+    'description': 'Magnify a point you choose in a current RGB image without moving. After this preview, target the source view using its image_ref and coordinates in that view.',
     'inputSchema': {'type': 'object', 'properties': {
         'revision': {'type': 'integer', 'minimum': 0}, 'image_ref': {'type': 'string'},
         'point': {'type': 'array', 'items': {'type': 'number', 'minimum': 0, 'maximum': 1},

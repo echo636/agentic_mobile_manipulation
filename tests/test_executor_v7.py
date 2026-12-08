@@ -43,11 +43,12 @@ class V7Contracts(unittest.TestCase):
 for line in sys.stdin:
  m=json.loads(line)
  if 'id' not in m:continue
- result={'protocolVersion':'2024-11-05'} if m['method']=='initialize' else {'tools':[{'name':'observe','inputSchema':{'type':'object'}}]}
+ result={'protocolVersion':'2024-11-05'} if m['method']=='initialize' else {'tools':[{'name':'observe','description':'Use this live help.','inputSchema':{'type':'object'}}]}
  print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':result}),flush=True)
 '''
         with tempfile.TemporaryDirectory() as d:
-            out=Path(d);result=check_server(sys.executable,['-u','-c',script],[{'name':'observe','inputSchema':{'type':'object'}}],out,timeout=5)
+            out=Path(d);result=check_server(sys.executable,['-u','-c',script],[{'name':'observe','inputSchema':{'type':'object'}}],out,timeout=5,include_public_tools=True)
+            self.assertEqual(result['public_tools'][0]['description'], 'Use this live help.')
             self.assertEqual(result['status'],'passed');self.assertEqual(result['tool_calls'],0)
             with self.assertRaises(RuntimeError):check_server(sys.executable,['-u','-c',script],[{'name':'act','inputSchema':{}}],out,timeout=5)
             self.assertEqual(json.loads((out/'mcp_preflight.json').read_text())['status'],'failed')

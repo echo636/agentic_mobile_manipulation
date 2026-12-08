@@ -8,7 +8,7 @@ import time
 from ..records import now,write_json
 
 
-def check_server(command,args,expected,output,timeout=90):
+def check_server(command,args,expected,output,timeout=90,*,include_public_tools=False):
     start=time.monotonic();record={'status':'running','started_at':now(),'read_only':True,'tool_calls':0,
                                  'phase':'process_start','timings':{}}
     process=None;selector=None
@@ -69,4 +69,4 @@ def check_server(command,args,expected,output,timeout=90):
         if process is not None and process.stdout is not None:process.stdout.close()
         record.update(finished_at=now(),seconds=time.monotonic()-start)
         write_json(output/'mcp_preflight.json',record)
-    return record
+    return {**record, 'public_tools': tools} if include_public_tools else record

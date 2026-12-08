@@ -90,6 +90,56 @@ INLINE_TOOL_PROMPT = (
 )
 
 
+def _argument_fields(schema):
+    properties = schema.get('properties', {})
+    required = schema.get('required', [])
+    fields = []
+    for name in [*required, *(key for key in properties if key not in required)]:
+        field = properties[name]
+        label = name if name in required else name + '?'
+        if field.get('properties'):
+            label += '{' + _argument_fields(field) + '}'
+        elif field.get('items', {}).get('properties'):
+            label += '[{' + _argument_fields(field['items']) + '}]'
+        fields.append(label)
+    return ', '.join(fields)
+
+
+def write_tool_rules(workspace, instructions, tool_names, catalog):
+    """Put the public robot tool help in the native client's first model request."""
+    lines = [
+        "# EMBODIED POLICY EVALUATION INSTRUCTIONS",
+        "You are an embodied robot policy. Use call_mcp_tool with ServerName=manipulation, ToolName, "
+        "and Arguments as a JSON object. Shell, browser and built-in finish/wait are disabled.",
+        "Available robot tools (? marks an optional field):",
+    ]
+    by_name = {spec['name']: spec for spec in catalog}
+    for name in tool_names:
+        spec = by_name.get(name)
+        if spec is None:
+            lines.append('- ' + name)
+            continue
+        schema = spec['inputSchema']
+        line = f"- {name}({_argument_fields(schema)})"
+        for key in ('primitive', 'outcome'):
+            choices = schema.get('properties', {}).get(key, {}).get('enum')
+            if choices:
+                line += f" {key}: {', '.join(choices)}."
+        help_text = spec.get('description') or ''
+        if name == 'act':
+            options = [k for k in schema.get('required', ())
+                       if set(schema['properties'][k].get('type', ())) == {'number', 'null'}]
+            if options:
+                help_text = help_text.replace(' and null for unused options.', '.')
+                line += f" Use null for unused options ({', '.join(options)})."
+        lines.append(f'{line} {help_text}'.rstrip())
+    rules = '\n'.join(lines) + '\n\n' + instructions + '\n'
+    size = len(rules.encode('utf-8'))
+    if size > 23500:
+        raise ValueError(f"Agy GEMINI.md rule exceeds 24 KB inline limit ({size} bytes)")
+    (workspace / "GEMINI.md").write_text(rules)
+
+
 class AgyAdapter(ClientAdapter):
     name = "agy"
     fallback_paths = ("~/.gemini/bin/agy", "~/.local/bin/agy")
@@ -244,42 +294,7 @@ class AgyAdapter(ClientAdapter):
             }
         }, indent=2) + "\n")
 
-        # Describe the same catalog that the controller checks against the live MCP.
-        schema_lines = [
-            "Use call_mcp_tool with ServerName=manipulation, ToolName, and Arguments as a JSON object; "
-            "do not put it in quotes as a string and do not nest another `Arguments` inside it. "
-            "For nested parameters, read ~/.gemini/antigravity-cli/mcp/manipulation/<ToolName>.json. A question mark means optional."
-        ]
-        for spec in config.tool_catalog:
-            if spec['name'] not in tool_names:
-                continue
-            schema = spec['inputSchema']
-            required = schema.get('required', [])
-            fields = [name if name in required else name + '?' for name in schema.get('properties', {})]
-            line = f"- {spec['name']}({', '.join(fields)})"
-            for key in ('primitive', 'outcome'):
-                choices = schema.get('properties', {}).get(key, {}).get('enum')
-                if choices:
-                    line += f" {key}: {', '.join(choices)}"
-            if spec['name'] == 'look' and spec.get('description'):
-                line += ' ' + spec['description']
-            if spec['name'] == 'act':
-                options = [k for k in required if set(schema['properties'][k].get('type', ())) == {'number', 'null'}]
-                if options:
-                    line += f". Use null for unused options ({', '.join(options)})."
-            schema_lines.append(line)
-        rule_header = (
-            "# EMBODIED POLICY EVALUATION INSTRUCTIONS\n\n"
-            "You are an embodied robot policy under evaluation in a simulator, NOT a coding assistant.\n"
-            "- Workspace filesystem, shell (`run_command`), browser, and built-in `finish`/`wait` tools are disabled.\n"
-            "- Invoke EVERY robot and skill tool via `call_mcp_tool` with `ServerName: \"manipulation\"` and "
-            f"`ToolName` in `{list(tool_names)}`.\n"
-            + "\n".join(schema_lines) + "\n\n"
-        )
-        rule_text = rule_header + instructions + "\n"
-        if len(rule_text.encode("utf-8")) > 23500:
-            raise ValueError(f"Agy GEMINI.md rule exceeds 24 KB inline limit ({len(rule_text.encode('utf-8'))} bytes)")
-        (workspace / "GEMINI.md").write_text(rule_text)
+        write_tool_rules(workspace, instructions, tool_names, config.tool_catalog)
 
         prefix = [
             wrapper,

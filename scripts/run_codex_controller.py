@@ -103,7 +103,7 @@ def provider_recovery_mode(events, *, resumes, forks, max_resumes, max_forks):
     return None
 
 
-def preflight_server(command, args, expected, output, deadline, *, attempt_timeout=90):
+def preflight_server(command, args, expected, output, deadline, *, attempt_timeout=90, include_public_tools=False):
     """Retry one transport timeout before policy start; never issue tool calls.
 
     Keep each attempt and its stderr. Schema/process failures remain immediate
@@ -115,7 +115,8 @@ def preflight_server(command, args, expected, output, deadline, *, attempt_timeo
         attempt_output.mkdir(parents=True, exist_ok=False)
         try:
             result = check_server(command, args, expected, attempt_output,
-                                  timeout=deadline.remaining(attempt_timeout))
+                                  timeout=deadline.remaining(attempt_timeout),
+                                  include_public_tools=include_public_tools)
         except TimeoutError:
             if attempt == 2 or deadline.expired:
                 raise
@@ -425,7 +426,8 @@ def main(argv=None, *, allow_client=False):
     args.output.mkdir(parents=True, exist_ok=False)
     shutil.copytree(Path(__file__).resolve().parents[1] / "src", args.output / "source_snapshot",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    instructions = system_prompt(args.agent_profile, rgb_reference_review=args.rgb_reference_review, goal_skill=args.goal_skill)
+    instructions = system_prompt(args.agent_profile, rgb_reference_review=args.rgb_reference_review, goal_skill=args.goal_skill,
+                                 inline_tool_help=client == 'agy')
     catalog = tool_specs(args.agent_profile, rgb_reference_review=args.rgb_reference_review)
     planner_config = None
     mcp_env_vars = ()
@@ -671,7 +673,11 @@ def main(argv=None, *, allow_client=False):
             prefix=project.mcp_prefix
             mcp_command=prefix[0];mcp_args=prefix[1:]+['--',args.mcp_command,*mcp_args]
         metadata['mcp_preflight']=preflight_server(mcp_command,mcp_args,catalog,
-                                                  args.output,deadline)
+                                                  args.output,deadline,include_public_tools=client == 'agy')
+        if client == 'agy':
+            from manipulation_agent.clients.agy import write_tool_rules
+            write_tool_rules(project.cwd, instructions, [t['name'] for t in catalog],
+                             metadata['mcp_preflight'].pop('public_tools'))
         metadata['mcp_preflight']['inside_client_storage_namespace']=native_sessions is not None
     except Exception as exc:
         if deadline.expired:return expired_before_policy('mcp_handshake')

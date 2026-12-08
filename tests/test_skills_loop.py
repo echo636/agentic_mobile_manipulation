@@ -6,6 +6,31 @@ from manipulation_agent.records import Recorder
 from manipulation_agent.runtime.vision_harness import VisionHarness
 
 class SkillsLoopTests(unittest.TestCase):
+    def test_solver_guide_matches_the_tools_in_the_episode(self):
+        from unittest.mock import patch
+        from manipulation_agent.tools import tool_specs
+        from manipulation_agent.agent.vision_policy import system_prompt
+        direct = system_prompt('basic-skills', inline_tool_help=True)
+        self.assertIn('when needed', direct)
+        self.assertNotIn('Read visual-manipulation/SKILL.md', direct)
+        self.assertIn('Read visual-manipulation/SKILL.md', system_prompt('basic-skills'))
+        for available in (False, True):
+            catalog = tool_specs('basic-skills')
+            if available:
+                catalog.append({'name': 'plan_task_graph'})
+            with self.subTest(available=available), tempfile.TemporaryDirectory() as tmp, patch(
+                    'manipulation_agent.runtime.vision_harness.tool_specs', return_value=catalog):
+                root = Path(tmp) / 'run'
+                harness = VisionHarness(MockRGBBackend(root), Recorder(root, {'backend': 'mock'}),
+                                        profile='basic-skills', goal_skill='none')
+                skills = harness.call('list_skills', {}, 'list')['skills']
+                self.assertEqual('task-graph-planning' in {s['name'] for s in skills}, available)
+                result = harness.call('read_skill', {'name': 'task-graph-planning', 'resource': 'SKILL.md'}, 'read')
+                if available:
+                    self.assertIn('plan_task_graph', result['text'])
+                else:
+                    self.assertEqual(result['error']['code'], 'unknown_skill_resource')
+
     def test_skills_without_forced_summary_plan_or_memory(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)/'run';r=Recorder(root,{'backend':'mock','observation_mode':'rgb_only'})

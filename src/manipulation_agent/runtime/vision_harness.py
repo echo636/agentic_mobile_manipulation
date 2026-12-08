@@ -58,7 +58,10 @@ class VisionHarness:
         if profile in {'basic-skills','goal-tree','skills','workflow'}:
             planning_skill = {'hierarchical': 'goal-decomposition', 'tree': 'goal-tree'}.get(goal_skill)
             # Actor DAG is supplied only by its controller; never leak it into controls.
-            self.skills=SkillLibrary(recorder.output,exclude={'actor-dag','goal-decomposition','goal-tree'} - {planning_skill})
+            excluded = {'actor-dag', 'goal-decomposition', 'goal-tree'} - {planning_skill}
+            if 'plan_task_graph' not in self.catalog:
+                excluded.add('task-graph-planning')
+            self.skills = SkillLibrary(recorder.output, exclude=excluded)
         recorder.run['config']['agent_profile'] = profile
         recorder.run['config']['rgb_reference_review'] = rgb_reference_review
         recorder.run['config'].update(goal_skill=goal_skill)

@@ -28,11 +28,14 @@ Use remember and recall to retain useful observations, completed work and uncert
 SYSTEM_PROMPT = SKILLS_PROMPT
 
 
-def system_prompt(profile='skills', *, rgb_reference_review=False, goal_skill='hierarchical'):
+def system_prompt(profile='skills', *, rgb_reference_review=False, goal_skill='hierarchical', inline_tool_help=False):
     if goal_skill not in {'hierarchical','tree','none'}: raise ValueError('Unknown goal skill mode')
     prompt = {'minimal':MINIMAL_PROMPT,'basic-skills':BASIC_SKILLS_PROMPT,'goal-tree':GOAL_TREE_PROMPT,
             'skills':SKILLS_BASE_PROMPT + (GOAL_SKILL_INSTRUCTION if goal_skill=='hierarchical' else ''),
             'workflow':WORKFLOW_PROMPT}[profile]
+    if inline_tool_help:
+        prompt = prompt.replace(BASIC_SKILL_INSTRUCTION,
+                                '\nUse list_skills and read_skill for additional workflow guidance when needed.\n')
     if rgb_reference_review:
         prompt += '\nTo compare an earlier view with the current scene, call initialize with reference_image_ref set to the earlier image_ref.\n'
     return prompt

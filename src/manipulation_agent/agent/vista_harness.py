@@ -65,7 +65,7 @@ INSPECT_VIEWS_TOOL: dict[str, Any] = {
     'name': 'inspect_views',
     'description': (
         'Actively inspect 1 to 4 archived or current RGB camera views at full detail (0 action steps, 0 robot time). '
-        'Choose a region of a camera image to magnify, or compare past views. For each current view, '
+        'To magnify a region, pass normalized [left, top, right, bottom]. For each current view, '
         'use its returned image_ref and click directly on the displayed picture in act.'
     ),
     'inputSchema': {
