@@ -8,6 +8,53 @@ from test_action_evidence import body, cmd, packet
 
 
 class PublicActionOutcomes(unittest.TestCase):
+    def test_settled_attachment_reaches_the_actor_and_memory_without_a_hand_sensor(self):
+        from manipulation_agent.memory_server import EpisodeMemory
+        from manipulation_agent.observations.mock_rgb import MockRGBBackend
+        from manipulation_agent.records import Recorder
+        from manipulation_agent.runtime.vision_harness import VisionHarness
+
+        for primitive in ('attach', 'hang'):
+            with self.subTest(primitive=primitive), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / 'episode'
+                backend = MockRGBBackend(root)
+                backend.execute_visual = lambda *a, **kw: {
+                    'primitive': primitive, 'postcondition': 'AttachedTo.get_value_after_settling',
+                    'private_grounding': 'PRIVATE_MOUNT',
+                }
+                harness = VisionHarness(backend, Recorder(root, {'backend': 'mock'}), profile='minimal')
+                args = cmd(primitive, 0)
+                args['target']['image_ref'] = harness.snapshot['images'][0]['image_ref']
+                raw = harness.call('act', args, 'attach-1')
+                for feedback in (False, True):
+                    receipt = public_result('act', args, raw, controller_feedback=feedback)
+                    self.assertIs(receipt['ok'], True)
+                    self.assertEqual(receipt['hand']['state'], 'unavailable')
+                    self.assertEqual(receipt['effect']['verification'], 'attachment_after_settling')
+                    self.assertNotIn('PRIVATE', str(receipt))
+                memory = EpisodeMemory(dict(directory=tmp, state_memory=True, visual_history=False,
+                                            notes=False, rolling_steps=0, rolling_images=0))
+                memory.record('act', {'primitive': 'grasp', 'item_label': 'bulb'},
+                              {'ok': True, 'outcome': 'success', 'effect': {'status': 'completed'}}, [])
+                memory.record('act', args, receipt, [])
+                self.assertEqual(receipt['state_memory']['hand_holding']['status'], 'empty')
+                self.assertTrue(memory.ledger.object_states['bulb']['verified_placement'])
+                legacy = {**raw, 'effect': {**raw['effect'], 'verification': 'executor_operation_only'}}
+                self.assertIsNone(public_result('act', args, legacy, controller_feedback=True)['ok'])
+
+    def test_unstable_attachment_is_reported_as_failed_without_a_sensor(self):
+        from manipulation_agent.contracts import SkillError
+        from manipulation_agent.observations.boundary import public_execution_error
+        for code, stage in [('postcondition_error', 'attachment_did_not_hold'),
+                            ('execution_error', 'attachment_rejected_after_release')]:
+            error = public_execution_error(SkillError(code, 'PRIVATE', changed=True, stage=stage))
+            for feedback in (False, True):
+                result = public_result('act', cmd('attach', 0), {'ok': False, 'error': error},
+                                       controller_feedback=feedback)
+                self.assertIs(result['ok'], False)
+                self.assertEqual(result['effect']['status'], 'not_attached')
+                self.assertNotIn('PRIVATE', str(result))
+
     def test_motor_without_dispatch_distinguishes_switch_refusal_and_completion(self):
         args = cmd('toggle_on', 0)
         rejected = {'ok': False, 'error': {'code': 'pre_condition_error', 'stage': 'unsupported_object_action',
@@ -52,6 +99,7 @@ class PublicActionOutcomes(unittest.TestCase):
                 ('release', 'unknown', 'unconfirmed', 'unavailable', 'unknown'),
                 ('place_inside', 'incomplete', 'failed', 'unavailable', 'unknown'),
                 ('attach', 'not_executed', 'failed', 'unavailable', 'holding_item'),
+                ('attach', 'not_attached', 'failed', 'unavailable', 'empty'),
                 ('place_inside', 'not_placed', 'failed', 'unavailable', 'holding_item'),
                 ('toggle_on', 'command_completed', 'unconfirmed', 'unavailable', 'holding_item')):
             with self.subTest(primitive=primitive, status=status, sensor=sensor), tempfile.TemporaryDirectory() as d:

@@ -7,7 +7,7 @@ from dataclasses import asdict
 from ..contracts import Budget, SkillError, validate
 from .deadline import DEADLINE_STEP_SENTINEL, FINISH_GRACE_SECONDS, EpisodeDeadline
 from .harness import Harness as LegacyPlanHelpers
-from ..observations.boundary import public_observation, public_execution_error
+from ..observations.boundary import ATTACHMENT_SUCCESS, public_observation, public_execution_error
 from ..records import write_json
 from ..agent.skill_runtime import SkillLibrary
 from ..tools import REGISTRY, tool_specs
@@ -295,6 +295,10 @@ class VisionHarness:
             if not self.deadline.expired and not self.deadline.stop_requested: self.refresh()
         if error: return {'ok':False,'error':error,'observation':self.snapshot,'actions_used':self.actions}
         effect={'primitive':primitive,'status':'completed','verification':'executor_operation_only'}
+        if (primitive in {'attach', 'hang'} and details.get('primitive') == primitive
+                and details.get('postcondition') == 'AttachedTo.get_value_after_settling'):
+            effect['verification'] = 'attachment_after_settling'
+            effect['message'] = ATTACHMENT_SUCCESS
         if primitive=='open' and details.get('other_panels_not_operated') is True:
             effect['opening']={'other_panels_not_operated':True,
                 'message':'The opening command applied only to part of this object. '

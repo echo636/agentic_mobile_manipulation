@@ -431,12 +431,14 @@ class ControlledCarry:
             accepted=state.set_value(parent,True,bypass_alignment_checking=True,
                                      check_physics_stability=False)
             if not accepted:
-                raise SkillError('execution_error','Attachment state setter rejected the selected pair',changed=True)
+                raise SkillError('execution_error','Attachment state setter rejected the selected pair',
+                                changed=True, stage='attachment_rejected_after_release')
             self._relocate_contents(child,contents)
             for _ in range(min(30,max_steps)):
                 self._step(self.primitives._empty_action())
             if not state.get_value(parent):
-                raise SkillError('postcondition_error','Attachment did not remain after settling',changed=True)
+                raise SkillError('postcondition_error','Attachment did not remain after settling',
+                                changed=True, stage='attachment_did_not_hold')
             self._verify_payload(dependencies)
         finally:
             self.frames_revision=-1

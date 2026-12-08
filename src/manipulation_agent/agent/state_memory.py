@@ -925,7 +925,7 @@ class StateMemory:
         effect = result.get('effect') if isinstance(result.get('effect'), dict) else {}
         status = effect.get('status')
         if hand is None and (primitive == 'grasp' or primitive in HAND_RELEASING_PRIMITIVES):
-            if status == 'release_executed':
+            if status == 'release_executed' or (primitive in {'attach', 'hang'} and status == 'not_attached'):
                 hand = 'empty'
             elif outcome == 'unconfirmed' or (outcome == 'failed' and status == 'incomplete'):
                 hand = 'unknown'

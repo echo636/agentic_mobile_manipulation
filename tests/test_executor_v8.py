@@ -131,8 +131,13 @@ class MotorContractRegression(unittest.TestCase):
             with self.assertRaises(SkillError) as failure:
                 backend._checked_attach(parent,2)
         self.assertEqual(failure.exception.code,'postcondition_error')
+        self.assertEqual(public_execution_error(failure.exception)['stage'], 'attachment_did_not_hold')
         self.assertTrue(failure.exception.changed)
         self.assertEqual(backend.frames_revision,-1)
+        state.set_value = lambda *a, **k: False
+        with patch.dict('sys.modules',{'omnigibson.object_states':states}), self.assertRaises(SkillError) as rejected:
+            backend._checked_attach(parent,2)
+        self.assertEqual(public_execution_error(rejected.exception)['stage'], 'attachment_rejected_after_release')
 
     def test_support_payload_closure_includes_nested_items_without_cycles(self):
         plate,pizza,cup,contents,unrelated=[object() for _ in range(5)]

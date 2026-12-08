@@ -98,10 +98,20 @@ RELEASED_STAGES = frozenset({
     'released_supported_payload_unconfirmed', 'released_inside_payload_unconfirmed',
 })
 
+ATTACHMENT_SUCCESS = 'The held item was released and is attached to the selected target.'
+ATTACHMENT_FAILURES = {
+    ('execution_error', 'attachment_rejected_after_release'):
+        'Released the held item. The attachment to the selected target failed.',
+    ('postcondition_error', 'attachment_did_not_hold'):
+        'Released the held item. It did not stay attached to the selected target.',
+}
+
 
 def public_execution_error(exc: SkillError) -> dict:
     code = exc.code if exc.code in ERROR_MESSAGES else "execution_error"
     result = {"code":code,"message":ERROR_MESSAGES[code],"world_may_have_changed":exc.changed}
+    if (code, exc.stage) in ATTACHMENT_FAILURES:
+        result.update(stage=exc.stage, message=ATTACHMENT_FAILURES[code, exc.stage])
     if code == 'pre_condition_error' and exc.stage == 'released_rolled_back':
         result.update(stage=exc.stage, message='Placement failed. The original grasp was restored.')
     if code == 'postcondition_error' and exc.stage == 'rollback_unconfirmed':

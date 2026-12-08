@@ -1,6 +1,6 @@
 """Public primitive outcomes from navigation, actuator commands and gripper measurements."""
 
-from ..observations.boundary import ERROR_MESSAGES, LOCAL_STANCE_MESSAGES, RELEASED_STAGES
+from ..observations.boundary import ATTACHMENT_FAILURES, ATTACHMENT_SUCCESS, ERROR_MESSAGES, LOCAL_STANCE_MESSAGES, RELEASED_STAGES
 
 NAVIGATION = {
     'reached': ('success', 'Reached the selected destination.'),
@@ -100,6 +100,13 @@ def classify(primitive, raw, hand, previous_hand):
                                and (selection_refused or precondition_refused)):
         return 'failed', 'not_executed', refusal_reason(primitive, error)
     problem = COMMAND_PROBLEMS.get(code)
+    if primitive in {'attach', 'hang'}:
+        if (raw.get('ok') is True and motor.get('primitive') == primitive
+                and motor.get('status') == 'completed' and motor.get('verification') == 'attachment_after_settling'):
+            return 'success', 'completed', ATTACHMENT_SUCCESS
+        failure = ATTACHMENT_FAILURES.get((code, error.get('stage')))
+        if raw.get('ok') is False and failure:
+            return 'failed', 'not_attached', failure
     if primitive == 'wipe':
         if raw.get('ok') is True and motor.get('primitive') == 'wipe' and motor.get('wipe_command') == 'executed':
             return 'success', 'completed', 'The controller executed the wipe command.'
