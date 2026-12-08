@@ -192,6 +192,8 @@ class VisionHarness:
             result={'ok':True,**REGISTRY[name].handler(context,**execution_args)}
         except SkillError as exc:
             result={'ok':False,'error':{'code':exc.code,'message':str(exc)}}
+            if name == 'act' and exc.code == 'invalid_arguments':
+                result['error']['stage'] = 'tool_arguments'
             result['observation']=self.snapshot
         if name in {'initialize', 'act', 'look', 'observe'}:
             hand_state = getattr(self.backend, 'hand_state', None)

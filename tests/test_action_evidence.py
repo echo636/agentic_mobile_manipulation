@@ -60,6 +60,24 @@ def body(result):
 
 @unittest.skipIf(types is None, 'requires MCP and Pillow')
 class EvidenceTests(unittest.IsolatedAsyncioTestCase):
+    def test_rejected_navigation_arguments_reach_actor_without_a_move(self):
+        from manipulation_agent.evidence_server import public_result
+        from manipulation_agent.observations.mock_rgb import MockRGBBackend
+        from manipulation_agent.records import Recorder
+        from manipulation_agent.runtime.vision_harness import VisionHarness
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'episode'
+            harness = VisionHarness(MockRGBBackend(root), Recorder(root, {'backend':'mock'}), profile='minimal')
+            for field, value in [('wait_seconds', 0), ('placement_yaw_degrees', 0)]:
+                args = {**cmd('navigate_to', 0), field: value}
+                raw = harness.call('act', args, field)
+                receipt = public_result('act', args, raw)
+                self.assertEqual(raw['observation']['revision'], 0)
+                self.assertEqual(receipt['error']['message'], raw['error']['message'])
+                self.assertIn(field, receipt['error']['message'])
+            unmarked = {'ok': False, 'error': {'code':'invalid_arguments', 'message':'PRIVATE'}}
+            self.assertNotIn('PRIVATE', public_result('act', args, unmarked)['error']['message'])
+
     async def test_optional_intent_is_recorded_in_the_call_but_never_sent_to_motor(self):
         request = cmd('close', 0)
         for enabled in (False, True):

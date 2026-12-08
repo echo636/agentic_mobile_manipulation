@@ -81,6 +81,8 @@ def public_result(name, args, raw, *, controller_feedback=False, previous_hand=N
             }.get(code, code.replace('_', ' ').capitalize() + '.')
             if name == 'look' and code == 'invalid_arguments':
                 message = 'Use the current revision and a yaw_degrees value from -90 to +90.'
+            if name == 'act' and code == 'invalid_arguments' and raw['error'].get('stage') == 'tool_arguments':
+                message = raw['error']['message']
             return {'ok': False, 'error': {'code': code, 'message': message}}
         primitive = args.get('primitive', name)
         effect = {'primitive': primitive, 'status': 'request_processed', 'verification': 'inspect_returned_rgb'}
