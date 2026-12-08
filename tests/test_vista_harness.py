@@ -163,12 +163,15 @@ class TestVistaHarnessUnit(unittest.TestCase):
             reloaded.observe('look', {'yaw_degrees': 30}, {'ok': True, 'observation': _obs(2), 'execution_budget': {'steps_used': 2}})
             self.assertEqual(reloaded.inspects_since_step, 0)
             self.assertEqual(reloaded.crops, {})
-            comparison, sheets = reloaded.inspect(
+            comparison, images = reloaded.inspect(
                 {'question': 'Compare past views', 'views': [
                     {'label': 'before', 'image_ref': 'rgb-00001-front'},
                     {'label': 'later', 'image_ref': 'rgb-00002-left'}]}, raw_frames.__getitem__)
             self.assertTrue(comparison['ok'])
-            self.assertEqual(len(sheets), 1)
+            self.assertEqual(len(images), 2)
+            for (caption, _), view in zip(images, comparison['views']):
+                self.assertIn('ARCHIVED (view only)', caption)
+                self.assertIn(view['image_ref'], caption)
             self.assertEqual(reloaded.crops, {})
 
     def test_crop_maps_the_displayed_content_to_original_camera_pixels(self):

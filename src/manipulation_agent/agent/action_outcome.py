@@ -91,9 +91,15 @@ def classify(primitive, raw, hand, previous_hand):
             return 'failed', 'not_placed', 'Placement failed. The original grasp was restored.'
         if error.get('stage') == 'rollback_unconfirmed':
             return 'failed', 'incomplete', 'Placement failed. The gripper state could not be confirmed.'
-    if dispatched is False:
+    # Some motors omit dispatch telemetry even on an explicit precondition refusal.
+    code = error.get('code')
+    selection_refused = (code == 'pre_condition_error' and error.get('stage') == 'unsupported_object_action')
+    precondition_refused = (code in {'empty_hand', 'hand_occupied', 'container_closed', 'unsupported_relation'}
+                            and error.get('world_may_have_changed') is False)
+    if dispatched is False or (dispatched is None and raw.get('ok') is False
+                               and (selection_refused or precondition_refused)):
         return 'failed', 'not_executed', refusal_reason(primitive, error)
-    problem = COMMAND_PROBLEMS.get(error.get('code'))
+    problem = COMMAND_PROBLEMS.get(code)
     if primitive == 'wipe':
         if raw.get('ok') is True and motor.get('primitive') == 'wipe' and motor.get('wipe_command') == 'executed':
             return 'success', 'completed', 'The controller executed the wipe command.'
@@ -122,6 +128,10 @@ def classify(primitive, raw, hand, previous_hand):
         return 'unconfirmed', 'command_completed', 'Opening command completed. Check the returned views for access.'
     if primitive == 'close' and completed:
         return 'unconfirmed', 'command_completed', 'Closing command completed. This command can shut several panels of the selected object together.'
+    if completed and primitive in {'attach', 'toggle_on', 'toggle_off'}:
+        message = {'attach': 'Attachment command completed.', 'toggle_on': 'Switch-on command completed.',
+                   'toggle_off': 'Switch-off command completed.'}
+        return 'unconfirmed', 'command_completed', message[primitive]
     if primitive == 'grasp' and (dispatched is True or completed):
         if hand == 'empty':
             return 'failed', 'incomplete', 'The gripper is empty after the grasp.'

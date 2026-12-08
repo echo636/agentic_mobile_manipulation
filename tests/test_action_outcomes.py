@@ -8,6 +8,37 @@ from test_action_evidence import body, cmd, packet
 
 
 class PublicActionOutcomes(unittest.TestCase):
+    def test_motor_without_dispatch_distinguishes_switch_refusal_and_completion(self):
+        args = cmd('toggle_on', 0)
+        rejected = {'ok': False, 'error': {'code': 'pre_condition_error', 'stage': 'unsupported_object_action',
+                                          'message': 'PRIVATE_DESK'}}
+        for feedback in (True, False):
+            failed = public_result('act', args, rejected, controller_feedback=feedback)
+            self.assertIs(failed['ok'], False)
+            self.assertEqual(failed['effect']['status'], 'not_executed')
+            self.assertIn('does not support', failed['effect']['message'])
+            self.assertNotIn('PRIVATE', str(failed))
+        completed = {'ok': True, 'effect': {'primitive': 'toggle_on', 'status': 'completed',
+                                           'verification': 'executor_operation_only'}}
+        receipt = public_result('act', args, completed, controller_feedback=True)
+        self.assertEqual(receipt['effect']['status'], 'command_completed')
+        self.assertEqual(receipt['effect']['message'], 'Switch-on command completed.')
+        self.assertIsNone(receipt['ok'])
+
+    def test_empty_hand_refusal_corrects_the_episode_memory_without_a_sensor(self):
+        from manipulation_agent.memory_server import EpisodeMemory
+
+        args = cmd('attach', 0)
+        refused = {'ok': False, 'error': {'code': 'empty_hand', 'world_may_have_changed': False}}
+        receipt = public_result('act', args, refused, controller_feedback=True)
+        with tempfile.TemporaryDirectory() as directory:
+            memory = EpisodeMemory({'directory': directory, 'visual_history': False, 'notes': False,
+                                    'state_memory': True, 'rolling_steps': 0, 'rolling_images': 0})
+            memory.ledger.hand_holding.update(status='holding_item', item='item_1')
+            memory.record('act', args, receipt, [])
+        self.assertEqual(receipt['hand']['state'], 'unavailable')
+        self.assertEqual(receipt['state_memory']['hand_holding']['status'], 'empty')
+
     def test_partial_open_reports_command_scope_only(self):
         args = cmd('open', 0)
         motor = {'primitive': 'open', 'status': 'completed', 'verification': 'executor_operation_only',

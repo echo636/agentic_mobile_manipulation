@@ -518,7 +518,7 @@ class VisualMemoryStore:
         arguments: dict[str, Any],
         fetch_image: Callable[[str], bytes],
         *,
-        combine_sheet: bool = True,
+        combine_sheet: bool = False,
         limit_repeats: bool = True,
     ) -> tuple[dict[str, Any], list[tuple[str, bytes]]]:
         """Validate and fulfill one inspect_views call. Returns (payload_dict, [(caption, jpeg_bytes)])."""

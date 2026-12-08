@@ -91,9 +91,14 @@ def public_result(name, args, raw, *, controller_feedback=False, previous_hand=N
             effect.update(status=status, message=message)
             if status == 'not_executed':
                 effect['verification'] = 'manipulation_controller'
-            return {**({'outcome': outcome} if controller_feedback else {}),
-                    'ok': {'success': True, 'failed': False, 'unconfirmed': None}[outcome],
-                    'effect': effect, 'hand': {'state': hand}}
+            receipt = {'ok': {'success': True, 'failed': False, 'unconfirmed': None}[outcome],
+                       'effect': effect, 'hand': {'state': hand}}
+            if controller_feedback:
+                receipt['outcome'] = outcome
+            if outcome == 'failed' and code in {'empty_hand', 'hand_occupied'}:
+                # The same public gripper error also corrects the episode's hand memory.
+                receipt['error'] = {'code': code}
+            return receipt
         return {'ok': True, 'effect': effect, 'hand': {'state': hand}}
     if name == 'initialize':
         if raw.get('initialized') is not True:
