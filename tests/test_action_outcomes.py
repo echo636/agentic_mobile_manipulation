@@ -57,6 +57,9 @@ class PublicActionOutcomes(unittest.TestCase):
             moved = call('act', args, 'move')
             self.assertEqual(moved['elapsed_robot_seconds'], 5.7)
             self.assertEqual(planner.elapsed_robot_seconds, 5.7)
+            planner.observe('act', args, types.CallToolResult(content=[
+                txt({'ok': False, 'error': {'code': 'observation_unavailable'}})]))
+            self.assertIsNone(planner.elapsed_robot_seconds)
             self.assertIn('clock=5.7s', moved['state_memory']['summary'])
             self.assertEqual(list(moved['state_memory']['measured_travel_s'].values()), [5.7])
             self.assertIsNone(memory.ledger.travel_edges()[0]['meters'])
@@ -68,6 +71,28 @@ class PublicActionOutcomes(unittest.TestCase):
             del backend.robot_clock
             raw = motor.call('initialize', {}, 'missing')
             self.assertNotIn('elapsed_robot_seconds', raw)
+
+    def test_gallery_and_state_agree_on_public_and_legacy_navigation_receipts(self):
+        from manipulation_agent.memory_server import EpisodeMemory
+
+        cases = [
+            ({'ok': True}, 'unconfirmed'),
+            ({'ok': True, 'effect': {'status': 'incomplete'}}, 'failed'),
+            ({'ok': False, 'effect': {'status': 'request_processed'}}, 'failed'),
+            ({'ok': None, 'effect': {'status': 'started'}}, 'unconfirmed'),
+            ({'ok': True, 'effect': {'status': 'completed', 'navigation_status': 'endpoint_applied'}}, 'unconfirmed'),
+            ({'ok': True, 'outcome': 'success', 'effect': {'status': 'approached'}}, 'success'),
+        ]
+        for receipt, expected in cases:
+            with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as tmp:
+                memory = EpisodeMemory(dict(directory=tmp, state_memory=True, visual_history=True,
+                                            notes=False, rolling_steps=0, rolling_images=0))
+                camera = packet(1)
+                result = {**receipt, 'observation': body(camera)['observation']}
+                memory.record('act', cmd('navigate_to', 0), result, camera.content[1:])
+                self.assertEqual(memory.gallery.records[-1]['outcome'], expected)
+                self.assertEqual(memory.ledger.failure_streak['count'], int(expected == 'failed'))
+                self.assertEqual(memory.ledger.current_location != 'loc_0', expected == 'success')
 
     def test_unmeasured_memory_clock_is_unknown_and_gaps_are_not_charged_to_one_move(self):
         from manipulation_agent.agent.state_memory import StateMemory

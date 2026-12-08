@@ -181,6 +181,7 @@ class PlanningSubagent:
         observation = body.get('observation')
         if body.get('closed') or unavailable:
             self.observation, self.images, self.selection_context = None, [], []
+            self.elapsed_robot_seconds = None
             self.hand = None
             self.labeled_frames = []
             observation = None

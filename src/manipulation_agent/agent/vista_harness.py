@@ -28,6 +28,8 @@ import math
 from pathlib import Path
 from typing import Any, Callable
 
+from .action_outcome import receipt_outcome
+
 
 MAX_INSPECTS_PER_STEP = 3
 MAX_VIEWS_PER_INSPECT = 4
@@ -408,15 +410,10 @@ class VisualMemoryStore:
 
         prim = str(args.get('primitive') or name) if name == 'act' else name
         ok = result.get('ok', True if name == 'initialize' else None)
-        outcome = result.get('outcome')
-        if not outcome:
-            if ok is None or (ok and (result.get('effect') or {}).get('status') == 'request_processed'):
-                outcome = 'unconfirmed'
-            elif ok:
-                outcome = 'completed'
-            else:
-                outcome = str((error or {}).get('code') or 'failed')
-        if name == 'act' and outcome in ('completed', 'success') and prim in ('navigate_to', 'return_to'):
+        outcome = receipt_outcome(name, result)
+        # A stance groups camera views. An acknowledged legacy drive may have
+        # moved the camera even when there is no verdict about reaching its goal.
+        if name == 'act' and ok is True and outcome != 'failed' and prim in ('navigate_to', 'return_to'):
             self.stance += 1
 
         views_map: dict[str, str] = {}

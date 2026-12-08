@@ -69,6 +69,24 @@ def accepted(body):
     return body.get('ok') is True or body.get('outcome') == 'unconfirmed'
 
 
+def receipt_outcome(name, body):
+    """Use the public verdict. Older recordings only have ok and a controller status."""
+    if body.get('outcome') is not None:
+        return body['outcome']
+    ok = body.get('ok', True if name == 'initialize' else None)
+    if ok is False:
+        return 'failed'
+    if ok is not True:
+        return 'unconfirmed'
+    effect = body.get('effect') or {}
+    status = effect.get('navigation_status') or effect.get('status')
+    if status in NAVIGATION:
+        return NAVIGATION[status][0]
+    if status == 'completed' or (status is None and name in ('initialize', 'look')):
+        return 'success'
+    return 'unconfirmed'
+
+
 def recorded_request(effect):
     # Remember the actor's request even when its motor supplied no dispatch
     # telemetry. The DAG must not infer that the physical effect occurred.

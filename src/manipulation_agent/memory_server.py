@@ -70,12 +70,6 @@ class EpisodeMemory:
             measured = self.filtered_hand or hand.get('source') == 'gripper_sensor'
             if hand.get('state') in ('empty', 'holding') and measured:
                 public['robot'] = {'hand': 'empty' if hand['state'] == 'empty' else 'holding_item'}
-            if name == 'act' and (body.get('ok') is None or (body.get('effect') or {}).get('status') == 'request_processed'):
-                # An inconclusive receipt cannot establish a change in the world.
-                public['outcome'] = 'unconfirmed'
-            effect = public.get('effect') or {}
-            if name == 'act' and args.get('primitive') == 'navigate_to' and effect.get('status') in ('reached', 'approached'):
-                public['effect'] = {**effect, 'status': 'completed', 'navigation_status': effect['status']}
             self.ledger.observe(name, args, public)
             write_json(self.root / 'state.json', self.ledger.to_dict())
             body['state_memory'] = self.ledger.public_view()

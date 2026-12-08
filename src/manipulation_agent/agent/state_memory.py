@@ -30,6 +30,7 @@ from typing import Any
 from ..observations.boundary import RELEASED_STAGES
 from ..records import write_json
 from ..runtime.elapsed_clock import elapsed_seconds
+from .action_outcome import receipt_outcome
 
 HAND_RELEASING_PRIMITIVES = frozenset({
     'place_inside', 'place_on_top', 'place_next_to', 'place_under',
@@ -932,7 +933,7 @@ class StateMemory:
         primitive = str(args.get('primitive') or name)
         robot = result.get('robot')
         hand = robot.get('hand') if isinstance(robot, dict) else None
-        outcome = result.get('outcome')
+        outcome = receipt_outcome(name, result)
         effect = result.get('effect') if isinstance(result.get('effect'), dict) else {}
         status = effect.get('status')
         if hand is None and (primitive == 'grasp' or primitive in HAND_RELEASING_PRIMITIVES):
@@ -956,12 +957,12 @@ class StateMemory:
 
         ok = bool(result.get('ok'))
         effect = effect if ok else {}
-        completed = ok and (name == 'look' or effect.get('status') == 'completed')
+        completed = outcome == 'success'
 
         # 1. Location & measured travel matrix update
         prev_loc = self.current_location
         if primitive == 'navigate_to' and completed:
-            nav_status = effect.get('navigation_status')
+            nav_status = effect.get('navigation_status') or status
             has_clock = bool(this_call)
             moved_macro = (
                 (has_clock and (travel_m >= MACRO_TRAVEL_METERS or travel_s >= MACRO_TRAVEL_SECONDS))
