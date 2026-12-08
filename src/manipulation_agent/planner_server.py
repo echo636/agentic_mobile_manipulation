@@ -109,6 +109,8 @@ async def create_server(session, planner, *, review=None, navigation_review=None
                     background.note_motor_dispatch(name)
                 try:
                     result = await session.call_tool(name, arguments)
+                    if name == 'act' and (result.meta or {}).get('resolved_camera_target'):
+                        arguments['target'] = result.meta['resolved_camera_target']
                     previous_camera = (planner.observation, planner.images) if review or navigation_review else None
                     planner.observe(name, arguments, result)
                 except (Exception, asyncio.CancelledError) as exc:

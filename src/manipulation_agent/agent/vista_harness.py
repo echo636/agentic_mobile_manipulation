@@ -9,8 +9,7 @@ Three independent default-off switches:
        - Lossless external visual memory index (`VisualMemoryStore`, persisted across rolling handoffs)
        - `visual_history`: compact timeline of past steps/stances and their archived image_refs (0 action steps)
        - `inspect_views`: model-directed magnification and cross-time comparison of any archived or
-         current RGB frame/region, with full-image normalized coordinate grid ticks on current frames
-         (eliminating dual-coordinate confusion) and strict anti-loop guards (0 action steps)
+         current RGB frame/region, with pointable current crops and read-only archived views (0 action steps)
   2. --vista-notes {off,on}:
        - Lightweight free-form dual Markdown notes (`VistaNotes`, persisted across rolling handoffs):
          `scene_map` (durable room/furniture/object/bookmark map, analogous to VISTA GUIDE.md) and
@@ -22,6 +21,7 @@ Three independent default-off switches:
 from __future__ import annotations
 
 from copy import deepcopy
+import hashlib
 import io
 import json
 import math
@@ -65,11 +65,8 @@ INSPECT_VIEWS_TOOL: dict[str, Any] = {
     'name': 'inspect_views',
     'description': (
         'Actively inspect 1 to 4 archived or current RGB camera views at full detail (0 action steps, 0 robot time). '
-        'Use it to (a) zoom into small or cluttered areas on the newest frame with full-image [x, y] grid ticks so '
-        'you can read exact coordinates for act, or (b) revisit and compare earlier frames across time without '
-        'walking back or reopening closed doors. Pass a concrete visual question and 1-4 views; each view specifies '
-        'label, image_ref, optional normalized crop region [x0, y0, x1, y1] in 0..1, and optional grid bool. '
-        'At most 3 calls between two act/look actions.'
+        'Choose a region of a camera image to magnify, or compare past views. For each current view, '
+        'use its returned image_ref and click directly on the displayed picture in act.'
     ),
     'inputSchema': {
         'type': 'object',
@@ -102,7 +99,7 @@ INSPECT_VIEWS_TOOL: dict[str, Any] = {
                         },
                         'grid': {
                             'type': ['boolean', 'null'],
-                            'description': 'Overlay full-image normalized [x, y] coordinate grid (auto-on for cropped current views).',
+                            'description': 'Show a coordinate grid on the displayed picture.',
                         },
                     },
                 },
@@ -176,6 +173,12 @@ def vista_catalog(catalog: list[dict[str, Any]], *, visual_memory: bool = False,
     for spec in extras:
         if spec['name'] not in existing:
             out.append(spec)
+    if visual_memory:
+        for spec in out:
+            if spec['name'] == 'act':
+                hint = ' For a magnified view, use the image_ref returned by inspect_views and [x,y] on that picture.'
+                if hint not in spec.get('description', ''):
+                    spec['description'] = spec.get('description', '') + hint
     return out
 
 
@@ -194,9 +197,8 @@ def vista_instructions(*, visual_memory: bool = False, notes: bool = False,
         parts.append(
             'Lossless visual memory (0 action steps): every camera frame you have seen is archived. '
             'Use visual_history to look up earlier steps/stances and their image_refs, and use inspect_views(question, views) '
-            'to zoom into small/cluttered regions on the newest frame (the grid shows exact full-image [x, y] coordinates '
-            'for act) or to revisit/compare earlier frames without walking back or reopening closed enclosures. '
-            'Archived views are read-only; act always targets a newest image_ref.'
+            'to zoom or compare earlier frames. To act, use the current displayed picture’s image_ref and '
+            'point on that picture, normalized from top left [0,0] to bottom right [1,1].'
         )
     if notes and dag_progress:
         parts.append(
@@ -250,75 +252,54 @@ def normalize_region(region: Any) -> list[float]:
     return [round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4)]
 
 
-def render_inspect_tile(
-    raw_bytes: bytes,
-    *,
-    label: str,
-    image_ref: str,
-    region: list[float],
-    is_current: bool,
-    draw_grid: bool,
-    tile_size: int = TILE_SIDE_PX,
-):
-    """Crop, magnify, and annotate one view with full-image normalized coordinate grid ticks."""
+def render_inspect_tile(raw_bytes: bytes, *, label: str, image_ref: str, region: list[float],
+                        is_current: bool, draw_grid: bool, tile_size: int = TILE_SIDE_PX):
+    """Render a view and return the exact pixel geometry of its RGB content."""
     from PIL import Image, ImageDraw
 
-    img = Image.open(io.BytesIO(raw_bytes)).convert('RGB')
-    w, h = img.size
-    x0, y0, x1, y1 = region
-    left = min(w - 2, max(0, int(round(x0 * (w - 1)))))
-    top = min(h - 2, max(0, int(round(y0 * (h - 1)))))
-    right = min(w, max(left + 2, int(round(x1 * (w - 1))) + 1))
-    bottom = min(h, max(top + 2, int(round(y1 * (h - 1))) + 1))
-
-    cropped = img.crop((left, top, right, bottom))
-    cw, ch = cropped.size
-    scale = tile_size / float(max(cw, ch))
-    rw = max(64, int(round(cw * scale)))
-    rh = max(64, int(round(ch * scale)))
-    resized = cropped.resize((rw, rh), Image.LANCZOS)
-
-    canvas = Image.new('RGB', (rw, rh + HEADER_PX), (18, 18, 22))
-    canvas.paste(resized, (0, HEADER_PX))
-    draw = ImageDraw.Draw(canvas)
-
-    status_tag = 'CURRENT [full-img x,y]' if is_current else 'ARCHIVED [VIEW ONLY]'
-    tag_color = (120, 255, 140) if is_current else (255, 190, 90)
-    header_text = f'{status_tag} | {label[:24]} | {image_ref}'
-    draw.text((6, 6), header_text, fill=tag_color)
-
+    with Image.open(io.BytesIO(raw_bytes)) as image:
+        w, h = image.size
+        x0, y0, x1, y1 = region
+        left = min(w - 1, round(x0 * (w - 1)))
+        top = min(h - 1, round(y0 * (h - 1)))
+        right = min(w, max(left + 1, round(x1 * (w - 1)) + 1))
+        bottom = min(h, max(top + 1, round(y1 * (h - 1)) + 1))
+        box = (left, top, right, bottom)
+        crop = image.crop(box).convert('RGB')
+    scale = tile_size / max(crop.size)
+    rw, rh = (max(1, round(size * scale)) for size in crop.size)
+    tile = crop.resize((rw, rh), Image.Resampling.LANCZOS)
     if draw_grid:
-        # Exact full-image normalized coordinates spanned by the cropped pixel box.
-        fx0 = left / float(w - 1) if w > 1 else 0.0
-        fy0 = top / float(h - 1) if h > 1 else 0.0
-        fx1 = (right - 1) / float(w - 1) if w > 1 else 1.0
-        fy1 = (bottom - 1) / float(h - 1) if h > 1 else 1.0
-        divs = 4
-        for k in range(1, divs):
-            frac = k / float(divs)
-            gx = int(round(frac * (rw - 1)))
-            gy = HEADER_PX + int(round(frac * (rh - 1)))
-            full_x = fx0 + frac * (fx1 - fx0)
-            full_y = fy0 + frac * (fy1 - fy0)
+        draw = ImageDraw.Draw(tile)
+        for frac in (0.25, 0.5, 0.75):
+            x, y = round(frac * (rw - 1)), round(frac * (rh - 1))
             for colour, width in (((0, 0, 0), 3), ((255, 240, 80), 1)):
-                draw.line([gx, HEADER_PX, gx, HEADER_PX + rh], fill=colour, width=width)
-                draw.line([0, gy, rw, gy], fill=colour, width=width)
-            lx = f'x={full_x:.2f}'
-            ly = f'y={full_y:.2f}'
-            tx = min(max(2, gx - 18), max(2, rw - 44))
-            draw.rectangle([tx - 1, HEADER_PX + 2, tx + 42, HEADER_PX + 14], fill=(0, 0, 0))
-            draw.text((tx + 1, HEADER_PX + 3), lx, fill=(255, 245, 90))
-            ty = min(max(HEADER_PX + 16, gy - 6), HEADER_PX + rh - 14)
-            draw.rectangle([2, ty - 1, 45, ty + 11], fill=(0, 0, 0))
-            draw.text((4, ty), ly, fill=(255, 245, 90))
-        # Also show corner bounds in bottom-right for quick reference.
-        bounds_text = f'x:[{fx0:.2f}..{fx1:.2f}] y:[{fy0:.2f}..{fy1:.2f}]'
-        bx = max(4, rw - len(bounds_text) * 6 - 8)
-        by = HEADER_PX + rh - 15
-        draw.rectangle([bx - 2, by - 1, rw - 2, HEADER_PX + rh - 2], fill=(0, 0, 0))
-        draw.text((bx, by), bounds_text, fill=(255, 255, 255))
+                draw.line((x, 0, x, rh - 1), fill=colour, width=width)
+                draw.line((0, y, rw - 1, y), fill=colour, width=width)
+            draw.text((x, 0), f'{frac:g}', fill='white', stroke_width=1, stroke_fill='black')
+            draw.text((0, y), f'{frac:g}', fill='white', stroke_width=1, stroke_fill='black')
+    if not is_current:
+        canvas = Image.new('RGB', (rw, rh + HEADER_PX), (18, 18, 22))
+        canvas.paste(tile, (0, HEADER_PX))
+        ImageDraw.Draw(canvas).text((6, 6), f'ARCHIVED | {label[:24]} | {image_ref}', fill='white')
+        tile = canvas
+    return tile, {'source': image_ref, 'size': (w, h), 'box': box, 'display': (rw, rh)}
 
-    return canvas
+
+def camera_point(point: list[float], geometry: dict) -> list[float]:
+    """Map a displayed pixel centre through Pillow's resize and crop to the motor raster."""
+    if (not isinstance(point, (list, tuple)) or len(point) != 2
+            or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in point)):
+        raise ValueError('Use two numbers in [0,1] for a point on the displayed view.')
+    left, top, right, bottom = geometry['box']
+    source_point = []
+    for value, displayed, size, start, stop in zip(
+            point, geometry['display'], geometry['size'], (left, top), (right, bottom)):
+        pixel = round(value * (displayed - 1))
+        # The sampled centre is (pixel + .5) * crop_size / displayed in edge coordinates.
+        source_pixel = start + ((2 * pixel + 1) * (stop - start)) // (2 * displayed)
+        source_point.append(source_pixel / max(1, size - 1))
+    return source_point
 
 
 def _image_to_jpeg(img, quality: int = 88) -> bytes:
@@ -353,6 +334,7 @@ class VisualMemoryStore:
         self.state_path = Path(state_path) if state_path else None
         self.records: list[dict[str, Any]] = []
         self.latest_refs: set[str] = set()
+        self.crops: dict[str, dict] = {}
         self.known_refs: dict[str, dict[str, Any]] = {}
         self.step: int = 0
         self.stance: int = 0
@@ -371,6 +353,7 @@ class VisualMemoryStore:
                 return
             self.records = list(data.get('records') or [])[-MAX_HISTORY_RECORDS:]
             self.latest_refs = set(data.get('latest_refs') or [])
+            self.crops = dict(data.get('crops') or {})
             self.known_refs = dict(data.get('known_refs') or {})
             self.step = int(data.get('step') or 0)
             self.stance = int(data.get('stance') or 0)
@@ -390,6 +373,7 @@ class VisualMemoryStore:
             payload = {
                 'records': self.records[-MAX_HISTORY_RECORDS:],
                 'latest_refs': sorted(self.latest_refs),
+                'crops': self.crops,
                 'known_refs': self.known_refs,
                 'step': self.step,
                 'stance': self.stance,
@@ -442,6 +426,7 @@ class VisualMemoryStore:
                 }
         if views_map:
             self.latest_refs = set(views_map.values())
+            self.crops = {key: value for key, value in self.crops.items() if value['source'] in self.latest_refs}
 
         # Avoid duplicating initialize snapshots if the same revision was already archived.
         if name == 'initialize' and self.records and self.records[-1].get('revision') == rev and views_map:
@@ -657,9 +642,8 @@ class VisualMemoryStore:
                     [],
                 )
             is_current = ref in self.latest_refs
-            is_cropped = region != [0.0, 0.0, 1.0, 1.0]
             grid_arg = item.get('grid')
-            draw_grid = bool(grid_arg) if isinstance(grid_arg, bool) else (is_current and is_cropped)
+            draw_grid = grid_arg is True
             parsed_views.append({
                 'label': label,
                 'image_ref': ref,
@@ -690,6 +674,7 @@ class VisualMemoryStore:
 
         tiles = []
         meta_views = []
+        new_crops = {}
         for spec in parsed_views:
             try:
                 raw = fetch_image(spec['image_ref'])
@@ -709,7 +694,7 @@ class VisualMemoryStore:
                     },
                     [],
                 )
-            tile = render_inspect_tile(
+            tile, geometry = render_inspect_tile(
                 raw,
                 label=spec['label'],
                 image_ref=spec['image_ref'],
@@ -719,35 +704,41 @@ class VisualMemoryStore:
             )
             tiles.append(tile)
             rec = self.known_refs.get(spec['image_ref']) or {}
+            ref = spec['image_ref']
+            if spec['is_current']:
+                identity = json.dumps(geometry, separators=(',', ':')).encode()
+                ref = 'crop-' + hashlib.blake2s(identity, digest_size=8).hexdigest()
+                new_crops[ref] = geometry
             meta_views.append({
                 'label': spec['label'],
-                'image_ref': spec['image_ref'],
+                'image_ref': ref,
+                'source_image_ref': spec['image_ref'],
                 'region': spec['region'],
                 'is_current': spec['is_current'],
-                'grid_full_image_coords': spec['draw_grid'],
+                'grid': spec['draw_grid'],
                 'captured_step': rec.get('step'),
                 'captured_stance': rec.get('stance'),
             })
 
+        self.crops.update(new_crops)
         self.inspects_since_step += 1
         self.total_inspect_calls += 1
         self.seen_in_step.add(sig)
         self._save()
 
         images_out: list[tuple[str, bytes]] = []
-        if combine_sheet and len(tiles) > 1:
+        if combine_sheet and len(tiles) > 1 and not new_crops:
             sheet_bytes = compose_contact_sheet(tiles)
             labels_str = ', '.join(f'{m["label"]} ({m["image_ref"]})' for m in meta_views)
             images_out.append((
-                f'Inspected views for "{question}": {labels_str}. '
-                'Grid ticks (when shown) are FULL-IMAGE normalized [x, y] coordinates usable directly in act on CURRENT refs.',
+                f'Archived comparison for "{question}": {labels_str} (view only).',
                 sheet_bytes,
             ))
         else:
             for tile, m in zip(tiles, meta_views):
-                role = 'CURRENT (grid shows full-image [x, y] for act)' if m['is_current'] else 'ARCHIVED (view only, cannot act on old ref)'
+                role = 'CURRENT (click on this picture)' if m['is_current'] else 'ARCHIVED (view only)'
                 images_out.append((
-                    f'Inspect [{m["label"]}] {m["image_ref"]} region={m["region"]} — {role}.',
+                    f'{role} | {m["label"]} | image_ref={m["image_ref"]}',
                     _image_to_jpeg(tile),
                 ))
 
@@ -756,10 +747,7 @@ class VisualMemoryStore:
             'question': question,
             'views': meta_views,
             **({'inspects_remaining_before_act': MAX_INSPECTS_PER_STEP - self.inspects_since_step} if limit_repeats else {}),
-            'note': (
-                'Grid labels show exact FULL-IMAGE normalized [x, y] coordinates (0..1) that you can pass directly to '
-                'act(target={"image_ref": <current_ref>, "point": [x, y]}). Archived views are read-only.'
-            ),
+            'note': 'Use a current picture’s image_ref and [x,y] on that picture for act.',
         }
         return payload, images_out
 

@@ -11,6 +11,7 @@ from PIL import Image
 
 from manipulation_agent.agent.vista_harness import (
     MAX_INSPECTS_PER_STEP,
+    camera_point,
     VisualMemoryStore,
     VistaNotes,
     normalize_region,
@@ -83,7 +84,7 @@ class TestVistaHarnessUnit(unittest.TestCase):
             self.assertIn('rgb-00001-front', hist['timeline'][0])
             self.assertIn('@counter', hist['timeline'][1])
 
-            # Cross-time + spatial inspect with contact sheet
+            # Current views have a separate, clickable image even beside archived views.
             payload, imgs = vm.inspect(
                 {
                     'question': 'Compare earlier and current front views',
@@ -96,10 +97,13 @@ class TestVistaHarnessUnit(unittest.TestCase):
                 combine_sheet=True,
             )
             self.assertTrue(payload['ok'])
-            self.assertEqual(len(imgs), 1)
+            self.assertEqual(len(imgs), 2)
             self.assertFalse(payload['views'][0]['is_current'])
             self.assertTrue(payload['views'][1]['is_current'])
-            self.assertTrue(payload['views'][1]['grid_full_image_coords'])
+            current = payload['views'][1]
+            self.assertEqual(current['source_image_ref'], 'rgb-00002-front')
+            self.assertIn(current['image_ref'], vm.crops)
+            self.assertNotIn(payload['views'][0]['image_ref'], vm.crops)
 
             # Duplicate exact request rejected (prevents zoom loop)
             dup_payload, dup_imgs = vm.inspect(
@@ -148,6 +152,7 @@ class TestVistaHarnessUnit(unittest.TestCase):
 
             # Reload from disk survives proxy restarts / rolling handoffs
             reloaded = VisualMemoryStore(state_path)
+            self.assertEqual(reloaded.crops, json.loads(json.dumps(vm.crops)))
             self.assertEqual(reloaded.step, 1)
             self.assertEqual(reloaded.stance, 1)
             self.assertEqual(reloaded.inspects_since_step, MAX_INSPECTS_PER_STEP)
@@ -157,6 +162,32 @@ class TestVistaHarnessUnit(unittest.TestCase):
             # Next real action resets inspect quota
             reloaded.observe('look', {'yaw_degrees': 30}, {'ok': True, 'observation': _obs(2), 'execution_budget': {'steps_used': 2}})
             self.assertEqual(reloaded.inspects_since_step, 0)
+            self.assertEqual(reloaded.crops, {})
+            comparison, sheets = reloaded.inspect(
+                {'question': 'Compare past views', 'views': [
+                    {'label': 'before', 'image_ref': 'rgb-00001-front'},
+                    {'label': 'later', 'image_ref': 'rgb-00002-left'}]}, raw_frames.__getitem__)
+            self.assertTrue(comparison['ok'])
+            self.assertEqual(len(sheets), 1)
+            self.assertEqual(reloaded.crops, {})
+
+    def test_crop_maps_the_displayed_content_to_original_camera_pixels(self):
+        # An RGB ramp independently identifies each source pixel by its colour.
+        from manipulation_agent.agent.vista_harness import render_inspect_tile
+        image = Image.new('RGB', (111, 75))
+        image.putdata([(x, y, 0) for y in range(75) for x in range(111)])
+        buf = io.BytesIO()
+        image.save(buf, format='PNG')
+        for region in ([.2, .3, .75, .8], [0, .5, .4, .8], [0, 0, 1, 1]):
+            for side in (21, 129):
+                tile, geometry = render_inspect_tile(buf.getvalue(), label='crop', image_ref='front',
+                    region=region, is_current=True, draw_grid=False, tile_size=side)
+                for point in ([0, 0], [.35, .2], [.5, .5], [.84, .75], [1, 1]):
+                    actual = camera_point(point, geometry)
+                    pixel = tuple(round(p*(n-1)) for p,n in zip(point,tile.size))
+                    expected = tile.getpixel(pixel)
+                    for axis, n in enumerate(image.size):
+                        self.assertLessEqual(abs(round(actual[axis]*(n-1)) - expected[axis]), 1)
 
     def test_vista_notes_persistence_and_handoff_block(self):
         with tempfile.TemporaryDirectory() as td:

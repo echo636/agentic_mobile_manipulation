@@ -59,8 +59,19 @@ class OriginalMotorIntegration(RGBBridgeFixture):
                 obs = json.loads(first.content[0].text)['observation']
                 old = obs['images'][0]['image_ref']
                 await server.call_tool('plan_task', {'progress': 'Beginning task.'})
+                inspected = await server.call_tool('inspect_views', {'question': 'Magnify the target.',
+                    'views': [{'label': 'target', 'image_ref': old, 'region': [.25, .25, .75, .75]}]})
+                crop = json.loads(inspected.content[0].text)['views'][0]['image_ref']
+                self.assertTrue(crop.startswith('crop-'))
+                invalid = await upstream.call_tool('act', {'revision': obs['revision'], 'primitive': 'toggle_on',
+                    'target': {'image_ref': 'crop-unknown', 'point': [.5, .5]}})
+                self.assertFalse(json.loads(invalid.content[0].text)['error']['action_step_used'])
                 moved = await server.call_tool('act', {'revision': obs['revision'], 'primitive': 'toggle_on',
-                                        'target': {'image_ref': old, 'point': [.5, .5]}})
+                    'target': {'image_ref': crop, 'point': [.25, .75]}})
+                resolved = moved.meta['resolved_camera_target']
+                self.assertEqual(resolved['image_ref'], old)
+                self.assertAlmostEqual(resolved['point'][0], .375, delta=.025)
+                self.assertAlmostEqual(resolved['point'][1], .625, delta=.025)
                 now = json.loads(moved.content[0].text)
                 self.assertGreater(now['observation']['revision'], obs['revision'])
                 self.assertIn('rolling_handoff', now)

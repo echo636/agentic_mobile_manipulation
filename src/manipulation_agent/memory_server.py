@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 from .agent.state_memory import StateMemory, STATE_MEMORY_LABEL_KEYS, state_memory_catalog
-from .agent.vista_harness import VisualMemoryStore, VistaNotes, vista_catalog
+from .agent.vista_harness import VisualMemoryStore, VistaNotes, camera_point, vista_catalog
 from .records import write_json
 
 
@@ -146,10 +146,30 @@ async def create_server(session, config):
                     return types.CallToolResult(content=[types.TextContent(type='text', text=json.dumps({
                         'ok': False, 'error': {'code': 'rolling_handoff_checkpoint', 'action_step_used': False},
                         'rolling_handoff': {'due': True}}))])
+                canonical_target = None
+                target = args.get('target')
+                if name == 'act' and memory.gallery and isinstance(target, dict):
+                    ref = target.get('image_ref')
+                    if isinstance(ref, str) and ref.startswith('crop-'):
+                        geometry = memory.gallery.crops.get(ref)
+                        try:
+                            if geometry is None:
+                                raise ValueError('Use a crop from the current observation or its current camera view.')
+                            canonical_target = {**target, 'image_ref': geometry['source'],
+                                                'point': camera_point(target.get('point'), geometry)}
+                        except ValueError as exc:
+                            return types.CallToolResult(isError=True, content=[types.TextContent(
+                                type='text', text=json.dumps({'ok': False, 'error': {
+                                    'code': 'invalid_crop_target', 'message': str(exc), 'action_step_used': False}}))])
+                        args = {**args, 'target': canonical_target}
                 forwarded = args
                 if name == 'act' and memory.ledger:
                     forwarded = {k: v for k, v in args.items() if k not in STATE_MEMORY_LABEL_KEYS}
                 result = await session.call_tool(name, forwarded)
+                if canonical_target is not None:
+                    # Outer DAG reviewers match selections to the original camera frames.
+                    result = result.model_copy(update={'meta': {**(result.meta or {}),
+                                                                'resolved_camera_target': canonical_target}})
                 if name not in ('initialize', 'act', 'look') or result.isError or not result.content:
                     return result
                 first, *parts = result.content
