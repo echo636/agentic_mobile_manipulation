@@ -82,6 +82,16 @@ ERROR_MESSAGES = {
     "invalid_transfer_destination":"The selected receiving object has no supported volume for loose material. Select the receiving vessel itself.",
     "material_dispenser_off":"The material dispenser is switched off. Enable it with toggle_on before dispensing.",
     "material_source_empty":"No transferable contents or ready dispenser were found. Pour moves loose objects and material; scoop moves material. Check the selected source and its contents.",
+    # Minecraft domain (executors/minecraft): fixed texts; each names the next useful call.
+    "mc_no_block_at_point":"No block was found at the selected point within about 20 blocks (sky, distant terrain, or a creature). Select a visible block face closer to you in the latest views.",
+    "mc_out_of_reach":"The selected block is outside reach (about 4 blocks). Use navigate_to on it first, then repeat this action on the returned views.",
+    "mc_no_route":"No walkable route to the selected point was found nearby (within about 24 blocks, steps of one block up and at most three down). Select a different visible point, or clear the way first.",
+    "mc_navigation_invalid_start":"The player is not standing on solid ground (for example swimming or falling), so no walk could be planned. Wait briefly or select a nearby floor point.",
+    "mc_not_broken":"Attack was held for 30 seconds of game time but the block did not break. A different tool in the selected hotbar slot may be needed, or the block cannot be broken.",
+    "mc_empty_hand":"The selected hotbar slot is empty. Use select on a hotbar slot that holds the item first.",
+    "mc_not_placed":"Nothing was placed: the selected item cannot be placed there or the space is occupied. Inspect the returned views and the hotbar.",
+    "mc_not_hotbar":"select needs a point on one of the nine hotbar slots at the bottom of a view.",
+    "mc_unsupported_primitive":"This primitive is not available in this world. Use one listed in the act tool.",
 }
 
 # Only fixed stages/messages cross the RGB boundary; exception text and private

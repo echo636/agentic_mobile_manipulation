@@ -23,7 +23,9 @@ def main():
     deadline=EpisodeDeadline.from_env()
     faulthandler.enable();faulthandler.register(signal.SIGUSR1,all_threads=False)
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--backend',choices=['mock','omnigibson'],default='omnigibson')
+    p.add_argument('--backend',choices=['mock','omnigibson','minecraft'],default='omnigibson')
+    p.add_argument('--minecraft-task',type=Path,help='Frozen Minecraft task JSON (backend minecraft; LiveCraft Python)')
+    p.add_argument('--minecraft-gpu',type=int,default=0,help='GPU index for the Minecraft EGL renderer')
     p.add_argument('--policy',choices=['serve','responses'],default='serve')
     p.add_argument('--task',default='turning_on_radio');p.add_argument('--instance',type=int,default=301)
     p.add_argument('--seed',type=int,default=0);p.add_argument('--output',type=Path,required=True)
@@ -90,6 +92,12 @@ def main():
         if a.instruction is not None and a.instruction!=public:
             p.error('Custom task instruction must equal its frozen public instruction/context')
         a.instruction=public
+    if a.backend=='minecraft':
+        if a.minecraft_task is None or a.custom_task or a.catalog_task:p.error('backend minecraft needs --minecraft-task only')
+        from .executors.minecraft.tasks import load_task, public_text
+        public=public_text(load_task(a.minecraft_task))
+        if a.instruction is not None and a.instruction!=public:p.error('Minecraft task instruction must equal its frozen public text')
+        a.instruction=public
     if a.instruction is None:
         catalog=json.loads((Path(__file__).parent/'tasks.json').read_text())
         a.instruction=catalog['tasks'].get(a.task,{}).get('instruction')
@@ -103,7 +111,9 @@ def main():
     config=vars(a).copy();config['output']=str(a.output.resolve());config['observation_mode']='rgb_only'
     config['custom_task']=str(a.custom_task.resolve()) if a.custom_task else None
     config['catalog_task']=str(a.catalog_task.resolve()) if a.catalog_task else None
-    config['validation_level']='cpu_rgb_contract_only' if a.backend=='mock' else 'rgb_simulator_requires_controller_image_evidence'
+    config['minecraft_task']=str(a.minecraft_task.resolve()) if a.minecraft_task else None
+    config['validation_level']=('cpu_rgb_contract_only' if a.backend=='mock' else 'rgb_game_client' if a.backend=='minecraft'
+                                else 'rgb_simulator_requires_controller_image_evidence')
     config['episode_deadline_unix']=deadline.unix
     config['execution_clock_path']=str(deadline.clock_path) if deadline.clock_path is not None else None
     recorder=Recorder(a.output,config);backend=None;harness=None
@@ -114,6 +124,9 @@ def main():
             from .executors.catalog_task import CatalogRGBBackend
             backend=CatalogRGBBackend(a.catalog_task,a.output,max_steps=a.max_sim_steps,
                                       inside_placement=a.inside_placement,record_video=a.record_video)
+        elif a.backend=='minecraft':
+            from .executors.minecraft.backend import MinecraftBackend
+            backend=MinecraftBackend(a.minecraft_task,a.output,gpu=a.minecraft_gpu)
         elif a.custom_task:
             if a.backend!='omnigibson':raise ValueError('Custom task trials require the real simulator')
             from .executors.custom_task import CustomTaskBackend

@@ -11,6 +11,14 @@ Inspect the returned images and feedback after each action. A failed action may 
 Use wait to let cooking or other timed processes progress. release and wait take target=null; leave unused optional arguments null.
 Before finishing, check the requested objects, quantities, locations and states. Call finish with achieved, blocked or aborted and a brief reason, then wait for closed=true.
 '''
+# Minecraft domain (tools/minecraft_domain.py): same contract and order as MINIMAL_PROMPT, game wording.
+MINECRAFT_MINIMAL_PROMPT = '''Complete the user's task in the Minecraft world using only the first-person screenshots, feedback and game action tools.
+Start with initialize({}) and inspect the front, back, left and right views. Targets can be selected from any current view without turning first.
+For act, use the current revision and target={image_ref: current image reference, point: [x,y]}. Coordinates run from 0 to 1, left to right and top to bottom. Select a visible part of the intended block or creature. Use navigate_to for travel and exploration.
+Inspect the returned images and feedback after each action. A failed action may still have changed something; reselect from the new images before trying again.
+Use wait to let timed processes progress. wait takes target=null; leave unused optional arguments null.
+Before finishing, check the requested items, quantities, locations and states. Call finish with achieved, blocked or aborted and a brief reason, then wait for closed=true.
+'''
 BASIC_SKILL_INSTRUCTION = '''
 After initialize, read visual-manipulation/SKILL.md through list_skills/read_skill. Read visual-exploration, pick-and-place and failure-recovery as needed, and visual-manipulation/references/material-actions.md before cutting or transferring material. Reread a resource only if it is no longer in context.
 '''
@@ -113,8 +121,11 @@ def inline_skill_guidance(goal_skill='hierarchical'):
 
 
 def system_prompt(profile='skills', *, goal_skill='hierarchical', require_tool_intent=False,
-                  autonomy=False, scheduling_mode='none', state_memory=False, planning_mode='off'):
+                  autonomy=False, scheduling_mode='none', state_memory=False, planning_mode='off', domain='robot'):
     if goal_skill not in {'hierarchical','tree','none'}: raise ValueError('Unknown goal skill mode')
+    if domain not in {'robot', 'minecraft'}: raise ValueError('Unknown tool domain')
+    if domain == 'minecraft' and (profile != 'minimal' or scheduling_mode != 'none' or planning_mode != 'off'):
+        raise ValueError('The minecraft domain has only the minimal profile so far (no game skills yet)')
     if scheduling_mode not in {'none', 'text', 'program'}: raise ValueError('Unknown scheduling mode')
     if planning_mode not in {'off', 'task_graph'}: raise ValueError('Unknown planning mode')
     if profile == 'skills_inline':
@@ -125,7 +136,8 @@ def system_prompt(profile='skills', *, goal_skill='hierarchical', require_tool_i
             prompt += _replace_once(GOAL_SKILL_INSTRUCTION, *INLINE_GOAL_REWRITE)
         prompt += inline_skill_guidance(goal_skill)
     else:
-        prompt = {'minimal':MINIMAL_PROMPT,'basic-skills':BASIC_SKILLS_PROMPT,'goal-tree':GOAL_TREE_PROMPT,
+        prompt = {'minimal':MINECRAFT_MINIMAL_PROMPT if domain == 'minecraft' else MINIMAL_PROMPT,
+                  'basic-skills':BASIC_SKILLS_PROMPT,'goal-tree':GOAL_TREE_PROMPT,
                   'skills':SKILLS_BASE_PROMPT + (GOAL_SKILL_INSTRUCTION if goal_skill=='hierarchical' else ''),
                   'workflow':WORKFLOW_PROMPT}[profile]
     if scheduling_mode == 'text':

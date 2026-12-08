@@ -35,13 +35,16 @@ for _name, _metadata in _METADATA.items():
     if _name in REGISTRY:
         REGISTRY[_name] = replace(REGISTRY[_name], metadata=_metadata)
 
-def tool_specs(profile='skills', *, require_intent=False, scheduling_mode='none', planning_mode='off'):
+def tool_specs(profile='skills', *, require_intent=False, scheduling_mode='none', planning_mode='off', domain='robot'):
     if profile not in {*PROFILE_TOOLS, 'workflow'}:
         raise ValueError('Unknown agent profile')
     if scheduling_mode not in {'none', 'text', 'program'}:
         raise ValueError('Unknown scheduling mode')
     if planning_mode not in {'off', 'task_graph'}:
         raise ValueError('Unknown planning mode')
+    if domain not in {'robot', 'minecraft'}:
+        raise ValueError('Unknown tool domain')
+    from .minecraft_domain import OVERRIDES as MINECRAFT_OVERRIDES
     allowed = PROFILE_TOOLS.get(profile)
     if allowed is not None and scheduling_mode == 'program':
         allowed = allowed | {'schedule_plan'}
@@ -57,6 +60,9 @@ def tool_specs(profile='skills', *, require_intent=False, scheduling_mode='none'
         schema = deepcopy(t.schema)
         metadata = {'profile': profile, **t.metadata.as_dict()}
         description = t.description
+        if domain == 'minecraft' and t.name in MINECRAFT_OVERRIDES:
+            description, schema = MINECRAFT_OVERRIDES[t.name][0], deepcopy(MINECRAFT_OVERRIDES[t.name][1])
+            metadata['domain'] = domain
         if profile == 'goal-tree' and t.name == 'task_notes':
             schema['properties']['operation']['enum'] = ['read', 'write', 'update']
             description = ('Store the model-authored goal tree and progress. read returns notes and recent public action receipts; '

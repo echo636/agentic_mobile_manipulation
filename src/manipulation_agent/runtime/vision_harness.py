@@ -107,9 +107,10 @@ class VisionHarness:
         self.closure=EpisodeClosure(recorder.output)
         self.profile = profile
         self.surround = SurroundJobs(self)
+        self.tool_domain = getattr(backend, 'tool_domain', 'robot')
         self.catalog = {t['name']: t for t in tool_specs(
             profile, require_intent=require_tool_intent,
-            scheduling_mode=scheduling_mode, planning_mode=planning_mode)}
+            scheduling_mode=scheduling_mode, planning_mode=planning_mode, domain=self.tool_domain)}
         self.cache,self.evidence={},{}
         self.place_return=bool(place_return)
         self.skills = None
@@ -333,7 +334,10 @@ class VisionHarness:
             # Compatibility for archived callers; model schema explicitly carries
             # nullable action options. Original input remains in the event ledger.
             if name=='act' and isinstance(arguments,dict):
-                arguments={'placement_yaw_degrees':None,'placement_roll_degrees':None,'wait_seconds':None,**arguments}
+                # Only options the enabled act schema has (the minecraft domain has no placement options).
+                options=self.catalog['act']['inputSchema']['properties'] if 'act' in self.catalog else {}
+                arguments={**{k:None for k in ('placement_yaw_degrees','placement_roll_degrees','wait_seconds')
+                              if k in options},**arguments}
             validate(arguments,self.catalog[name]['inputSchema'])
             if name!='finish': self.deadline.check()
             if name!='finish' and (
@@ -585,6 +589,10 @@ class VisionHarness:
                 'needs_closer_approach':'The selected surface is still outside immediate reach. Local manipulation may approach within its bounded range; a distant target needs a closer general approach.',
             }
             if handoff in handoffs:effect.update(manipulation_handoff=handoff,message=handoffs[handoff])
+        public=details.get('public_effect')
+        if isinstance(public,dict):
+            # Executor-composed, name-free facts of this action (minecraft domain), applied last.
+            effect.update(public)
         return {'effect':effect,
                 'observation':self.snapshot,'actions_used':self.actions,**extras}
 

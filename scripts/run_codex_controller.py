@@ -266,6 +266,8 @@ def main(argv=None, *, allow_client=False):
     p.add_argument('--isolate-client-storage', action='store_true',
                    help='Use per-run native sessions and logs without changing HOME, CODEX_HOME or authentication')
     p.add_argument('--agent-profile', choices=['minimal','basic-skills','goal-tree','skills','skills_inline','workflow'], default='skills')
+    p.add_argument('--tool-domain', choices=['robot','minecraft'], default='robot',
+                   help='Benchmark interface: robot (default) or minecraft (LiveCraft backend; minimal profile only)')
     p.add_argument('--goal-skill',choices=['hierarchical','tree','none'],default='hierarchical')
     p.add_argument('--scheduling-mode', choices=['none','text','program'], default='none',
                    help='Harness option: strategy supplementation mode (default none)')
@@ -350,10 +352,10 @@ def main(argv=None, *, allow_client=False):
                                  autonomy=args.autonomy_instruction == 'on',
                                  scheduling_mode=args.scheduling_mode,
                                  state_memory=args.state_memory == 'on',
-                                 planning_mode=args.planning_mode)
+                                 planning_mode=args.planning_mode, domain=args.tool_domain)
     catalog = tool_specs(args.agent_profile, require_intent=args.require_tool_intent,
                          scheduling_mode=args.scheduling_mode,
-                         planning_mode=args.planning_mode)
+                         planning_mode=args.planning_mode, domain=args.tool_domain)
     raw_mcp_args = json.loads(args.mcp_args_json)
     if isinstance(raw_mcp_args, list) and (
         'manipulation_agent.mcp_server' in raw_mcp_args
