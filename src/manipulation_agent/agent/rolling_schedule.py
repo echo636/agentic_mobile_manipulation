@@ -9,19 +9,22 @@ from ..runtime.elapsed_clock import elapsed_seconds
 from .advisor_ordering import COST_MODEL, NONNEGATIVE, SECONDS, STRING, array, label, obj, simulate_orders
 from .schedule_times import bounds
 
-GUIDANCE = """After initialize, call solve_schedule using the current revision and version 0, or resume the schedule returned by initialize. Give one work row per remaining milestone: id, entry zone, and active_s (seconds of robot work; null if unknown). Use after for a required completed result. Put a parent also in after_active when only starting it is required. Use passive_s for unattended time; resource names an occupied tool or site. Use a shared zone label only for places you can identify. Put travel between zones in transfers. Costs can be seconds, {min_s,max_s}, or null. In evidence state the observation or assumption behind the update.
+GUIDANCE = """After initialize, call solve_schedule using the current revision and version 0, or resume the schedule returned by initialize. Give one work row per remaining milestone with its id and entry zone. Estimate active_s in robot seconds from the actions and movement within that milestone. Start with a rounded estimate or a plausible {min_s,max_s} range, even before measuring. Estimate travel between milestones separately using default_transfer_s or directional transfers. Use null only when even a rough estimate has no basis. In evidence distinguish estimates from measured times.
+Use after for a required completed result. Put a parent also in after_active when only starting it is required. Use passive_s for unattended time and resource for an occupied tool or site. A timing estimate helps decide when to check progress; confirm completion from observations. Use a shared zone label only for places you can identify.
 Use next_work or order to choose work. If ranking is unresolved, choose among first_choices from the current view. Use robot tools for the steps within that milestone.
-Keep the work graph current as you go. When a public observation confirms a milestone, call solve_schedule with its id in finished before starting the next one. When a process starts, report it in running. If work is blocked, you switch objectives, or a new observation changes the order, call solve_schedule from your current zone and describe the change in evidence. You can re-solve at any of these points. Use the latest observation revision and saved schedule version; work=[] keeps all work rows. Send revised rows only when the work or dependencies change. Leave uncertain outcomes pending."""
+Keep the work graph current as you go. When a public observation confirms a milestone, call solve_schedule with its id in finished before starting the next one. When a process starts, report it in running. If work is blocked, you switch objectives, or a new observation changes the order, call solve_schedule from your current zone and describe the change in evidence. Use elapsed robot time from comparable actions or trips to refine estimates at the next update. Use the latest observation revision and saved schedule version; work=[] keeps all work rows. Send revised rows when their work, dependencies or timing change. Leave uncertain outcomes pending."""
 
 
-work_fields = {**COST_MODEL['properties']['work']['items']['properties'], 'after': array(STRING),
+work_fields = {**COST_MODEL['properties']['work']['items']['properties'],
+               'active_s': {**SECONDS, 'description': 'Estimated robot seconds for work within this milestone. Use a rounded value or a plausible range.'},
+               'after': array(STRING),
                'conditions': array(obj(name=STRING, value=STRING))}
 TOOL = dict(name='solve_schedule', description=(
     'Order your remaining work on the local CPU. This call uses no advisor or robot action. '
-    'Supply the current zone and evidence. Give one row per work item initially. '
+    'Supply the current zone, a timing basis, and one row per work item initially. '
     'To record progress, send finished or running with work=[] to keep the existing rows. '
     'A missing exit means the entry zone; omitted dependencies are empty, passive time is zero '
-    'and resource is unrestricted. Unknown transfer times default to null.'),
+    'and resource is unrestricted. Estimate inter-zone travel with default_transfer_s or transfers.'),
     inputSchema=dict(type='object', additionalProperties=False,
         properties={**COST_MODEL['properties'], 'version': NONNEGATIVE, 'revision': NONNEGATIVE,
                     'facts': array(obj(name=STRING, value=STRING)), 'finished': array(STRING), 'withdraw': array(STRING),
