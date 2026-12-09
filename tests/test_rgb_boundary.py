@@ -140,6 +140,18 @@ class RGBBoundary(unittest.TestCase):
             else:
                 self.assertNotIn('stage', result['error'])
             self.assertNotIn('PRIVATE_', json.dumps(result))
+    def test_switch_state_readback_is_scoped_to_the_selected_action(self):
+        for primitive in ('toggle_on', 'toggle_off'):
+            for reported, expected in ((primitive, 'switch_state_after_step'), ('look', 'executor_operation_only')):
+                self.backend.execute_visual = lambda *args, **kwargs: {
+                    'primitive': reported, 'postcondition': 'official_state_and_containment_after_step',
+                    'private_grounding': 'PRIVATE_SWITCH',
+                }
+                result = self.act(primitive)
+                self.assertIs(result['ok'], True)
+                self.assertEqual(result['effect']['verification'], expected)
+                self.assertNotIn('PRIVATE_SWITCH', str(result))
+
     def test_cut_reports_actual_transformation_without_private_identity(self):
         for transition, count, expected in (
                 ('SlicingRule',2,{'result':'sliced','pieces_created':2}),

@@ -9,7 +9,7 @@ from ..contracts import Budget, SkillError, validate
 from .deadline import DEADLINE_STEP_SENTINEL, FINISH_GRACE_SECONDS, EpisodeDeadline
 from .elapsed_clock import elapsed_seconds
 from .harness import Harness as LegacyPlanHelpers
-from ..observations.boundary import ATTACHMENT_SUCCESS, public_observation, public_execution_error
+from ..observations.boundary import ATTACHMENT_SUCCESS, SWITCH_SUCCESS, public_observation, public_execution_error
 from ..records import write_json
 from ..agent.skill_runtime import SkillLibrary
 from ..tools import REGISTRY, tool_specs
@@ -301,6 +301,9 @@ class VisionHarness:
             if not self.deadline.expired and not self.deadline.stop_requested: self.refresh()
         if error: return {'ok':False,'error':error,'observation':self.snapshot,'actions_used':self.actions}
         effect={'primitive':primitive,'status':'completed','verification':'executor_operation_only'}
+        if (primitive in SWITCH_SUCCESS and details.get('primitive') == primitive
+                and details.get('postcondition') == 'official_state_and_containment_after_step'):
+            effect.update(verification='switch_state_after_step', message=SWITCH_SUCCESS[primitive])
         if (primitive in {'attach', 'hang'} and details.get('primitive') == primitive
                 and details.get('postcondition') == 'AttachedTo.get_value_after_settling'):
             effect['verification'] = 'attachment_after_settling'
@@ -356,7 +359,8 @@ class VisionHarness:
             effect['local_adjustment']={'repositions':int(local['repositions']),
                 'primitive_attempts':int(local['primitive_attempts']),
                 'operation_committed':True,
-                'message':'Operation completed on the selected target. Inspect the returned RGB.'}
+                'message':(effect['message'] if effect['verification'] == 'switch_state_after_step'
+                           else 'Operation completed on the selected target. Inspect the returned RGB.')}
         if primitive=='navigate_to':
             # Only an action outcome crosses the RGB boundary, never private
             # coordinates, target distances, object identities or map geometry.

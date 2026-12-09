@@ -38,7 +38,8 @@ class MockRGBBackend:
         if self.fail_next:
             self.fail_next=False
             raise SkillError('execution_error','PRIVATE_OBJECT_NAME /World/secret REAL_STATE=true',changed=True)
-        if primitive=='toggle_on':self.on=True
+        if primitive in {'toggle_on', 'toggle_off'}:
+            self.on = primitive == 'toggle_on'
         return {'private_object':'PRIVATE_OBJECT_NAME','private_pose':[1,2,3]}
     def evaluate(self):return {'task_success':self.on,'official_task_success':False,'protocol':'mock_rgb_contract_only','official_submission_eligible':False}
     def provenance(self):return {'name':'mock_rgb','observation_mode':self.mode,'validation_level':'cpu_rgb_contract_only'}

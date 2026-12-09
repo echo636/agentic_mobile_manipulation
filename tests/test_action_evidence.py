@@ -163,7 +163,11 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
                 a,b=Feedback(mode),Feedback(mode)
                 for f in (a,b):
                     f.receive('initialize',{},packet(0, 'holding'))
-                x=a.receive('act',cmd(op,0),packet(1))
+                clean = packet(1)
+                # Hold the public verdict fixed while varying private data and the MCP envelope.
+                clean.content[0] = txt({**body(clean), 'ok': False, 'error': {
+                    'code': 'postcondition_error', 'stage': 'released_inside_payload_unconfirmed'}})
+                x=a.receive('act',cmd(op,0),clean)
                 y=b.receive('act',cmd(op,0),packet(1, poison=True))
                 self.assertEqual(x.model_dump(),y.model_dump(),(mode,op))
                 self.assertNotIn('PRIVATE',y.model_dump_json())

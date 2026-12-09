@@ -90,11 +90,14 @@ def public_result(name, args, raw, *, controller_feedback=False, previous_hand=N
         outcome, status, message = classify(primitive, raw, hand, previous_hand)
         wipe_reported = primitive == 'wipe' and status in {'completed', 'not_completed'}
         attachment_reported = primitive in {'attach', 'hang'} and status in {'completed', 'not_attached'}
-        if controller_feedback or status == 'not_executed' or wipe_reported or attachment_reported:
+        switch_action = primitive in {'toggle_on', 'toggle_off'}
+        if controller_feedback or status == 'not_executed' or wipe_reported or attachment_reported or switch_action:
             effect.update(status=status, message=message)
             if attachment_reported and outcome == 'success':
                 effect['verification'] = 'attachment_after_settling'
-            elif status in {'not_executed', 'not_attached'}:
+            elif switch_action and outcome == 'success':
+                effect['verification'] = raw['effect']['verification']
+            elif status in {'not_executed', 'not_attached'} or (switch_action and outcome == 'failed'):
                 effect['verification'] = 'manipulation_controller'
             receipt = {'ok': {'success': True, 'failed': False, 'unconfirmed': None}[outcome],
                        'effect': effect, 'hand': {'state': hand}}

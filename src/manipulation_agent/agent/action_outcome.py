@@ -1,6 +1,6 @@
 """Public primitive outcomes from navigation, actuator commands and gripper measurements."""
 
-from ..observations.boundary import ATTACHMENT_FAILURES, ATTACHMENT_SUCCESS, ERROR_MESSAGES, LOCAL_STANCE_MESSAGES, RELEASED_STAGES
+from ..observations.boundary import ATTACHMENT_FAILURES, ATTACHMENT_SUCCESS, ERROR_MESSAGES, LOCAL_STANCE_MESSAGES, RELEASED_STAGES, SWITCH_SUCCESS
 
 NAVIGATION = {
     'reached': ('success', 'Reached the selected destination.'),
@@ -100,9 +100,9 @@ def classify(primitive, raw, hand, previous_hand):
     command = raw.get('manipulation_command') or {}
     dispatched = (command.get('dispatched') if command.get('source') == 'manipulation_controller'
                   else None)
-    completed = (raw.get('ok') is True and motor.get('primitive') == primitive
-                 and motor.get('status') == 'completed'
-                 and motor.get('verification') == 'executor_operation_only')
+    motor_completed = (raw.get('ok') is True and motor.get('primitive') == primitive
+                      and motor.get('status') == 'completed')
+    completed = motor_completed and motor.get('verification') == 'executor_operation_only'
 
     if primitive in PLACEMENTS and raw.get('ok') is False:
         if error.get('stage') == 'released_rolled_back':
@@ -118,6 +118,15 @@ def classify(primitive, raw, hand, previous_hand):
                                and (selection_refused or precondition_refused)):
         return 'failed', 'not_executed', refusal_reason(primitive, error)
     problem = COMMAND_PROBLEMS.get(code)
+    if primitive in SWITCH_SUCCESS:
+        if motor_completed and motor.get('verification') == 'switch_state_after_step':
+            return 'success', 'completed', SWITCH_SUCCESS[primitive]
+        if completed:
+            return 'success', 'completed', ('Switch-on succeeded.' if primitive == 'toggle_on' else 'Switch-off succeeded.')
+        if raw.get('ok') is False:
+            if code == 'postcondition_error':
+                return 'failed', 'incomplete', 'The switch failed its post-action check.'
+            return 'failed', 'incomplete', problem or ERROR_MESSAGES.get(code) or 'Switch operation failed.'
     if primitive in {'attach', 'hang'}:
         if (raw.get('ok') is True and motor.get('primitive') == primitive
                 and motor.get('status') == 'completed' and motor.get('verification') == 'attachment_after_settling'):
@@ -153,10 +162,8 @@ def classify(primitive, raw, hand, previous_hand):
         return 'unconfirmed', 'command_completed', 'Opening command completed. Check the returned views for access.'
     if primitive == 'close' and completed:
         return 'unconfirmed', 'command_completed', 'Closing command completed. This command can shut several panels of the selected object together.'
-    if completed and primitive in {'attach', 'toggle_on', 'toggle_off'}:
-        message = {'attach': 'Attachment command completed.', 'toggle_on': 'Switch-on command completed.',
-                   'toggle_off': 'Switch-off command completed.'}
-        return 'unconfirmed', 'command_completed', message[primitive]
+    if completed and primitive == 'attach':
+        return 'unconfirmed', 'command_completed', 'Attachment command completed.'
     if primitive == 'grasp' and (dispatched is True or completed):
         if hand == 'empty':
             return 'failed', 'incomplete', 'The gripper is empty after the grasp.'

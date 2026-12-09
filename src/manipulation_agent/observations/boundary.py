@@ -98,6 +98,7 @@ RELEASED_STAGES = frozenset({
     'released_supported_payload_unconfirmed', 'released_inside_payload_unconfirmed',
 })
 
+SWITCH_SUCCESS = {'toggle_on': 'The selected switch is on.', 'toggle_off': 'The selected switch is off.'}
 ATTACHMENT_SUCCESS = 'The held item was released and is attached to the selected target.'
 ATTACHMENT_FAILURES = {
     ('execution_error', 'attachment_rejected_after_release'):

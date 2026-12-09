@@ -155,7 +155,7 @@ class PublicActionOutcomes(unittest.TestCase):
                 self.assertEqual(result['effect']['status'], 'not_attached')
                 self.assertNotIn('PRIVATE', str(result))
 
-    def test_motor_without_dispatch_distinguishes_switch_refusal_and_completion(self):
+    def test_switch_refusal_without_dispatch_is_reported_in_both_feedback_modes(self):
         args = cmd('toggle_on', 0)
         rejected = {'ok': False, 'error': {'code': 'pre_condition_error', 'stage': 'unsupported_object_action',
                                           'message': 'PRIVATE_DESK'}}
@@ -165,12 +165,40 @@ class PublicActionOutcomes(unittest.TestCase):
             self.assertEqual(failed['effect']['status'], 'not_executed')
             self.assertIn('does not support', failed['effect']['message'])
             self.assertNotIn('PRIVATE', str(failed))
-        completed = {'ok': True, 'effect': {'primitive': 'toggle_on', 'status': 'completed',
-                                           'verification': 'executor_operation_only'}}
-        receipt = public_result('act', args, completed, controller_feedback=True)
-        self.assertEqual(receipt['effect']['status'], 'command_completed')
-        self.assertEqual(receipt['effect']['message'], 'Switch-on command completed.')
-        self.assertIsNone(receipt['ok'])
+    def test_switch_result_follows_motor_completion_in_both_feedback_modes(self):
+        for primitive, state in [('toggle_on', 'on'), ('toggle_off', 'off')]:
+            args = cmd(primitive, 0)
+            effect = {'primitive': primitive, 'status': 'completed', 'verification': 'executor_operation_only'}
+            for feedback in (False, True):
+                def result(raw):
+                    return public_result('act', args, raw, controller_feedback=feedback)
+
+                done = result({'ok': True, 'effect': effect})
+                self.assertIs(done['ok'], True)
+                self.assertEqual(done['effect']['message'], f'Switch-{state} succeeded.')
+                self.assertEqual(done['effect']['verification'], 'executor_operation_only')
+                if feedback:
+                    self.assertEqual(done['outcome'], 'success')
+
+                checked = result({'ok': True, 'effect': {**effect, 'verification': 'switch_state_after_step'}})
+                self.assertIs(checked['ok'], True)
+                self.assertEqual(checked['effect']['message'], f'The selected switch is {state}.')
+                self.assertEqual(checked['effect']['verification'], 'switch_state_after_step')
+
+                for error in ('postcondition_error', 'out_of_reach', 'unknown_error'):
+                    failed = result({'ok': False, 'effect': effect, 'error': {'code': error, 'message': 'PRIVATE'}})
+                    self.assertIs(failed['ok'], False)
+                    self.assertNotIn('PRIVATE', str(failed))
+                    self.assertNotEqual(failed['effect']['verification'], 'inspect_returned_rgb')
+                    if error == 'postcondition_error':
+                        self.assertIn('failed its post-action check', failed['effect']['message'])
+                    if feedback:
+                        self.assertEqual(failed['outcome'], 'failed')
+
+                started = {'source': 'manipulation_controller', 'dispatched': True}
+                for incomplete in ({}, {**effect, 'status': 'started'}, {**effect, 'primitive': 'look'}):
+                    self.assertIsNone(result({'ok': True, 'effect': incomplete,
+                                              'manipulation_command': started})['ok'])
 
     def test_empty_hand_refusal_corrects_the_episode_memory_without_a_sensor(self):
         from manipulation_agent.memory_server import EpisodeMemory
