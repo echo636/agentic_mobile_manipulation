@@ -33,7 +33,8 @@ class EpisodeMemory:
         if config.get('actor_solver'):
             from .agent.rolling_schedule import ScheduleLedger
             self.schedule = ScheduleLedger(self.root)
-        self.notes = VistaNotes(self.root / 'notes.json') if config['notes'] else None
+        self.notes = (VistaNotes(self.root / 'notes.json', scene_only=bool(config.get('actor_solver') or config.get('dag_progress')))
+                      if config['notes'] else None)
         self.ledger = None
         if config['state_memory']:
             path = self.root / 'state.json'

@@ -172,13 +172,13 @@ def vista_catalog(catalog: list[dict[str, Any]], *, visual_memory: bool = False,
         if progress_tool:
             read['description'] = 'Read saved scene observations, object identities and photo references (0 robot steps).'
             update['description'] = (
-                'Save scene observations and photo references in scene_map or working (0 robot steps). '
-                'Each supplied string replaces that note. Omit a note to keep it. '
+                'Replace the optional scene_map note with observed landmarks, objects and photo references (0 robot steps). '
                 f'Record confirmed milestone progress with {progress_tool}.'
             )
-            update['inputSchema']['properties']['working']['description'] = (
-                'Observations and photo references relevant to the current work.'
-            )
+            schema = update['inputSchema']
+            del schema['properties']['working']
+            schema['properties']['scene_map']['type'] = 'string'
+            schema['required'] = ['scene_map']
         extras.extend([read, update])
     if not extras:
         return catalog
@@ -217,8 +217,8 @@ def vista_instructions(*, visual_memory: bool = False, notes: bool = False,
         )
     if notes and solver_progress:
         parts.append(
-            'Save milestone progress with solve_schedule. Use notes for scene landmarks, object identities '
-            'and photo references. Checking off an item in notes leaves the schedule unchanged.'
+            'Save milestone progress with solve_schedule. Optionally bookmark observed landmarks, '
+            'objects and photos in scene_map.'
         )
     elif notes and dag_progress:
         parts.append(
@@ -779,9 +779,10 @@ class VisualMemoryStore:
 class VistaNotes:
     """Persistent dual free-form Markdown notes (`scene_map` + `working`), analogous to GUIDE.md + WORKING.md."""
 
-    def __init__(self, state_path: Path | str | None = None) -> None:
+    def __init__(self, state_path: Path | str | None = None, *, scene_only: bool = False) -> None:
         self.state_path = Path(state_path) if state_path else None
         self.scene_map: str = ''
+        self.scene_only = scene_only
         self.working: str = ''
         self.updated_at_step: int = 0
         self.updates_count: int = 0
@@ -794,7 +795,8 @@ class VistaNotes:
             data = json.loads(self.state_path.read_text(encoding='utf-8'))
             if isinstance(data, dict):
                 self.scene_map = str(data.get('scene_map') or '')[:NOTE_MAX_CHARS]
-                self.working = str(data.get('working') or '')[:NOTE_MAX_CHARS]
+                if not self.scene_only:
+                    self.working = str(data.get('working') or '')[:NOTE_MAX_CHARS]
                 self.updated_at_step = int(data.get('updated_at_step') or 0)
                 self.updates_count = int(data.get('updates_count') or 0)
         except Exception:
@@ -810,7 +812,7 @@ class VistaNotes:
                 json.dumps(
                     {
                         'scene_map': self.scene_map,
-                        'working': self.working,
+                        **({} if self.scene_only else {'working': self.working}),
                         'updated_at_step': self.updated_at_step,
                         'updates_count': self.updates_count,
                     },
@@ -826,11 +828,14 @@ class VistaNotes:
         return {
             'ok': True,
             'scene_map': self.scene_map,
-            'working': self.working,
+            **({} if self.scene_only else {'working': self.working}),
             'updated_at_step': self.updated_at_step,
         }
 
     def update(self, *, scene_map: Any = None, working: Any = None, step: int = 0) -> dict[str, Any]:
+        if self.scene_only and (working is not None or not isinstance(scene_map, str)):
+            return {'ok': False, 'error': {'code': 'invalid_arguments', 'action_step_used': False,
+                    'world_may_have_changed': False, 'message': 'Pass a scene_map string to update_notes.'}}
         changed: list[str] = []
         if scene_map is not None:
             if not isinstance(scene_map, str):
@@ -875,7 +880,7 @@ class VistaNotes:
             'ok': True,
             'updated': changed,
             'scene_map_chars': len(self.scene_map),
-            'working_chars': len(self.working),
+            **({} if self.scene_only else {'working_chars': len(self.working)}),
             'updated_at_step': self.updated_at_step,
         }
 

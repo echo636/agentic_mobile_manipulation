@@ -78,8 +78,33 @@ class TestVistaHarnessUnit(unittest.TestCase):
                 if progress:
                     self.assertNotIn('checklist', notes_help)
                     self.assertIn(progress, tools['update_notes']['description'])
+                    schema = tools['update_notes']['inputSchema']
+                    self.assertEqual(set(schema['properties']), {'scene_map'})
+                    self.assertEqual(schema['required'], ['scene_map'])
                 else:
                     self.assertIn('checklist', notes_help)
+                    self.assertIn('working', tools['update_notes']['inputSchema']['properties'])
+
+    def test_planned_notes_hide_legacy_checklist_on_resume(self):
+        from manipulation_agent.memory_server import EpisodeMemory
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'notes.json'
+            VistaNotes(path).update(scene_map='landmark', working='old list')
+            config = dict(directory=folder, notes=True, visual_history=False, state_memory=False,
+                          rolling_steps=60, rolling_images=240)
+            for mode in ('actor_solver', 'dag_progress'):
+                with self.subTest(mode=mode):
+                    memory = EpisodeMemory({**config, mode: True})
+                    body = {}
+                    memory.record('initialize', {}, body, [])
+                    self.assertEqual(body['notes']['scene_map'], 'landmark')
+                    self.assertNotIn('working', body['notes'])
+                    self.assertNotIn('old list', memory.notes.handoff_block())
+            self.assertFalse(memory.notes.update(working='late write')['ok'])
+            receipt = memory.notes.update(scene_map='new landmark')
+            self.assertNotIn('working_chars', receipt)
+            self.assertNotIn('working', json.loads(path.read_text()))
+            self.assertEqual(EpisodeMemory({**config, 'dag_progress': True}).notes.read()['scene_map'], 'new landmark')
 
     def test_normalize_region_clamps_swaps_and_expands_tiny_boxes(self):
         self.assertEqual(normalize_region(None), [0.0, 0.0, 1.0, 1.0])

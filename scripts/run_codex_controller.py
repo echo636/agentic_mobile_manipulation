@@ -772,7 +772,7 @@ def main(argv=None, *, allow_client=False):
                               'First call initialize to read the current RGB; '
                               'initialize does not reset or advance the scene. Then continue from that observation.')
         if roll_due:
-            resume_work = ('Compare the returned schedule with your observations and notes. If it is behind, '
+            resume_work = ('Compare the returned schedule with what you observe. If it is behind, '
                            'call solve_schedule with the missing progress before resuming work.'
                            if args.actor_solver else 'Use any saved notes and DAG to continue.')
             prompt = ('Continue the same robot task in the existing simulator. Initialize for current views and '
