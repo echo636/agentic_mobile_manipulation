@@ -301,6 +301,8 @@ TASK = {'task_id': 'fixture_logs', 'public_instruction': 'Collect one log.',
 
 class HarnessCase(unittest.TestCase):
     """Real VisionHarness (minimal profile) over MinecraftBackend on the fake session; helpers only."""
+    HARNESS_OPTIONS = {}
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -311,7 +313,7 @@ class HarnessCase(unittest.TestCase):
         self.backend = MinecraftBackend(root / 'task.json', self.output, session_factory=FakeSession)
         self.backend.deadline = EpisodeDeadline()
         self.h = VisionHarness(self.backend, recorder, Budget(wall_seconds=None),
-                               profile='minimal', agent_step_limit=50)
+                               profile='minimal', agent_step_limit=50, **self.HARNESS_OPTIONS)
         self.h.start_standalone_clock()
         self.n = 0
 
@@ -502,6 +504,15 @@ class MinecraftInventoryOpsTests(HarnessCase):
         no_recipe = self.act('craft', None, item='cobblestone')
         self.assertEqual(no_recipe['error']['code'], 'mc_no_recipe')
 
+    def test_click_on_a_station_top_approaches_it(self):
+        top = self.point_of((self.TABLE[0] + 0.5, self.TABLE[1] + 1.0, self.TABLE[2] + 0.5), 'front')
+        nav = self.act('navigate_to', top)
+        self.assertTrue(nav['ok'], nav)
+        self.assertIn(nav['effect']['navigation_status'], ('approached', 'already_at_closest_approach'))  # not onto it
+        row = [json.loads(l) for l in (self.backend.output / 'navigation_plans.jsonl').read_text().splitlines()][-1]
+        self.assertEqual(row['face'], 'up')
+        self.assertNotEqual(row['end'][1], self.TABLE[1] + 1)
+
     def test_furnace_smelts_in_game_time(self):
         self.give('minecraft:raw_iron', 2)
         self.give('minecraft:coal', 1)
@@ -579,6 +590,21 @@ class MinecraftInventoryOpsTests(HarnessCase):
         self.assertFalse(self.backend.session.gui_open)
         refused = self.act('inventory', self.front_point())
         self.assertEqual(refused['error']['code'], 'invalid_target')
+
+
+class MinecraftArgumentToleranceTests(HarnessCase):
+    """Client argument tolerance (every ladder arm) fills only the minecraft schemas' own nullable keys."""
+    HARNESS_OPTIONS = {'argument_tolerance': True}
+
+    def test_full_act_arguments_pass(self):
+        result = self.act('wait', None, wait_seconds=1)
+        self.assertTrue(result['ok'], result)
+
+    def test_omitted_nullable_keys_are_filled(self):
+        result = self.h.call('act', {'primitive': 'inventory', 'target': None}, 'omit-1')
+        self.assertTrue(result['ok'], result)
+        look = self.h.call('act', {'primitive': 'look', 'yaw_degrees': 30}, 'omit-2')
+        self.assertTrue(look['ok'], look)
 
 
 if __name__ == '__main__':

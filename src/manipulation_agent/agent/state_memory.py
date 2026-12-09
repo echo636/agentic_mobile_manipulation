@@ -1566,8 +1566,12 @@ class StateMemory:
         steps_remaining: int | None = None,
         planning_mode: str = 'off',
         progress_note: str | None = None,
+        memory_digest: bool = True,
     ) -> str:
-        """Build a compact lossless continuation prompt for rolling session handoffs."""
+        """Build a compact lossless continuation prompt for rolling session handoffs.
+
+        memory_digest=False leaves out the StateMemory line (minecraft domain without --state-memory: its hand and
+        enclosure ledger reads robot receipts only, so the line would show a constant empty hand)."""
         lines = [
             f'=== ROLLING SESSION HANDOFF (Segment #{segment_index} — Same Live Episode) ===',
             'Prior historical RGB frames were dropped to prevent context bloat and single-session image limits.',
@@ -1576,7 +1580,8 @@ class StateMemory:
         if steps_remaining is not None:
             lines.append(f'Remaining step budget: {steps_remaining} act/look steps.')
         lines.append('')
-        lines.append(self.render_memory_summary(max_chars=750))
+        if memory_digest:
+            lines.append(self.render_memory_summary(max_chars=750))
 
         closed_map = self.verified_closed_containers()
         if closed_map:

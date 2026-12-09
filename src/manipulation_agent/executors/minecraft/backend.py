@@ -9,7 +9,8 @@ current pitch), each one game tick apart. Only pixels reach the model; HUD/F3/in
 Actions (target = a pixel {image_ref, point} of the latest observation):
   navigate_to  turn the crosshair onto the pixel (as a player moves the mouse); the game's own crosshair ray picks the
                block (F3 "Targeted Block", up to 20 blocks). Clicking the top of a floor block walks onto it; any other
-               face walks to the nearest stance within reach. The walk is planned with A* on the executor-private
+               face, and any face of a block used through a screen (crafting table, furnace, chest ...), walks to the
+               nearest stance within reach. The walk is planned with A* on the executor-private
                block grid, the player is moved to its end and the world advances by the walking time of the path.
   mine         hold attack on the block under the pixel until it breaks (game hardness and held tool decide the
                time); its drops near the block are collected (simplified pickup).
@@ -57,6 +58,12 @@ COUNT_PRIMITIVES = ('craft', 'put', 'put_fuel', 'take')
 # Capture order turns right in 90-degree steps and ends facing front again (Minecraft: +yaw turns right).
 CAPTURE = (('right', 90.0), ('back', 90.0), ('left', 90.0), ('front', 90.0))
 VIEW_OFFSET = {'front': 0.0, 'right': 90.0, 'back': 180.0, 'left': -90.0}
+# Blocks a player uses through a screen rather than stands on: a click on their top approaches them like any other
+# face (2026-12-09 workshop reference run: a click on a crafting table's top walked onto the table, which then sat
+# under the player's feet and out of every view).
+STATION_BLOCKS = ('crafting_table', 'furnace', 'smoker', 'chest', 'barrel', 'shulker_box', 'anvil', 'smithing_table',
+                  'stonecutter', 'loom', 'cartography_table', 'grindstone', 'enchanting_table', 'brewing_stand',
+                  'hopper', 'lectern', 'fletching_table', 'dispenser', 'dropper')
 STANCE_REACH = 3.5          # eye to block centre for a navigate_to stance (survival interaction range is 4.5)
 GRID = {'radius': 24, 'down': 8, 'up': 8}
 MINE_CHUNK_TICKS = 5
@@ -284,7 +291,8 @@ class MinecraftBackend:
         if start is None:
             raise SkillError('mc_navigation_invalid_start', 'player is not on a standable cell')
         centre = (bx + 0.5, by + 0.5, bz + 0.5)
-        if block.get('face') == 'up' and grid.standable(bx, by + 1, bz):
+        station = any(word in str(block.get('id', '')) for word in STATION_BLOCKS)
+        if block.get('face') == 'up' and not station and grid.standable(bx, by + 1, bz):
             goals, status = [(bx, by + 1, bz)], 'reached'
         else:
             goals, status = grid.stances_near(centre, STANCE_REACH), 'approached'

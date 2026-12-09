@@ -289,8 +289,16 @@ class VisionHarness:
         a missing `revision` (the latest one; image_ref still guards stale images).
         The original request stays in the event ledger.
         """
-        from ..tools.tolerance import tolerate_arguments
-        new_name, out, notes = tolerate_arguments(name, arguments, self.revision)
+        from ..tools.tolerance import ROBOT_ACT_FILL, tolerate_arguments
+        fill = {}
+        if self.tool_domain != 'robot':     # the robot domain keeps the historical fill set unchanged
+            for tool in ('act', 'look'):
+                schema = (self.catalog.get(tool) or {}).get('inputSchema') or {}
+                props = schema.get('properties') or {}
+                fill[tool] = tuple(k for k in schema.get('required') or () if k not in ('primitive', 'target',
+                                   'revision', 'yaw_degrees') and 'null' in (props.get(k) or {}).get('type', ()))
+        new_name, out, notes = tolerate_arguments(name, arguments, self.revision,
+                                                  act_fill=fill.get('act', ROBOT_ACT_FILL), look_fill=fill.get('look', ()))
         if notes:
             self.recorder.event('arguments_normalized', {'request_id': request_id, 'tool': name,
                                                          'routed_tool': new_name, 'notes': notes})

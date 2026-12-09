@@ -124,7 +124,9 @@ def system_prompt(profile='skills', *, goal_skill='hierarchical', require_tool_i
                   autonomy=False, scheduling_mode='none', state_memory=False, planning_mode='off', domain='robot'):
     if goal_skill not in {'hierarchical','tree','none'}: raise ValueError('Unknown goal skill mode')
     if domain not in {'robot', 'minecraft'}: raise ValueError('Unknown tool domain')
-    if domain == 'minecraft' and (profile != 'minimal' or scheduling_mode != 'none' or planning_mode != 'off'):
+    # Minecraft: no game skill documents yet, so only the minimal profile; the domain-free harness additions
+    # (task-graph planner, memory switches, autonomy) are allowed on top of it (2026-12-09 ablation ladder).
+    if domain == 'minecraft' and (profile != 'minimal' or scheduling_mode != 'none'):
         raise ValueError('The minecraft domain has only the minimal profile so far (no game skills yet)')
     if scheduling_mode not in {'none', 'text', 'program'}: raise ValueError('Unknown scheduling mode')
     if planning_mode not in {'off', 'task_graph'}: raise ValueError('Unknown planning mode')
@@ -150,7 +152,8 @@ def system_prompt(profile='skills', *, goal_skill='hierarchical', require_tool_i
         prompt += (TASK_GRAPH_INLINE_INSTRUCTION if profile in {'minimal', 'skills_inline'}
                    else TASK_GRAPH_PLANNING_INSTRUCTION)
     if autonomy:
-        prompt += AUTONOMY_INSTRUCTION
+        prompt += (_replace_once(AUTONOMY_INSTRUCTION, 'pauses the robot', 'pauses the player')
+                   if domain == 'minecraft' else AUTONOMY_INSTRUCTION)
     if require_tool_intent:
         intent = TOOL_INTENT_PROMPT
         if profile == 'skills_inline':

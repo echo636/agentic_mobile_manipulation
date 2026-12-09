@@ -75,15 +75,24 @@ def unwrap(arguments):
     return value, notes
 
 
-def tolerate_arguments(name, arguments, latest_revision):
-    """Return (tool_name, arguments, notes). Unknown shapes pass through for normal validation."""
+ROBOT_ACT_FILL = ('placement_yaw_degrees', 'placement_roll_degrees', 'wait_seconds')
+
+
+def tolerate_arguments(name, arguments, latest_revision, *, act_fill=ROBOT_ACT_FILL, look_fill=()):
+    """Return (tool_name, arguments, notes). Unknown shapes pass through for normal validation.
+
+    act_fill / look_fill: nullable required keys of the enabled act / look schemas that an omitted value fills with
+    null (default: the robot act schema). The minecraft domain passes its own keys (2026-12-09 arm probe: the robot
+    placement keys made every minecraft act invalid)."""
     value, notes = unwrap(arguments)
     if not isinstance(value, dict):
         return name, arguments, []
     value = dict(value)
     if name == 'act' and value.get('primitive') == 'look':
-        look = {k: value[k] for k in ('yaw_degrees', 'revision') if k in value}
+        look = {k: value[k] for k in ('yaw_degrees', 'revision', *look_fill) if k in value}
         look.setdefault('yaw_degrees', 0)
+        for key in look_fill:
+            look.setdefault(key, None)
         value = look
         name = 'look'
         notes.append('routed_act_look_to_look')
@@ -94,7 +103,7 @@ def tolerate_arguments(name, arguments, latest_revision):
         value['revision'] = latest_revision
         notes.append('filled_latest_revision')
     if name == 'act':
-        for key in ('placement_yaw_degrees', 'placement_roll_degrees', 'wait_seconds'):
+        for key in act_fill:
             if key not in value:
                 value[key] = None
     return name, value, notes

@@ -267,7 +267,7 @@ def main(argv=None, *, allow_client=False):
                    help='Use per-run native sessions and logs without changing HOME, CODEX_HOME or authentication')
     p.add_argument('--agent-profile', choices=['minimal','basic-skills','goal-tree','skills','skills_inline','workflow'], default='skills')
     p.add_argument('--tool-domain', choices=['robot','minecraft'], default='robot',
-                   help='Benchmark interface: robot (default) or minecraft (LiveCraft backend; minimal profile only)')
+                   help='Benchmark interface: robot (default) or minecraft (LiveCraft backend; minimal profile + domain-free harness switches)')
     p.add_argument('--goal-skill',choices=['hierarchical','tree','none'],default='hierarchical')
     p.add_argument('--scheduling-mode', choices=['none','text','program'], default='none',
                    help='Harness option: strategy supplementation mode (default none)')
@@ -630,6 +630,7 @@ def main(argv=None, *, allow_client=False):
                 planning_mode=args.planning_mode,
                 progress_note=(last_agent_message(segment_events)
                                if args.handoff_progress_note == 'on' else None),
+                memory_digest=not (args.tool_domain == 'minecraft' and args.state_memory != 'on'),
             )
             vista_dir = args.output / 'vista_state'
             vista_extra = []
