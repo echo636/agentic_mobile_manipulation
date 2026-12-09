@@ -36,7 +36,17 @@ def replace_images(node):
     return node
 
 
-def prune_stale_images(payload, keep_latest_items=1):
+def rewrite_image_detail(node, detail):
+    if is_image(node):
+        return {**node, 'detail': detail}
+    if isinstance(node, dict):
+        return {key: rewrite_image_detail(value, detail) for key, value in node.items()}
+    if isinstance(node, list):
+        return [rewrite_image_detail(value, detail) for value in node]
+    return node
+
+
+def prune_stale_images(payload, keep_latest_items=1, *, force_image_detail=None):
     """Mutate the request copy; zero keeps all images for matched controls."""
     items = payload.get('input') if isinstance(payload, dict) else None
     stats = {'image_items': 0, 'kept_images': 0, 'dropped_images': 0}
@@ -51,5 +61,7 @@ def prune_stale_images(payload, keep_latest_items=1):
             items[index] = replace_images(items[index])
             stats['dropped_images'] += count
         else:
+            if force_image_detail:
+                items[index] = rewrite_image_detail(items[index], force_image_detail)
             stats['kept_images'] += count
     return stats

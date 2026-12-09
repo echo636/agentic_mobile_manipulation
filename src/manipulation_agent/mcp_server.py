@@ -63,6 +63,15 @@ from .agent.vista_harness import (
     vista_catalog,
     vista_instructions,
 )
+from .agent.thin_harness import (
+    ACT_BATCH_TOOL,
+    ViewDiffTracker,
+    batch_catalog,
+    batch_instructions,
+    compact_receipt,
+    fast_encode_image,
+    resolve_batch_step,
+)
 from .tools.zoom_select import ZOOM_LIMIT, ZOOM_TOOL, compose_region, two_step_catalog, zoom_image, zoom_to_full
 
 # v12b (--two-step-select only): correct call shapes quoted in rejection messages.
@@ -335,7 +344,9 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         stance_repeat_guard=False, stance_repeat_state=None, echo_full_frame=False,
                         two_step_select=False, place_names=False, place_return=False, place_travel=False, place_memory_state=None,
                         receipt_next_step_on=False, vista_visual_memory=False, vista_notes=False,
-                        vista_predict_observe=False, vista_state_dir=None):
+                        vista_predict_observe=False, vista_state_dir=None,
+                        thin_images=False, view_diff_dedup=False, compact_receipts=False,
+                        action_batch=False, image_detail='original'):
     """Freeze the bridge catalog and register it without changing its schemas.
 
     SDK Tool/FuncMetadata support schemas from external catalogs. The permissive
@@ -445,6 +456,72 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
         if (planning_mode == 'task_graph' and not bridge_has_task_graph)
         else None
     )
+    view_diff = ViewDiffTracker() if view_diff_dedup else None
+    latest_obs_state = {'revision': None, 'views': {}}
+    act_schema_info = {
+        'act_props': ((next((s for s in catalog if s['name'] == 'act'), {}).get('inputSchema') or {}).get('properties') or {}),
+        'look_props': ((next((s for s in catalog if s['name'] == 'look'), {}).get('inputSchema') or {}).get('properties') or {}),
+    }
+
+    def _encode_inline(data: bytes, mime_type: str) -> tuple[bytes, str]:
+        if thin_images:
+            return fast_encode_image(data, mime_type, max_bytes=max_inline_image_bytes)
+        return encode_within_byte_limit(data, mime_type, max_inline_image_bytes)
+
+    def _img_meta() -> dict | None:
+        return None if image_detail == 'auto' else {'codex/imageDetail': image_detail}
+
+    def _update_latest_obs(res: dict) -> None:
+        obs = res.get('observation') if isinstance(res, dict) else None
+        if isinstance(obs, dict):
+            if isinstance(obs.get('revision'), int):
+                latest_obs_state['revision'] = obs['revision']
+            imgs = obs.get('images') or ()
+            if imgs:
+                latest_obs_state['views'] = {
+                    f['view']: f['image_ref'] for f in imgs
+                    if isinstance(f, dict) and isinstance(f.get('view'), str) and isinstance(f.get('image_ref'), str)
+                }
+
+    async def _attach_rgb_observation(result: dict, extra_blocks: list, *, force_front: bool = False) -> list:
+        nonlocal segment_images
+        observation = result.get('observation') if isinstance(result, dict) else None
+        unchanged: list[str] = []
+        image_blocks: list = []
+        if isinstance(observation, dict) and observation.get('observation_mode') == 'rgb_only':
+            frames = list(observation.get('images') or ())
+            raw_by_view: dict[str, bytes] = {}
+            frame_by_view: dict[str, dict] = {}
+            for frame in frames:
+                data = await asyncio.to_thread(fetch, url.rstrip('/') + '/image/' + quote(frame['image_ref'], safe=''))
+                if hashlib.sha256(data).hexdigest() != frame['sha256']:
+                    raise RuntimeError('RGB image content hash mismatch')
+                raw_by_view[frame['view']] = data
+                frame_by_view[frame['view']] = frame
+            if view_diff is not None:
+                force = {'front'} if force_front else None
+                changed_views, unchanged = view_diff.filter_changed(raw_by_view, force_views=force)
+            else:
+                changed_views = [f['view'] for f in frames]
+            meta = _img_meta()
+            for v in changed_views:
+                frame = frame_by_view[v]
+                out_data, out_mime = await asyncio.to_thread(_encode_inline, raw_by_view[v], frame['mime_type'])
+                label = (f'{frame["view"]}={frame["image_ref"]}' if compact_receipts
+                         else f'RGB view={frame["view"]}, image_ref={frame["image_ref"]}')
+                image_blocks.append(types.TextContent(type='text', text=label))
+                img_kwargs = {'type': 'image', 'data': base64.b64encode(out_data).decode(), 'mimeType': out_mime}
+                if meta is not None:
+                    img_kwargs['_meta'] = meta
+                image_blocks.append(types.ImageContent(**img_kwargs))
+        payload_out = compact_receipt(result, unchanged_views=unchanged or None) if compact_receipts else result
+        if not compact_receipts and unchanged and isinstance(payload_out, dict):
+            payload_out = {**payload_out, 'unchanged_views': unchanged}
+        content = [types.TextContent(type='text', text=json.dumps(without_wall_clock(payload_out), ensure_ascii=False))]
+        content.extend(extra_blocks)
+        content.extend(image_blocks)
+        segment_images += sum(1 for item in content if isinstance(item, types.ImageContent))
+        return content
 
     class BridgeArguments(ArgModelBase):
         model_config = ConfigDict(extra='allow')
@@ -544,6 +621,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     if any(k in forward_args for k in STATE_MEMORY_LABEL_KEYS):
                         forward_args = {k: v for k, v in forward_args.items() if k not in STATE_MEMORY_LABEL_KEYS}
                 result = await asyncio.to_thread(rpc, url, name, forward_args, str(uuid.uuid4()),timeout=rpc_timeout)
+                if isinstance(result, dict):
+                    _update_latest_obs(result)
                 try:
                     if two_step_select and name in ('initialize', 'act', 'look') and isinstance(result, dict):
                         images = (result.get('observation') or {}).get('images') or []
@@ -614,15 +693,15 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         if not handoff_due_emitted and _handoff_limit_hit(extra_images=obs_imgs):
                             handoff_due_emitted = True
                             result['rolling_handoff'] = _handoff_due_payload(segment_images + obs_imgs)
-                content = [types.TextContent(type='text', text=json.dumps(without_wall_clock(result), ensure_ascii=False))]
+                extra_blocks = []
                 adjustment = result.get('selection_adjustment') if isinstance(result, dict) else None
                 if (selection_assist and pre_source is not None and isinstance(adjustment, dict)
                         and adjustment.get('applied') and adjustment.get('image_ref') == target.get('image_ref')):
                     try:
                         echo, size = click_echo(pre_source, adjustment['adjusted_point'])
                         echo, echo_mime = encode_within_byte_limit(echo, 'image/jpeg', max_inline_image_bytes)
-                        content.append(types.TextContent(type='text', text=adjusted_caption(target['image_ref'], size)))
-                        content.append(types.ImageContent(
+                        extra_blocks.append(types.TextContent(type='text', text=adjusted_caption(target['image_ref'], size)))
+                        extra_blocks.append(types.ImageContent(
                             type='image', data=base64.b64encode(echo).decode(), mimeType=echo_mime,
                             _meta={'codex/imageDetail': 'original'}))
                     except Exception:
@@ -634,9 +713,9 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                             fetch, url.rstrip('/') + '/image/' + quote(where['image_ref'], safe=''))
                         echo, size = click_echo(after, where['point'])
                         echo, echo_mime = encode_within_byte_limit(echo, 'image/jpeg', max_inline_image_bytes)
-                        content.append(types.TextContent(type='text', text=result_caption(
+                        extra_blocks.append(types.TextContent(type='text', text=result_caption(
                             where['image_ref'], size, where.get('subject', 'item'))))
-                        content.append(types.ImageContent(
+                        extra_blocks.append(types.ImageContent(
                             type='image', data=base64.b64encode(echo).decode(), mimeType=echo_mime,
                             _meta={'codex/imageDetail': 'original'}))
                     except Exception:
@@ -646,16 +725,16 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         if echo_full_frame:
                             full, full_mime = encode_within_byte_limit(
                                 full_frame_marked([pre_source], target['point']), 'image/jpeg', max_inline_image_bytes)
-                            content.append(types.TextContent(type='text', text=full_frame_caption(
+                            extra_blocks.append(types.TextContent(type='text', text=full_frame_caption(
                                 'single', [target['image_ref']], target['point'])))
-                            content.append(types.ImageContent(
+                            extra_blocks.append(types.ImageContent(
                                 type='image', data=base64.b64encode(full).decode(), mimeType=full_mime,
                                 _meta={'codex/imageDetail': 'original'}))
                         echo, size = click_echo(pre_source, target['point'])
                         echo, echo_mime = encode_within_byte_limit(echo, 'image/jpeg', max_inline_image_bytes)
-                        content.append(types.TextContent(type='text', text=echo_caption(target['image_ref'], size)
+                        extra_blocks.append(types.TextContent(type='text', text=echo_caption(target['image_ref'], size)
                                                          + (CROP_ONLY_NOTE if echo_full_frame else '')))
-                        content.append(types.ImageContent(
+                        extra_blocks.append(types.ImageContent(
                             type='image', data=base64.b64encode(echo).decode(), mimeType=echo_mime,
                             _meta={'codex/imageDetail': 'original'}))
                     except Exception:
@@ -674,18 +753,18 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                                 full, full_mime = encode_within_byte_limit(
                                     full_frame_marked([pre_source, after], target['point']), 'image/jpeg',
                                     max_inline_image_bytes)
-                                content.append(types.TextContent(type='text', text=full_frame_caption(
+                                extra_blocks.append(types.TextContent(type='text', text=full_frame_caption(
                                     'pair', [target['image_ref'], same['image_ref']], target['point'])))
-                                content.append(types.ImageContent(
+                                extra_blocks.append(types.ImageContent(
                                     type='image', data=base64.b64encode(full).decode(), mimeType=full_mime,
                                     _meta={'codex/imageDetail': 'original'}))
                             for kind, data, size in look_again_images(
                                     pre_source, after, target['point'], close_already_shown=enable_click_echo):
                                 data, mime = encode_within_byte_limit(data, 'image/jpeg', max_inline_image_bytes)
-                                content.append(types.TextContent(type='text', text=look_again_caption(
+                                extra_blocks.append(types.TextContent(type='text', text=look_again_caption(
                                     kind, target['image_ref'], same['image_ref'], size)
                                     + (CROP_ONLY_NOTE if echo_full_frame else '')))
-                                content.append(types.ImageContent(
+                                extra_blocks.append(types.ImageContent(
                                     type='image', data=base64.b64encode(data).decode(), mimeType=mime,
                                     _meta={'codex/imageDetail': 'original'}))
                         except Exception:
@@ -703,34 +782,27 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                                 full, full_mime = encode_within_byte_limit(
                                     full_frame_marked([pre_source, after], target['point']), 'image/jpeg',
                                     max_inline_image_bytes)
-                                content.append(types.TextContent(type='text', text=full_frame_caption(
+                                extra_blocks.append(types.TextContent(type='text', text=full_frame_caption(
                                     'pair', [target['image_ref'], same['image_ref']], target['point'])))
-                                content.append(types.ImageContent(
+                                extra_blocks.append(types.ImageContent(
                                     type='image', data=base64.b64encode(full).decode(), mimeType=full_mime,
                                     _meta={'codex/imageDetail': 'original'}))
                             for kind, data, size in look_again_images(
                                     pre_source, after, target['point'], close_already_shown=False):
                                 data, mime = encode_within_byte_limit(data, 'image/jpeg', max_inline_image_bytes)
-                                content.append(types.TextContent(type='text', text=place_look_again_caption(
+                                extra_blocks.append(types.TextContent(type='text', text=place_look_again_caption(
                                     kind, target['image_ref'], same['image_ref'], size)
                                     + (CROP_ONLY_NOTE if echo_full_frame else '')))
-                                content.append(types.ImageContent(
+                                extra_blocks.append(types.ImageContent(
                                     type='image', data=base64.b64encode(data).decode(), mimeType=mime,
                                     _meta={'codex/imageDetail': 'original'}))
                         except Exception:
                             pass
-                if observation.get('observation_mode') == 'rgb_only':
-                    for frame in observation['images']:
-                        data = await asyncio.to_thread(fetch, url.rstrip('/') + '/image/' + quote(frame['image_ref'], safe=''))
-                        if hashlib.sha256(data).hexdigest() != frame['sha256']:
-                            raise RuntimeError('RGB image content hash mismatch')
-                        out_data, out_mime = encode_within_byte_limit(data, frame['mime_type'], max_inline_image_bytes)
-                        content.append(types.TextContent(type='text', text=f'RGB view={frame["view"]}, image_ref={frame["image_ref"]}'))
-                        content.append(types.ImageContent(
-                            type='image', data=base64.b64encode(out_data).decode(), mimeType=out_mime,
-                            _meta={'codex/imageDetail': 'original'}))
-                segment_images += sum(1 for item in content if isinstance(item, types.ImageContent))
-                return content
+                eff_now = result.get('effect') if isinstance(result, dict) and isinstance(result.get('effect'), dict) else {}
+                force_front = bool(eff_now.get('screen_opened')) or (
+                    name == 'act' and isinstance(arguments, dict) and arguments.get('primitive') == 'inventory'
+                )
+                return await _attach_rgb_observation(result, extra_blocks, force_front=force_front)
             # Finish must reach bridge.request_finish while an action is pending.
             # The bridge sets only stop intent here; simulator access and scoring
             # still happen serially on its owner thread, after action cancellation.
@@ -772,13 +844,137 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
     catalog = state_memory_catalog(catalog, enabled=state_memory)
     catalog = place_catalog(catalog, names=place_names, ret=place_return)
     catalog = vista_catalog(catalog, visual_memory=vista_visual_memory, notes=vista_notes)
+    catalog = batch_catalog(catalog, enabled=action_batch)
     registered = [Tool(
         fn=wrap(spec['name']), name=spec['name'], description=spec.get('description', ''),
         parameters=deepcopy(spec['inputSchema']), is_async=True,
         fn_metadata=FuncMetadata(arg_model=BridgeArguments),
         annotations=types.ToolAnnotations(**spec['annotations']) if spec.get('annotations') else None,
         meta=deepcopy(spec.get('_meta')),
-    ) for spec in catalog if spec['name'] != ZOOM_TOOL['name'] and spec['name'] not in VISTA_TOOL_NAMES]
+    ) for spec in catalog if spec['name'] != ZOOM_TOOL['name']
+        and spec['name'] not in VISTA_TOOL_NAMES
+        and spec['name'] != ACT_BATCH_TOOL['name']]
+    if action_batch:
+        async def invoke_act_batch(**arguments):
+            nonlocal segment_steps, handoff_due_emitted
+            async with lock:
+                if argument_tolerance:
+                    from .tools.tolerance import unwrap
+                    unwrapped, _ = unwrap(arguments)
+                    if isinstance(unwrapped, dict):
+                        arguments = unwrapped
+                if _handoff_limit_hit():
+                    checkpoint = {
+                        'ok': False,
+                        'error': {
+                            'code': 'rolling_handoff_checkpoint',
+                            'action_step_used': False,
+                            'world_may_have_changed': False,
+                            'message': 'Rolling context checkpoint reached. End this turn briefly without calling finish.',
+                        },
+                    }
+                    return [types.TextContent(type='text', text=json.dumps(without_wall_clock(checkpoint), ensure_ascii=False))]
+                steps = arguments.get('steps') if isinstance(arguments, dict) else None
+                rev = arguments.get('revision') if isinstance(arguments, dict) else None
+                if not isinstance(steps, list) or not (1 <= len(steps) <= 12):
+                    err = {'ok': False, 'error': {'code': 'invalid_arguments', 'action_step_used': False,
+                                                  'world_may_have_changed': False,
+                                                  'message': 'act_batch requires steps (list of 1..12 action objects) and integer revision.'}}
+                    return [types.TextContent(type='text', text=json.dumps(err, ensure_ascii=False))]
+                if type(rev) is not int:
+                    if argument_tolerance and isinstance(latest_obs_state['revision'], int):
+                        rev = latest_obs_state['revision']
+                    else:
+                        err = {'ok': False, 'error': {'code': 'invalid_arguments', 'action_step_used': False,
+                                                      'world_may_have_changed': False,
+                                                      'message': 'act_batch requires integer revision matching the latest observation.'}}
+                        return [types.TextContent(type='text', text=json.dumps(err, ensure_ascii=False))]
+                cur_rev = rev
+                latest_views = dict(latest_obs_state['views'])
+                moved = False
+                last_target = None
+                step_log = []
+                last_result = None
+                force_front = False
+                for idx, step in enumerate(steps):
+                    try:
+                        tool_name, tool_args, new_last = resolve_batch_step(
+                            step, idx=idx, cur_rev=cur_rev, latest_views=latest_views,
+                            moved=moved, last_target=last_target, act_schema=act_schema_info,
+                        )
+                    except ValueError as exc:
+                        step_log.append({'i': idx, 'ok': False, 'error': 'invalid_arguments', 'msg': str(exc)})
+                        if last_result is None:
+                            err = {'ok': False, 'error': {'code': 'invalid_arguments', 'action_step_used': False,
+                                                          'world_may_have_changed': False, 'message': str(exc)},
+                                   'batch': {'executed': 0, 'requested': len(steps), 'ok': False, 'steps': step_log}}
+                            return [types.TextContent(type='text', text=json.dumps(err, ensure_ascii=False))]
+                        last_result = {**last_result, 'ok': False,
+                                       'error': {'code': 'invalid_arguments', 'message': str(exc), 'action_step_used': False}}
+                        break
+                    res = await asyncio.to_thread(rpc, url, tool_name, tool_args, str(uuid.uuid4()), timeout=rpc_timeout)
+                    if isinstance(res, dict):
+                        res.pop(PRIVATE_ODOMETRY_KEY, None)
+                        _update_latest_obs(res)
+                        if guard is not None:
+                            guard.observe(res, tool_name, tool_args)
+                        if vista_memory is not None:
+                            vista_memory.observe(tool_name, tool_args, res)
+                        if failures is not None:
+                            failures.observe(tool_name, tool_args, res)
+                        if (rolling_handoff_steps > 0 or rolling_handoff_images > 0):
+                            step_used = not (isinstance(res.get('error'), dict) and res['error'].get('action_step_used') is False)
+                            if step_used:
+                                segment_steps += 1
+                    last_result = res if isinstance(res, dict) else {'ok': False}
+                    obs = last_result.get('observation') if isinstance(last_result.get('observation'), dict) else None
+                    if obs is not None:
+                        if isinstance(obs.get('revision'), int):
+                            cur_rev = obs['revision']
+                        latest_views = dict(latest_obs_state['views'])
+                    ok = bool(last_result.get('ok'))
+                    prim = tool_args.get('primitive', tool_name)
+                    eff = last_result.get('effect') if isinstance(last_result.get('effect'), dict) else {}
+                    entry = {'i': idx, 'p': prim, 'ok': ok}
+                    if tool_args.get('item'):
+                        entry['item'] = tool_args['item']
+                    if ok:
+                        for k in ('items_crafted', 'items_moved', 'items_collected', 'screen_opened', 'navigation_status'):
+                            if k in eff and eff[k] not in (None, False):
+                                entry[k] = eff[k]
+                        step_log.append(entry)
+                        if tool_name == 'look':
+                            moved = True
+                            last_target = None
+                        elif prim == 'navigate_to':
+                            moved = True
+                            if eff.get('navigation_status') in ('approached', 'already_at_closest_approach'):
+                                last_target = ('front', [0.5, 0.5])
+                            else:
+                                last_target = None
+                        else:
+                            last_target = new_last
+                        if bool(eff.get('screen_opened')) or prim == 'inventory':
+                            force_front = True
+                    else:
+                        err_obj = last_result.get('error') if isinstance(last_result.get('error'), dict) else {}
+                        entry['err'] = err_obj.get('code')
+                        entry['msg'] = err_obj.get('message')
+                        step_log.append(entry)
+                        break
+                final_res = dict(last_result or {'ok': False})
+                final_res['batch'] = {
+                    'executed': len(step_log),
+                    'requested': len(steps),
+                    'ok': all(s.get('ok') for s in step_log),
+                    'steps': step_log,
+                }
+                return await _attach_rgb_observation(final_res, [], force_front=force_front)
+
+        registered.append(Tool(
+            fn=invoke_act_batch, name=ACT_BATCH_TOOL['name'], description=ACT_BATCH_TOOL['description'],
+            parameters=deepcopy(ACT_BATCH_TOOL['inputSchema']), is_async=True,
+            fn_metadata=FuncMetadata(arg_model=BridgeArguments)))
     if two_step_select:
         async def invoke_zoom(**arguments):
             async with lock:
@@ -966,6 +1162,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
     )
     if vista_hint:
         mcp_instructions += ' ' + vista_hint
+    if action_batch:
+        mcp_instructions += ' ' + batch_instructions()
     return FastMCP(
         'manipulation-agentic-system', tools=registered, host=host, port=port,
         instructions=mcp_instructions,
@@ -1006,7 +1204,9 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
               stance_repeat_guard=False, stance_repeat_state=None, echo_full_frame=False, two_step_select=False,
               place_names=False, place_return=False, place_travel=False, place_memory_state=None,
               receipt_next_step_on=False,
-              vista_visual_memory=False, vista_notes=False, vista_predict_observe=False, vista_state_dir=None):
+              vista_visual_memory=False, vista_notes=False, vista_predict_observe=False, vista_state_dir=None,
+              thin_images=False, view_diff_dedup=False, compact_receipts=False,
+              action_batch=False, image_detail='original'):
     server = await create_server(url, host=host, port=port, finish_guard=finish_guard, guard_state=guard_state,
                                  enable_click_echo=enable_click_echo,
                                  max_inline_image_bytes=max_inline_image_bytes,
@@ -1025,7 +1225,10 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
                                  place_names=place_names, place_return=place_return, place_travel=place_travel,
                                  place_memory_state=place_memory_state, receipt_next_step_on=receipt_next_step_on,
                                  vista_visual_memory=vista_visual_memory, vista_notes=vista_notes,
-                                 vista_predict_observe=vista_predict_observe, vista_state_dir=vista_state_dir)
+                                 vista_predict_observe=vista_predict_observe, vista_state_dir=vista_state_dir,
+                                 thin_images=thin_images, view_diff_dedup=view_diff_dedup,
+                                 compact_receipts=compact_receipts, action_batch=action_batch,
+                                 image_detail=image_detail)
     _startup('serving')
     if transport == 'stdio' and argument_tolerance:
         await run_stdio_parsing_string_arguments(server)
@@ -1107,6 +1310,16 @@ def main():
                         help='harness option (h6_vista): concise environment-neutral predict-then-observe prompt')
     parser.add_argument('--vista-state-dir', default=None,
                         help='directory keeping VISTA visual memory index and dual notes across restarts')
+    parser.add_argument('--thin-images', choices=('off', 'on'), default='off',
+                        help='harness option: fast downscaled JPEG (uncapped) or binary-search WebP (byte-capped)')
+    parser.add_argument('--view-diff-dedup', choices=('off', 'on'), default='off',
+                        help='harness option: omit views whose pixels did not change since the last shown frame')
+    parser.add_argument('--compact-receipts', choices=('off', 'on'), default='off',
+                        help='harness option: strip redundant telemetry from model-facing JSON receipts')
+    parser.add_argument('--action-batch', choices=('off', 'on'), default='off',
+                        help='harness option: expose act_batch for sequential stop-on-error atomic action chunking')
+    parser.add_argument('--image-detail', choices=('original', 'auto', 'low'), default='original',
+                        help='harness option: codex/imageDetail metadata on returned ImageContent blocks')
     args = parser.parse_args()
     asyncio.run(run(args.bridge, transport=args.transport, host=args.host, port=args.port,
                     finish_guard=args.finish_guard == 'on', guard_state=args.guard_state,
@@ -1137,7 +1350,12 @@ def main():
                     vista_visual_memory=args.vista_visual_memory == 'on',
                     vista_notes=args.vista_notes == 'on',
                     vista_predict_observe=args.vista_predict_observe == 'on',
-                    vista_state_dir=args.vista_state_dir))
+                    vista_state_dir=args.vista_state_dir,
+                    thin_images=args.thin_images == 'on',
+                    view_diff_dedup=args.view_diff_dedup == 'on',
+                    compact_receipts=args.compact_receipts == 'on',
+                    action_batch=args.action_batch == 'on',
+                    image_detail=args.image_detail))
 
 
 if __name__ == '__main__':

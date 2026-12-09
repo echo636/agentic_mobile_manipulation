@@ -22,7 +22,7 @@ tool = str(tc.get("name") or "")
 args = tc.get("args") or {}
 
 ALLOWED_TOOLS = __ALLOWED_TOOLS_JSON__
-ISOLATED_CLI_DIR = str(Path.home() / ".gemini" / "antigravity-cli")
+ISOLATED_CLI_DIR = str((Path.home() / ".gemini" / "antigravity-cli").resolve())
 
 if tool == "call_mcp_tool":
     server = args.get("ServerName")
@@ -144,7 +144,8 @@ class AgyAdapter(ClientAdapter):
             mcp_prefix=prefix,
         )
 
-    def prepare_project(self, config, instructions: str, tool_names: list[str]) -> PreparedProject:
+    def prepare_project(self, config, instructions: str, tool_names: list[str],
+                        tool_catalog: list[dict] | None = None) -> PreparedProject:
         wrapper = shutil.which("bwrap")
         if not wrapper:
             raise RuntimeError("AgyAdapter requires bubblewrap (`bwrap`) to isolate ~/.gemini/config/mcp_config.json safely")
@@ -227,18 +228,56 @@ class AgyAdapter(ClientAdapter):
             }
         }, indent=2) + "\n")
 
-        # Write workspace rule GEMINI.md with policy instructions AND concise MCP call_mcp_tool argument signatures
-        # so lazy-MCP models know exact argument keys immediately without wasting turns guessing schemas.
+        # Write workspace rule GEMINI.md with policy instructions AND exact MCP call_mcp_tool argument signatures
+        # derived from the active catalog (so Minecraft or other domains never receive hardcoded robot primitives).
+        catalog_by_name = {spec["name"]: spec for spec in (tool_catalog or []) if isinstance(spec, dict) and spec.get("name")}
+        is_mc = "minecraft" == ((catalog_by_name.get("act") or {}).get("_meta") or {}).get("mas", {}).get("domain")
         schema_lines = [
             "## Exact `call_mcp_tool` Argument Signatures (`ServerName: \"manipulation\"`)",
             "Call `call_mcp_tool` with `ServerName: \"manipulation\"`, `ToolName` set to the tool named on each line, "
             "and the `Arguments` shown there. `Arguments` is a JSON object whose keys are the tool's own fields; "
             "do not put it in quotes as a string and do not nest another `Arguments` inside it.",
             "- `initialize`: `{\"Arguments\": {}}`",
-            "- `act`: `{\"Arguments\": {\"primitive\": \"<grasp|place_on_top|place_inside|place_next_to|place_under|open|close|toggle_on|toggle_off|navigate_to|cut|wipe|sweep|vacuum|spray|spread|soak|pour|scoop|attach|hang|fold|release|wait>\", \"target\": {\"image_ref\": \"rgb-00001-front\", \"point\": [0.5, 0.5]} /* or null for release/wait */, \"revision\": 0, \"placement_yaw_degrees\": null, \"placement_roll_degrees\": null, \"wait_seconds\": null}}`",
-            "- `look`: `{\"Arguments\": {\"yaw_degrees\": 45, \"revision\": 0}}` (`yaw_degrees` in `[-90, 90]`, positive=left, negative=right)",
-            "- `finish`: `{\"Arguments\": {\"outcome\": \"<achieved|blocked|aborted>\", \"reason\": \"...\"}}`",
         ]
+        if is_mc:
+            act_props = ((catalog_by_name.get("act") or {}).get("inputSchema") or {}).get("properties") or {}
+            prims = "|".join((act_props.get("primitive") or {}).get("enum") or ())
+            schema_lines.append(
+                f"- `act`: `{{\"Arguments\": {{\"primitive\": \"<{prims}>\", "
+                "\"target\": {\"image_ref\": \"mc-rgb-00001-front\", \"point\": [0.5, 0.5]} /* or null for wait/inventory/2x2 craft/item select */, "
+                "\"revision\": 0, \"item\": null, \"count\": null, \"wait_seconds\": null}}` "
+                "(primitives: `navigate_to` walk to target within 20 blocks; `use` right-click block/chest/furnace to open screen; "
+                "`take` take `count` of `item` from container, `item: null` takes furnace result or all from chest; "
+                "`put` move `count` of `item` into chest or furnace input slot; `put_fuel` move fuel into furnace fuel slot; "
+                "`craft` craft `item` (`count` wanted result items; `target: null` = 2x2, crafting table point = 3x3); "
+                "`inventory` (`target: null`) show inventory screen; `mine` break block; `place` place held item; "
+                "`select` select hotbar slot or `target: null` + `item`; `wait` advance `wait_seconds`)"
+            )
+            schema_lines.append(
+                "- `look`: `{\"Arguments\": {\"yaw_degrees\": 90, \"pitch_degrees\": null, \"revision\": 0}}` "
+                "(`yaw_degrees` in `[-180, 180]`, positive=left; `pitch_degrees` in `[-90, 90]` or null)"
+            )
+        else:
+            schema_lines.append(
+                "- `act`: `{\"Arguments\": {\"primitive\": \"<grasp|place_on_top|place_inside|place_next_to|place_under|open|close|toggle_on|toggle_off|navigate_to|cut|wipe|sweep|vacuum|spray|spread|soak|pour|scoop|attach|hang|fold|release|wait>\", \"target\": {\"image_ref\": \"rgb-00001-front\", \"point\": [0.5, 0.5]} /* or null for release/wait */, \"revision\": 0, \"placement_yaw_degrees\": null, \"placement_roll_degrees\": null, \"wait_seconds\": null}}`"
+            )
+            schema_lines.append(
+                "- `look`: `{\"Arguments\": {\"yaw_degrees\": 45, \"revision\": 0}}` (`yaw_degrees` in `[-90, 90]`, positive=left, negative=right)"
+            )
+        if "act_batch" in tool_names:
+            schema_lines.append(
+                "- `act_batch`: `{\"Arguments\": {\"revision\": 0, \"steps\": [{\"primitive\": \"navigate_to\", \"target\": {\"view\": \"front\", \"point\": [0.5, 0.5]}}, {\"primitive\": \"use\", \"target\": \"front_center\"}]}}` "
+                "(1-12 sequential atomic steps; stops on first error; `target` may be `null`, `\"front_center\"`, `\"same\"`, `{\"view\": \"front|back|left|right\", \"point\": [x, y]}`, or `{\"image_ref\": ..., \"point\": [x, y]}`; pass optional `item`, `count`, `wait_seconds`, `yaw_degrees`, `pitch_degrees` per step)"
+            )
+        schema_lines.append("- `finish`: `{\"Arguments\": {\"outcome\": \"<achieved|blocked|aborted>\", \"reason\": \"...\"}}`")
+        if "visual_history" in tool_names:
+            schema_lines.append("- `visual_history`: `{\"Arguments\": {\"start_step\": null, \"end_step\": null, \"limit\": 30}}`")
+        if "inspect_views" in tool_names:
+            schema_lines.append("- `inspect_views`: `{\"Arguments\": {\"question\": \"...\", \"views\": [{\"label\": \"v1\", \"image_ref\": \"...\", \"region\": [0.0, 0.0, 1.0, 1.0], \"grid\": true}]}}`")
+        if "read_notes" in tool_names:
+            schema_lines.append("- `read_notes`: `{\"Arguments\": {}}`")
+        if "update_notes" in tool_names:
+            schema_lines.append("- `update_notes`: `{\"Arguments\": {\"scene_map\": \"...\", \"working\": \"...\"}}`")
         if "zoom" in tool_names:
             schema_lines.append(
                 "- `zoom`: `{\"Arguments\": {\"image_ref\": \"rgb-00001-front\", \"point\": [0.5, 0.5]}}`; then `act` may use "
@@ -268,11 +307,16 @@ class AgyAdapter(ClientAdapter):
                 "\"goals\": {\"predicates\": [{\"var\": \"v1\", \"value\": 1}], \"entity_locations\": [{\"entity_id\": \"e1\", \"location\": \"L2\"}]}}, "
                 "\"completed_operations\": []}}`"
             )
+        role_line = (
+            "You are an embodied policy under evaluation in a Minecraft simulator, NOT a coding assistant.\n"
+            if is_mc else
+            "You are an embodied robot policy under evaluation in a simulator, NOT a coding assistant.\n"
+        )
         rule_header = (
             "# EMBODIED POLICY EVALUATION INSTRUCTIONS\n\n"
-            "You are an embodied robot policy under evaluation in a simulator, NOT a coding assistant.\n"
+            + role_line +
             "- Workspace filesystem, shell (`run_command`), browser, and built-in `finish`/`wait` tools are disabled.\n"
-            "- Invoke EVERY robot and skill tool via `call_mcp_tool` with `ServerName: \"manipulation\"` and "
+            "- Invoke EVERY simulation tool via `call_mcp_tool` with `ServerName: \"manipulation\"` and "
             f"`ToolName` in `{list(tool_names)}` (including `ToolName: \"finish\"` when ending the episode).\n"
             + "\n".join(schema_lines) + "\n\n"
         )

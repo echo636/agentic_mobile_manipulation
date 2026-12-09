@@ -83,17 +83,21 @@ def _receipt_dicts_in_event(event):
 
 
 def segment_robot_calls(events):
-    """Completed step-charging act/look MCP calls in one client segment."""
+    """Completed step-charging act/look/act_batch MCP calls in one client segment."""
     count = 0
     for event in events:
         if (event.get('type') != 'item.completed'
                 or (event.get('item') or {}).get('type') != 'mcp_tool_call'
-                or (event.get('item') or {}).get('tool') not in {'act', 'look'}):
+                or (event.get('item') or {}).get('tool') not in {'act', 'look', 'act_batch'}):
             continue
         receipts = _receipt_dicts_in_event(event)
         if any((r.get('error') or {}).get('action_step_used') is False for r in receipts if isinstance(r.get('error'), dict)):
             continue
-        count += 1
+        if (event.get('item') or {}).get('tool') == 'act_batch':
+            executed = next(((r.get('batch') or {}).get('executed') for r in receipts if isinstance(r.get('batch'), dict)), None)
+            count += int(executed) if isinstance(executed, int) and executed > 0 else 1
+        else:
+            count += 1
     return count
 
 
@@ -410,6 +414,10 @@ def main(argv=None, *, allow_client=False):
                 raw_mcp_args = [*raw_mcp_args, '--vista-state-dir',
                                 str((args.output / 'vista_state').resolve())]
                 args.mcp_args_json = json.dumps(raw_mcp_args)
+        if _switch_on('--action-batch'):
+            from manipulation_agent.agent.thin_harness import batch_catalog, batch_instructions
+            catalog = batch_catalog(catalog, enabled=True)
+            instructions += '\n' + batch_instructions() + '\n'
     planner_config = None
     mcp_env_vars = ()
     judge_relay_config = None
@@ -485,7 +493,10 @@ def main(argv=None, *, allow_client=False):
         print(json.dumps(asdict(capability)))
         return 3
     try:
-        project = adapter.prepare_project(config, instructions, [t['name'] for t in catalog])
+        if client == 'agy':
+            project = adapter.prepare_project(config, instructions, [t['name'] for t in catalog], tool_catalog=catalog)
+        else:
+            project = adapter.prepare_project(config, instructions, [t['name'] for t in catalog])
     except (ValueError, RuntimeError) as exc:
         write_json(args.output / 'controller.json', {
             'started_at': now(), 'finished_at': now(), 'status': 'unsupported',

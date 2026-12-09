@@ -12,7 +12,8 @@ import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from ipaddress import ip_address, AddressValueError
 from .agent.image_pruning import prune_stale_images
 
 
@@ -73,7 +74,7 @@ class RequestQueue:
 
 
 def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max_attempts=3,
-                keep_latest_image_items=0):
+                keep_latest_image_items=0, force_image_detail=None, stats_file=None):
     endpoint = urlsplit(upstream)
     if (endpoint.scheme not in {'http', 'https'} or not endpoint.netloc
             or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment):
@@ -84,9 +85,19 @@ def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max
         raise ValueError('Provider attempts must be positive')
     if keep_latest_image_items < 0:
         raise ValueError('Image history retention must be nonnegative')
+    if force_image_detail not in {None, 'low', 'auto', 'high'}:
+        raise ValueError('Unsupported force_image_detail')
     queue = RequestQueue(capacity)
     context = ssl.create_default_context(cafile=ca_file)
-    opener = build_opener(NoRedirect(), HTTPSHandler(context=context))
+    try:
+        is_private = bool(endpoint.hostname) and (endpoint.hostname == 'localhost' or ip_address(endpoint.hostname).is_private)
+    except (AddressValueError, ValueError):
+        is_private = False
+    handlers = [NoRedirect(), HTTPSHandler(context=context)]
+    if is_private:
+        handlers.insert(0, ProxyHandler({}))
+    opener = build_opener(*handlers)
+    stats_lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -129,14 +140,16 @@ def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max
                 self.close_connection = True
                 return
             image_stats = None
-            if keep_latest_image_items:
+            if keep_latest_image_items or force_image_detail:
                 try:
                     payload = json.loads(body)
                 except (ValueError, UnicodeDecodeError):
                     pass  # Preserve upstream handling of malformed requests.
                 else:
-                    image_stats = prune_stale_images(payload, keep_latest_image_items)
-                    if image_stats['dropped_images']:
+                    image_stats = prune_stale_images(
+                        payload, keep_latest_image_items, force_image_detail=force_image_detail
+                    )
+                    if image_stats['dropped_images'] or (force_image_detail and image_stats['kept_images']):
                         body = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()
             if len(body) > MAX_FORWARDED_BYTES:
                 self.send_error(413)
@@ -145,6 +158,12 @@ def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max
             request = Request(upstream.rstrip('/') + self.path, body, headers, method='POST')
             # Local instrumentation may read these counts; they are not HTTP headers.
             request.image_pruning = dict(image_stats or {}, input_bytes=length, forwarded_bytes=len(body))
+            if stats_file:
+                try:
+                    with stats_lock, open(stats_file, 'a') as sf:
+                        sf.write(json.dumps({'ts': round(time.time(), 3), 'path': self.path, **request.image_pruning}) + '\n')
+                except OSError:
+                    pass
             queue.count('requests')
             sent_headers = False
             attempt = 0
@@ -227,9 +246,14 @@ def main():
     p.add_argument('--ca-file')
     p.add_argument('--keep-latest-image-items', type=int, default=0,
                    help='Keep this many newest image-bearing input items; 0 preserves all images')
+    p.add_argument('--force-image-detail', choices=['low', 'auto', 'high'], default=None,
+                   help='Optional detail override on kept input_image items')
+    p.add_argument('--stats-file', default=None, help='Optional JSONL path for byte/image pruning stats')
     args = p.parse_args()
     server = make_server(('127.0.0.1', args.port), args.upstream, args.max_inflight, ca_file=args.ca_file,
-                         keep_latest_image_items=args.keep_latest_image_items)
+                         keep_latest_image_items=args.keep_latest_image_items,
+                         force_image_detail=args.force_image_detail,
+                         stats_file=args.stats_file)
     print(json.dumps(dict(status='ready', port=args.port, max_inflight=args.max_inflight)), flush=True)
     server.serve_forever()
 
