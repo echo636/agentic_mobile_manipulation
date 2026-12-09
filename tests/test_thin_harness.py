@@ -222,6 +222,37 @@ class TestThinHarness(unittest.TestCase):
         self.assertNotIn('views', payload['input'][0]['output'][0]['text'])
         self.assertIn('items_moved', payload['input'][0]['output'][0]['text'])
 
+    def test_controller_rolling_handoff_turns_and_steps_left(self):
+        import sys
+        scripts_dir = str(Path(__file__).resolve().parents[1] / 'scripts')
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import run_codex_controller as ctrl
+        ev = {
+            'type': 'item.completed',
+            'item': {
+                'type': 'mcp_tool_call',
+                'tool': 'act_batch',
+                'result': {
+                    'content': [{
+                        'type': 'text',
+                        'text': json.dumps({
+                            'ok': True, 'rev': 8, 'steps_left': 142,
+                            'batch': {'executed': 3, 'requested': 3, 'ok': True, 'steps': []},
+                            'rolling_handoff': {'due': True, 'segment_turns': 16},
+                        }),
+                    }],
+                },
+            },
+        }
+        self.assertEqual(ctrl.latest_steps_remaining([ev]), 142)
+        self.assertTrue(ctrl.saw_rolling_handoff_checkpoint([ev]))
+        self.assertEqual(ctrl.segment_robot_calls([ev]), 3)
+        self.assertTrue(ctrl.rolling_handoff_due(
+            [ev], returncode=0, finish_received=False, timed_out=False,
+            rolling_handoff_steps=0, rolling_handoff_images=0, rolling_handoff_turns=16,
+        ))
+
 
 if __name__ == '__main__':
     unittest.main()

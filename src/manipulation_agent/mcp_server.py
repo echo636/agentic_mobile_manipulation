@@ -35,6 +35,13 @@ HANDOFF_NOTE_REQUEST = (
     'process, and what the robot is holding.'
 )
 
+THIN_HANDOFF_NOTE_REQUEST = (
+    ' Stop calling tools now and end this turn (do NOT call finish) with a concise (<150 words) factual handoff '
+    'note for a fresh session: (1) required items/goals already completed and verified; (2) remaining items/goals '
+    'and exact quantities; (3) active timed processes (which station/wing, what is running, approx seconds left); '
+    '(4) current inventory, current location/facing, and immediate next batch.'
+)
+
 def _startup(stage):
     if __name__ == '__main__':
         print('MAS_MCP_STARTUP ' + json.dumps({
@@ -339,7 +346,8 @@ def loopback_host(value):
 
 async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=False, guard_state=None,
                         enable_click_echo=False, max_inline_image_bytes=0, state_memory=False,
-                        rolling_handoff_steps=0, rolling_handoff_images=0, planning_mode='off', handoff_note=False,
+                        rolling_handoff_steps=0, rolling_handoff_images=0, rolling_handoff_turns=0,
+                        planning_mode='off', handoff_note=False,
                         selection_assist=False, argument_tolerance=False, failure_look_again=False,
                         failure_memory=False, place_look_again=False, finish_evidence=False,
                         finish_evidence_judge=None, finish_evidence_dir=None, finish_evidence_state=None,
@@ -411,13 +419,20 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                                   state_path=finish_evidence_state)
     segment_steps = 0
     segment_images = 0
+    segment_turns = 0
     handoff_due_emitted = False
 
     def _handoff_limit_hit(extra_images: int = 0) -> bool:
         return (
             (rolling_handoff_steps > 0 and segment_steps >= rolling_handoff_steps)
             or (rolling_handoff_images > 0 and (segment_images + extra_images) >= rolling_handoff_images)
+            or (rolling_handoff_turns > 0 and segment_turns >= rolling_handoff_turns)
         )
+
+    def _handoff_note_tail() -> str:
+        if not handoff_note:
+            return ''
+        return THIN_HANDOFF_NOTE_REQUEST if compact_receipts else HANDOFF_NOTE_REQUEST
 
     def _handoff_due_payload(projected_images: int) -> dict:
         _vista_handoff_tail = ''
@@ -430,17 +445,19 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
             _vista_handoff_tail += (
                 ' All prior RGB frames remain archived in visual_history / inspect_views.'
             )
+        base_msg = (
+            'Rolling context checkpoint reached.'
+            if compact_receipts else
+            'Rolling context checkpoint reached. If the task is not yet complete, end this '
+            'turn briefly without calling finish so the controller can continue in a fresh '
+            'context window with state_memory.'
+        )
         return {
             'due': True,
             'segment_steps': segment_steps,
+            'segment_turns': segment_turns,
             'segment_images': projected_images,
-            'message': (
-                'Rolling context checkpoint reached. If the task is not yet complete, end this '
-                'turn briefly without calling finish so the controller can continue in a fresh '
-                'context window with state_memory.'
-                + _vista_handoff_tail
-                + (HANDOFF_NOTE_REQUEST if handoff_note else '')
-            ),
+            'message': base_msg + _vista_handoff_tail + _handoff_note_tail(),
         }
     _vista_root = Path(vista_state_dir) if vista_state_dir else None
     vista_memory = (
@@ -606,11 +623,13 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     arguments = unwrapped
 
             async def call():
-                nonlocal segment_steps, segment_images, handoff_due_emitted, arguments
+                nonlocal segment_steps, segment_images, segment_turns, handoff_due_emitted, arguments
                 if name in ('act', 'look') and _handoff_limit_hit():
                     reason_detail = (
-                        f'{segment_steps} act/look steps ({segment_images} images)'
-                        if rolling_handoff_images > 0 else f'{segment_steps} act/look steps'
+                        f'{segment_turns} turns ({segment_steps} steps)'
+                        if rolling_handoff_turns > 0 else
+                        (f'{segment_steps} act/look steps ({segment_images} images)'
+                         if rolling_handoff_images > 0 else f'{segment_steps} act/look steps')
                     )
                     checkpoint = {
                         'ok': False,
@@ -621,9 +640,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                             'message': (
                                 f'Rolling context checkpoint reached after {reason_detail} in this '
                                 'session. Stop calling tools and end this turn briefly now (do NOT call finish); '
-                                'the controller will immediately continue this live episode in a fresh context '
-                                'window with your state_memory.'
-                                + (HANDOFF_NOTE_REQUEST if handoff_note else '')
+                                'the controller will immediately continue this live episode in a fresh context window.'
+                                + _handoff_note_tail()
                             ),
                         },
                     }
@@ -747,11 +765,12 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     if proxy_memory is not None:
                         local_task_graph.sync_from_state_memory(proxy_memory)
                     local_task_graph.observe_public_action(name, arguments if isinstance(arguments, dict) else None, result)
-                if (rolling_handoff_steps > 0 or rolling_handoff_images > 0) and name in ('act', 'look') and isinstance(result, dict):
+                if (rolling_handoff_steps > 0 or rolling_handoff_images > 0 or rolling_handoff_turns > 0) and name in ('act', 'look') and isinstance(result, dict):
                     step_used = not (isinstance(result.get('error'), dict)
                                      and result['error'].get('action_step_used') is False)
                     if step_used:
                         segment_steps += 1
+                        segment_turns += 1
                         obs_now = result.get('observation') if isinstance(result.get('observation'), dict) else {}
                         obs_imgs = (
                             len(obs_now.get('images') or [])
@@ -927,7 +946,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
         and spec['name'] != ACT_BATCH_TOOL['name']]
     if action_batch:
         async def invoke_act_batch(**arguments):
-            nonlocal segment_steps, handoff_due_emitted
+            nonlocal segment_steps, segment_turns, handoff_due_emitted
             async with lock:
                 if argument_tolerance:
                     from .tools.tolerance import unwrap
@@ -941,7 +960,11 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                             'code': 'rolling_handoff_checkpoint',
                             'action_step_used': False,
                             'world_may_have_changed': False,
-                            'message': 'Rolling context checkpoint reached. End this turn briefly without calling finish.',
+                            'message': (
+                                'Rolling context checkpoint reached. Stop calling tools and end this turn '
+                                'briefly without calling finish.'
+                                + _handoff_note_tail()
+                            ),
                         },
                     }
                     return [types.TextContent(type='text', text=json.dumps(without_wall_clock(checkpoint), ensure_ascii=False))]
@@ -1040,6 +1063,11 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     'ok': all(s.get('ok') for s in step_log),
                     'steps': step_log,
                 }
+                if step_log and (rolling_handoff_steps > 0 or rolling_handoff_images > 0 or rolling_handoff_turns > 0):
+                    segment_turns += 1
+                    if not handoff_due_emitted and _handoff_limit_hit():
+                        handoff_due_emitted = True
+                        final_res['rolling_handoff'] = _handoff_due_payload(segment_images)
                 prims_ran = [str(s.get('p')) for s in step_log if s.get('p')]
                 last_opened = bool(step_log and (step_log[-1].get('screen_opened') or step_log[-1].get('p') == 'inventory'))
                 return await _attach_rgb_observation(
@@ -1272,7 +1300,7 @@ async def run_stdio_parsing_string_arguments(server):
 
 async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, finish_guard=False, guard_state=None,
               enable_click_echo=False, max_inline_image_bytes=0, state_memory=False, rolling_handoff_steps=0,
-              rolling_handoff_images=0,
+              rolling_handoff_images=0, rolling_handoff_turns=0,
               planning_mode='off', handoff_note=False, selection_assist=False, argument_tolerance=False,
               failure_look_again=False, failure_memory=False, place_look_again=False, finish_evidence=False,
               finish_evidence_judge=None, finish_evidence_dir=None, finish_evidence_state=None,
@@ -1288,6 +1316,7 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
                                  state_memory=state_memory,
                                  rolling_handoff_steps=rolling_handoff_steps,
                                  rolling_handoff_images=rolling_handoff_images,
+                                 rolling_handoff_turns=rolling_handoff_turns,
                                  planning_mode=planning_mode, handoff_note=handoff_note,
                                  selection_assist=selection_assist, argument_tolerance=argument_tolerance,
                                  failure_look_again=failure_look_again, failure_memory=failure_memory,
@@ -1336,6 +1365,8 @@ def main():
                         help='harness option: pause session after N act/look steps for rolling context handoff (0=off)')
     parser.add_argument('--rolling-handoff-images', type=int, default=0,
                         help='harness option: pause session after M inline images sent in this segment for rolling context handoff (0=off)')
+    parser.add_argument('--rolling-handoff-turns', type=int, default=0,
+                        help='harness option: pause session after K act/look/act_batch turns in this segment for lean rolling handoff (0=off)')
     parser.add_argument('--planning-mode', choices=('off', 'task_graph'), default='off',
                         help='harness option: general precondition and cost-aware task graph planner (default off)')
     parser.add_argument('--handoff-progress-note', choices=('off', 'on'), default='off',
@@ -1407,6 +1438,7 @@ def main():
                     state_memory=args.state_memory == 'on',
                     rolling_handoff_steps=max(0, int(args.rolling_handoff_steps)),
                     rolling_handoff_images=max(0, int(args.rolling_handoff_images)),
+                    rolling_handoff_turns=max(0, int(args.rolling_handoff_turns)),
                     planning_mode=args.planning_mode,
                     handoff_note=args.handoff_progress_note == 'on',
                     selection_assist=args.selection_assist == 'on',

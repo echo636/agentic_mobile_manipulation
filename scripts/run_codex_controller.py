@@ -134,13 +134,16 @@ def latest_steps_remaining(events):
             budget = r.get('execution_budget')
             if isinstance(budget, dict) and isinstance(budget.get('steps_remaining'), int):
                 return budget['steps_remaining']
+            if isinstance(r.get('steps_left'), int):
+                return r['steps_left']
     return None
 
 
 def rolling_handoff_due(events, *, returncode, finish_received, timed_out, rolling_handoff_steps,
-                        rolling_handoff_images=0, thread_robot_calls=0, cleanup_reason=None, handoffs=0, max_handoffs=40):
-    """True when the segment or current thread reached its rolling step/image window without finishing."""
-    if (rolling_handoff_steps <= 0 and rolling_handoff_images <= 0) or finish_received or timed_out or handoffs >= max_handoffs:
+                        rolling_handoff_images=0, rolling_handoff_turns=0, thread_robot_calls=0,
+                        cleanup_reason=None, handoffs=0, max_handoffs=40):
+    """True when the segment or current thread reached its rolling step/image/turn window without finishing."""
+    if (rolling_handoff_steps <= 0 and rolling_handoff_images <= 0 and rolling_handoff_turns <= 0) or finish_received or timed_out or handoffs >= max_handoffs:
         return False
     if cleanup_reason == 'rolling_handoff_step_limit':
         return True
@@ -281,6 +284,8 @@ def main(argv=None, *, allow_client=False):
                    help='Harness option: roll over to a fresh client session with state_memory handoff summary every N act/look steps (0 disables)')
     p.add_argument('--rolling-handoff-images', type=int, default=0,
                    help='Harness option: roll over to a fresh client session after M images sent in one segment (0 disables)')
+    p.add_argument('--rolling-handoff-turns', type=int, default=0,
+                   help='Harness option: roll over to a fresh client session after K act/look/act_batch turns in one segment (0 disables)')
     p.add_argument('--planning-mode', choices=['off','task_graph'], default='off',
                    help='Harness option: general precondition and cost-aware task graph planner (default off)')
     p.add_argument('--handoff-progress-note', choices=['off','on'], default='off',
@@ -323,6 +328,8 @@ def main(argv=None, *, allow_client=False):
         p.error('--rolling-handoff-steps must be nonnegative')
     if args.rolling_handoff_images < 0:
         p.error('--rolling-handoff-images must be nonnegative')
+    if args.rolling_handoff_turns < 0:
+        p.error('--rolling-handoff-turns must be nonnegative')
     if args.timeout==0:args.timeout=None
     # v10: a client must never cut a tool call the executor is still allowed to run (stall guard + margin).
     from manipulation_agent.executors.local_manipulation import LocalLimits
@@ -371,6 +378,8 @@ def main(argv=None, *, allow_client=False):
             raw_mcp_args = [*raw_mcp_args, '--rolling-handoff-steps', str(args.rolling_handoff_steps)]
         if args.rolling_handoff_images > 0 and '--rolling-handoff-images' not in raw_mcp_args:
             raw_mcp_args = [*raw_mcp_args, '--rolling-handoff-images', str(args.rolling_handoff_images)]
+        if args.rolling_handoff_turns > 0 and '--rolling-handoff-turns' not in raw_mcp_args:
+            raw_mcp_args = [*raw_mcp_args, '--rolling-handoff-turns', str(args.rolling_handoff_turns)]
         if args.planning_mode == 'task_graph' and '--planning-mode' not in raw_mcp_args:
             raw_mcp_args = [*raw_mcp_args, '--planning-mode', 'task_graph']
         if args.handoff_progress_note == 'on' and '--handoff-progress-note' not in raw_mcp_args:
@@ -532,6 +541,7 @@ def main(argv=None, *, allow_client=False):
     metadata['state_memory'] = args.state_memory
     metadata['rolling_handoff_steps'] = args.rolling_handoff_steps
     metadata['rolling_handoff_images'] = args.rolling_handoff_images
+    metadata['rolling_handoff_turns'] = args.rolling_handoff_turns
     metadata['planning_mode'] = args.planning_mode
     metadata['handoff_progress_note'] = args.handoff_progress_note
     write_json(args.output / "controller.json", metadata)
@@ -584,7 +594,7 @@ def main(argv=None, *, allow_client=False):
     policy_started_monotonic=time.monotonic()
     hard_robot_cap = (args.rolling_handoff_steps + 2) if args.rolling_handoff_steps > 0 else 0
     episode_memory = (StateMemory(output_dir=args.output)
-                      if (args.state_memory == 'on' or args.rolling_handoff_steps > 0 or args.rolling_handoff_images > 0) else None)
+                      if (args.state_memory == 'on' or args.rolling_handoff_steps > 0 or args.rolling_handoff_images > 0 or args.rolling_handoff_turns > 0) else None)
     process = adapter.run(project, args.output, deadline.remaining(args.timeout), on_start,
                           max_robot_calls=hard_robot_cap)
     raw_events=args.output/'model_events.jsonl'
@@ -605,6 +615,7 @@ def main(argv=None, *, allow_client=False):
                 segment_events, returncode=process.returncode, finish_received=process.finish_received,
                 timed_out=process.timed_out, rolling_handoff_steps=args.rolling_handoff_steps,
                 rolling_handoff_images=args.rolling_handoff_images,
+                rolling_handoff_turns=args.rolling_handoff_turns,
                 thread_robot_calls=thread_robot_calls,
                 cleanup_reason=process.cleanup_reason, handoffs=handoff_count):
             mode = 'handoff'
