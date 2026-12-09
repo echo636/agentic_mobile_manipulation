@@ -417,7 +417,7 @@ def main(argv=None, *, allow_client=False):
         if _switch_on('--action-batch'):
             from manipulation_agent.agent.thin_harness import batch_catalog, batch_instructions
             catalog = batch_catalog(catalog, enabled=True)
-            instructions += '\n' + batch_instructions() + '\n'
+            instructions += '\n' + batch_instructions(mosaic=_switch_on('--mosaic-views')) + '\n'
     planner_config = None
     mcp_env_vars = ()
     judge_relay_config = None

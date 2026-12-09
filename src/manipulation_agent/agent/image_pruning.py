@@ -46,22 +46,66 @@ def rewrite_image_detail(node, detail):
     return node
 
 
-def prune_stale_images(payload, keep_latest_items=1, *, force_image_detail=None):
+def _compact_history_output(item):
+    """Collapse an older function_call_output into a single lean text line (keeps call_id intact)."""
+    if not isinstance(item, dict) or item.get('type') != 'function_call_output':
+        return replace_images(item)
+    out = item.get('output')
+    if not isinstance(out, list):
+        return replace_images(item)
+    import json as _json
+    kept_summary = None
+    for part in out:
+        if not isinstance(part, dict) or part.get('type') != 'input_text':
+            continue
+        txt = part.get('text') or ''
+        if txt.startswith('{'):
+            try:
+                obj = _json.loads(txt)
+                if isinstance(obj, dict):
+                    slim = {}
+                    for k in ('ok', 'rev', 'initialized', 'closed', 'effect', 'error', 'batch', 'clock', 'steps_left'):
+                        if k in obj:
+                            slim[k] = obj[k]
+                    kept_summary = _json.dumps(slim, ensure_ascii=False, separators=(',', ':'))
+                    break
+            except ValueError:
+                pass
+    if kept_summary is None:
+        return replace_images(item)
+    return {**item, 'output': [{'type': 'input_text', 'text': kept_summary}]}
+
+
+def prune_stale_images(payload, keep_latest_items=1, *, force_image_detail=None, compact_history=False):
     """Mutate the request copy; zero keeps all images for matched controls."""
     items = payload.get('input') if isinstance(payload, dict) else None
     stats = {'image_items': 0, 'kept_images': 0, 'dropped_images': 0}
+    if compact_history:
+        stats['compacted_outputs'] = 0
     if not isinstance(items, list):
         return stats
     counts = [(i, count_images(item)) for i, item in enumerate(items)]
     bearing = [(i, count) for i, count in counts if count]
     stats['image_items'] = len(bearing)
     keep_from = max(0, len(bearing) - keep_latest_items) if keep_latest_items else 0
+    latest_kept_idx = bearing[keep_from][0] if (bearing and keep_from < len(bearing)) else len(items)
     for position, (index, count) in enumerate(bearing):
         if position < keep_from:
-            items[index] = replace_images(items[index])
+            items[index] = _compact_history_output(items[index]) if compact_history else replace_images(items[index])
             stats['dropped_images'] += count
+            if compact_history:
+                stats['compacted_outputs'] += 1
         else:
             if force_image_detail:
                 items[index] = rewrite_image_detail(items[index], force_image_detail)
             stats['kept_images'] += count
+    if compact_history:
+        # Also compact image-free older function_call_outputs (e.g. 0-image stationary turns) before the latest image turn.
+        for i in range(latest_kept_idx):
+            it = items[i]
+            if isinstance(it, dict) and it.get('type') == 'function_call_output' and counts[i][1] == 0:
+                compacted = _compact_history_output(it)
+                if compacted is not it:
+                    items[i] = compacted
+                    stats['compacted_outputs'] += 1
     return stats

@@ -69,8 +69,10 @@ from .agent.thin_harness import (
     batch_catalog,
     batch_instructions,
     compact_receipt,
+    compose_quad_mosaic,
     fast_encode_image,
     resolve_batch_step,
+    select_smart_views,
 )
 from .tools.zoom_select import ZOOM_LIMIT, ZOOM_TOOL, compose_region, two_step_catalog, zoom_image, zoom_to_full
 
@@ -346,7 +348,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         receipt_next_step_on=False, vista_visual_memory=False, vista_notes=False,
                         vista_predict_observe=False, vista_state_dir=None,
                         thin_images=False, view_diff_dedup=False, compact_receipts=False,
-                        action_batch=False, image_detail='original'):
+                        action_batch=False, image_detail='original',
+                        smart_views=False, mosaic_views=False):
     """Freeze the bridge catalog and register it without changing its schemas.
 
     SDK Tool/FuncMetadata support schemas from external catalogs. The permissive
@@ -457,7 +460,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
         else None
     )
     view_diff = ViewDiffTracker() if view_diff_dedup else None
-    latest_obs_state = {'revision': None, 'views': {}}
+    latest_obs_state = {'revision': None, 'views': {}, 'last_front_was_screen': False}
     act_schema_info = {
         'act_props': ((next((s for s in catalog if s['name'] == 'act'), {}).get('inputSchema') or {}).get('properties') or {}),
         'look_props': ((next((s for s in catalog if s['name'] == 'look'), {}).get('inputSchema') or {}).get('properties') or {}),
@@ -483,37 +486,101 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     if isinstance(f, dict) and isinstance(f.get('view'), str) and isinstance(f.get('image_ref'), str)
                 }
 
-    async def _attach_rgb_observation(result: dict, extra_blocks: list, *, force_front: bool = False) -> list:
+    async def _attach_rgb_observation(
+        result: dict,
+        extra_blocks: list,
+        *,
+        force_front: bool = False,
+        tool_name: str = 'act',
+        primitives_executed: list[str] | None = None,
+    ) -> list:
         nonlocal segment_images
         observation = result.get('observation') if isinstance(result, dict) else None
         unchanged: list[str] = []
         image_blocks: list = []
         if isinstance(observation, dict) and observation.get('observation_mode') == 'rgb_only':
             frames = list(observation.get('images') or ())
-            raw_by_view: dict[str, bytes] = {}
-            frame_by_view: dict[str, dict] = {}
-            for frame in frames:
-                data = await asyncio.to_thread(fetch, url.rstrip('/') + '/image/' + quote(frame['image_ref'], safe=''))
-                if hashlib.sha256(data).hexdigest() != frame['sha256']:
-                    raise RuntimeError('RGB image content hash mismatch')
-                raw_by_view[frame['view']] = data
-                frame_by_view[frame['view']] = frame
-            if view_diff is not None:
-                force = {'front'} if force_front else None
-                changed_views, unchanged = view_diff.filter_changed(raw_by_view, force_views=force)
-            else:
-                changed_views = [f['view'] for f in frames]
+            frame_by_view = {f['view']: f for f in frames}
+            avail = [f['view'] for f in frames]
             meta = _img_meta()
-            for v in changed_views:
-                frame = frame_by_view[v]
-                out_data, out_mime = await asyncio.to_thread(_encode_inline, raw_by_view[v], frame['mime_type'])
-                label = (f'{frame["view"]}={frame["image_ref"]}' if compact_receipts
-                         else f'RGB view={frame["view"]}, image_ref={frame["image_ref"]}')
-                image_blocks.append(types.TextContent(type='text', text=label))
-                img_kwargs = {'type': 'image', 'data': base64.b64encode(out_data).decode(), 'mimeType': out_mime}
-                if meta is not None:
-                    img_kwargs['_meta'] = meta
-                image_blocks.append(types.ImageContent(**img_kwargs))
+
+            async def _fetch_verified(v: str) -> bytes:
+                fr = frame_by_view[v]
+                d = await asyncio.to_thread(fetch, url.rstrip('/') + '/image/' + quote(fr['image_ref'], safe=''))
+                if hashlib.sha256(d).hexdigest() != fr['sha256']:
+                    raise RuntimeError('RGB image content hash mismatch')
+                return d
+
+            if smart_views:
+                mode, chosen = select_smart_views(
+                    tool_name=tool_name,
+                    primitives_executed=list(primitives_executed or ()),
+                    ok=bool(result.get('ok', True)),
+                    screen_opened=force_front,
+                    last_front_was_screen=bool(latest_obs_state.get('last_front_was_screen')),
+                    available_views=avail,
+                )
+                if mode == 'none':
+                    unchanged = avail
+                    latest_obs_state['last_front_was_screen'] = False
+                elif mode == 'mosaic' and mosaic_views and len(chosen) >= 2:
+                    raw_by_view = {v: await _fetch_verified(v) for v in chosen}
+                    out_data, out_mime = await asyncio.to_thread(
+                        compose_quad_mosaic, raw_by_view, max_bytes=max_inline_image_bytes
+                    )
+                    image_blocks.append(types.TextContent(
+                        type='text',
+                        text='2x2 mosaic (TL=front, TR=right, BL=back, BR=left; local [0..1] per quadrant)',
+                    ))
+                    img_kwargs = {'type': 'image', 'data': base64.b64encode(out_data).decode(), 'mimeType': out_mime}
+                    if meta is not None:
+                        img_kwargs['_meta'] = meta
+                    image_blocks.append(types.ImageContent(**img_kwargs))
+                    latest_obs_state['last_front_was_screen'] = False
+                else:
+                    unchanged = [v for v in avail if v not in chosen]
+                    for v in chosen:
+                        raw_v = await _fetch_verified(v)
+                        fr = frame_by_view[v]
+                        out_data, out_mime = await asyncio.to_thread(_encode_inline, raw_v, fr['mime_type'])
+                        label = (f'{fr["view"]}={fr["image_ref"]}' if compact_receipts
+                                 else f'RGB view={fr["view"]}, image_ref={fr["image_ref"]}')
+                        image_blocks.append(types.TextContent(type='text', text=label))
+                        img_kwargs = {'type': 'image', 'data': base64.b64encode(out_data).decode(), 'mimeType': out_mime}
+                        if meta is not None:
+                            img_kwargs['_meta'] = meta
+                        image_blocks.append(types.ImageContent(**img_kwargs))
+                    latest_obs_state['last_front_was_screen'] = bool(force_front)
+            else:
+                raw_by_view = {f['view']: await _fetch_verified(f['view']) for f in frames}
+                if view_diff is not None:
+                    force = {'front'} if force_front else None
+                    changed_views, unchanged = view_diff.filter_changed(raw_by_view, force_views=force)
+                else:
+                    changed_views = avail
+                if mosaic_views and len(changed_views) >= 3:
+                    out_data, out_mime = await asyncio.to_thread(
+                        compose_quad_mosaic, {v: raw_by_view[v] for v in changed_views}, max_bytes=max_inline_image_bytes
+                    )
+                    image_blocks.append(types.TextContent(
+                        type='text',
+                        text='2x2 mosaic (TL=front, TR=right, BL=back, BR=left; local [0..1] per quadrant)',
+                    ))
+                    img_kwargs = {'type': 'image', 'data': base64.b64encode(out_data).decode(), 'mimeType': out_mime}
+                    if meta is not None:
+                        img_kwargs['_meta'] = meta
+                    image_blocks.append(types.ImageContent(**img_kwargs))
+                else:
+                    for v in changed_views:
+                        frame = frame_by_view[v]
+                        out_data, out_mime = await asyncio.to_thread(_encode_inline, raw_by_view[v], frame['mime_type'])
+                        label = (f'{frame["view"]}={frame["image_ref"]}' if compact_receipts
+                                 else f'RGB view={frame["view"]}, image_ref={frame["image_ref"]}')
+                        image_blocks.append(types.TextContent(type='text', text=label))
+                        img_kwargs = {'type': 'image', 'data': base64.b64encode(out_data).decode(), 'mimeType': out_mime}
+                        if meta is not None:
+                            img_kwargs['_meta'] = meta
+                        image_blocks.append(types.ImageContent(**img_kwargs))
         payload_out = compact_receipt(result, unchanged_views=unchanged or None) if compact_receipts else result
         if not compact_receipts and unchanged and isinstance(payload_out, dict):
             payload_out = {**payload_out, 'unchanged_views': unchanged}
@@ -802,7 +869,11 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                 force_front = bool(eff_now.get('screen_opened')) or (
                     name == 'act' and isinstance(arguments, dict) and arguments.get('primitive') == 'inventory'
                 )
-                return await _attach_rgb_observation(result, extra_blocks, force_front=force_front)
+                prims_now = ([str(arguments.get('primitive'))] if name == 'act' and isinstance(arguments, dict) and arguments.get('primitive')
+                             else ([name] if name == 'look' else []))
+                return await _attach_rgb_observation(
+                    result, extra_blocks, force_front=force_front, tool_name=name, primitives_executed=prims_now
+                )
             # Finish must reach bridge.request_finish while an action is pending.
             # The bridge sets only stop intent here; simulator access and scoring
             # still happen serially on its owner thread, after action cancellation.
@@ -969,7 +1040,11 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     'ok': all(s.get('ok') for s in step_log),
                     'steps': step_log,
                 }
-                return await _attach_rgb_observation(final_res, [], force_front=force_front)
+                prims_ran = [str(s.get('p')) for s in step_log if s.get('p')]
+                last_opened = bool(step_log and (step_log[-1].get('screen_opened') or step_log[-1].get('p') == 'inventory'))
+                return await _attach_rgb_observation(
+                    final_res, [], force_front=last_opened, tool_name='act_batch', primitives_executed=prims_ran
+                )
 
         registered.append(Tool(
             fn=invoke_act_batch, name=ACT_BATCH_TOOL['name'], description=ACT_BATCH_TOOL['description'],
@@ -1163,7 +1238,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
     if vista_hint:
         mcp_instructions += ' ' + vista_hint
     if action_batch:
-        mcp_instructions += ' ' + batch_instructions()
+        mcp_instructions += ' ' + batch_instructions(mosaic=mosaic_views)
     return FastMCP(
         'manipulation-agentic-system', tools=registered, host=host, port=port,
         instructions=mcp_instructions,
@@ -1206,7 +1281,7 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
               receipt_next_step_on=False,
               vista_visual_memory=False, vista_notes=False, vista_predict_observe=False, vista_state_dir=None,
               thin_images=False, view_diff_dedup=False, compact_receipts=False,
-              action_batch=False, image_detail='original'):
+              action_batch=False, image_detail='original', smart_views=False, mosaic_views=False):
     server = await create_server(url, host=host, port=port, finish_guard=finish_guard, guard_state=guard_state,
                                  enable_click_echo=enable_click_echo,
                                  max_inline_image_bytes=max_inline_image_bytes,
@@ -1228,7 +1303,7 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
                                  vista_predict_observe=vista_predict_observe, vista_state_dir=vista_state_dir,
                                  thin_images=thin_images, view_diff_dedup=view_diff_dedup,
                                  compact_receipts=compact_receipts, action_batch=action_batch,
-                                 image_detail=image_detail)
+                                 image_detail=image_detail, smart_views=smart_views, mosaic_views=mosaic_views)
     _startup('serving')
     if transport == 'stdio' and argument_tolerance:
         await run_stdio_parsing_string_arguments(server)
@@ -1320,6 +1395,10 @@ def main():
                         help='harness option: expose act_batch for sequential stop-on-error atomic action chunking')
     parser.add_argument('--image-detail', choices=('original', 'auto', 'low'), default='original',
                         help='harness option: codex/imageDetail metadata on returned ImageContent blocks')
+    parser.add_argument('--smart-views', choices=('off', 'on'), default='off',
+                        help='harness option: action-aware 0/1/4 view selection (omit stationary side/rear views)')
+    parser.add_argument('--mosaic-views', choices=('off', 'on'), default='off',
+                        help='harness option: pack multi-view observations into one 2x2 labeled contact sheet')
     args = parser.parse_args()
     asyncio.run(run(args.bridge, transport=args.transport, host=args.host, port=args.port,
                     finish_guard=args.finish_guard == 'on', guard_state=args.guard_state,
@@ -1355,7 +1434,9 @@ def main():
                     view_diff_dedup=args.view_diff_dedup == 'on',
                     compact_receipts=args.compact_receipts == 'on',
                     action_batch=args.action_batch == 'on',
-                    image_detail=args.image_detail))
+                    image_detail=args.image_detail,
+                    smart_views=args.smart_views == 'on',
+                    mosaic_views=args.mosaic_views == 'on'))
 
 
 if __name__ == '__main__':

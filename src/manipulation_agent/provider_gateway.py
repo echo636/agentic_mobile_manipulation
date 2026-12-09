@@ -74,7 +74,7 @@ class RequestQueue:
 
 
 def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max_attempts=3,
-                keep_latest_image_items=0, force_image_detail=None, stats_file=None):
+                keep_latest_image_items=0, force_image_detail=None, compact_history=False, stats_file=None):
     endpoint = urlsplit(upstream)
     if (endpoint.scheme not in {'http', 'https'} or not endpoint.netloc
             or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment):
@@ -140,16 +140,19 @@ def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max
                 self.close_connection = True
                 return
             image_stats = None
-            if keep_latest_image_items or force_image_detail:
+            if keep_latest_image_items or force_image_detail or compact_history:
                 try:
                     payload = json.loads(body)
                 except (ValueError, UnicodeDecodeError):
                     pass  # Preserve upstream handling of malformed requests.
                 else:
                     image_stats = prune_stale_images(
-                        payload, keep_latest_image_items, force_image_detail=force_image_detail
+                        payload, keep_latest_image_items,
+                        force_image_detail=force_image_detail,
+                        compact_history=compact_history,
                     )
-                    if image_stats['dropped_images'] or (force_image_detail and image_stats['kept_images']):
+                    if (image_stats['dropped_images'] or image_stats.get('compacted_outputs')
+                            or (force_image_detail and image_stats['kept_images'])):
                         body = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()
             if len(body) > MAX_FORWARDED_BYTES:
                 self.send_error(413)
@@ -248,11 +251,14 @@ def main():
                    help='Keep this many newest image-bearing input items; 0 preserves all images')
     p.add_argument('--force-image-detail', choices=['low', 'auto', 'high'], default=None,
                    help='Optional detail override on kept input_image items')
+    p.add_argument('--compact-history', action='store_true',
+                   help='Also collapse older function_call_output blocks to lean JSON summaries')
     p.add_argument('--stats-file', default=None, help='Optional JSONL path for byte/image pruning stats')
     args = p.parse_args()
     server = make_server(('127.0.0.1', args.port), args.upstream, args.max_inflight, ca_file=args.ca_file,
                          keep_latest_image_items=args.keep_latest_image_items,
                          force_image_detail=args.force_image_detail,
+                         compact_history=args.compact_history,
                          stats_file=args.stats_file)
     print(json.dumps(dict(status='ready', port=args.port, max_inflight=args.max_inflight)), flush=True)
     server.serve_forever()

@@ -14,8 +14,10 @@ from manipulation_agent.agent.thin_harness import (
     ViewDiffTracker,
     batch_catalog,
     compact_receipt,
+    compose_quad_mosaic,
     fast_encode_image,
     resolve_batch_step,
+    select_smart_views,
 )
 from manipulation_agent.clients.agy import HOOK_SCRIPT, AgyAdapter
 from manipulation_agent.clients.types import ClientConfig
@@ -184,6 +186,41 @@ class TestThinHarness(unittest.TestCase):
             self.assertIn('act_batch', gmd)
             self.assertNotIn('place_on_top', gmd)
             self.assertNotIn('placement_yaw_degrees', gmd)
+
+    def test_quad_mosaic_and_smart_views_and_compact_history(self):
+        raw = {v: _png_bytes(color=(40 + i * 40, 80, 120)) for i, v in enumerate(('front', 'right', 'back', 'left'))}
+        jpg, mime = compose_quad_mosaic(raw, max_bytes=0)
+        self.assertEqual(mime, 'image/jpeg')
+        self.assertGreater(len(jpg), 1000)
+        webp, wmime = compose_quad_mosaic(raw, max_bytes=9600)
+        self.assertEqual(wmime, 'image/webp')
+        self.assertLessEqual(len(webp), 9600)
+
+        avail = ['front', 'back', 'left', 'right']
+        self.assertEqual(select_smart_views(tool_name='initialize', primitives_executed=[], ok=True, screen_opened=False, last_front_was_screen=False, available_views=avail), ('mosaic', avail))
+        self.assertEqual(select_smart_views(tool_name='act_batch', primitives_executed=['craft', 'craft'], ok=True, screen_opened=False, last_front_was_screen=False, available_views=avail), ('none', []))
+        self.assertEqual(select_smart_views(tool_name='act_batch', primitives_executed=['put', 'put_fuel'], ok=True, screen_opened=False, last_front_was_screen=True, available_views=avail), ('single', ['front']))
+        self.assertEqual(select_smart_views(tool_name='act_batch', primitives_executed=['navigate_to', 'use'], ok=True, screen_opened=True, last_front_was_screen=False, available_views=avail), ('single', ['front']))
+
+        payload = {
+            'input': [
+                {'type': 'function_call_output', 'call_id': 'c1', 'output': [
+                    {'type': 'input_text', 'text': json.dumps({'ok': True, 'rev': 0, 'views': {'front': 'a', 'back': 'b'}, 'effect': {'primitive': 'take', 'items_moved': 6}})},
+                    {'type': 'input_text', 'text': 'front=a'},
+                    {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,AAA'},
+                ]},
+                {'type': 'function_call_output', 'call_id': 'c2', 'output': [
+                    {'type': 'input_text', 'text': json.dumps({'ok': True, 'rev': 1, 'views': {'front': 'c'}})},
+                    {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,BBB'},
+                ]},
+            ]
+        }
+        stats = prune_stale_images(payload, keep_latest_items=1, compact_history=True)
+        self.assertEqual(stats['dropped_images'], 1)
+        self.assertEqual(stats['compacted_outputs'], 1)
+        self.assertEqual(len(payload['input'][0]['output']), 1)
+        self.assertNotIn('views', payload['input'][0]['output'][0]['text'])
+        self.assertIn('items_moved', payload['input'][0]['output'][0]['text'])
 
 
 if __name__ == '__main__':
