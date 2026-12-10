@@ -1,0 +1,310 @@
+{
+ "task_id": "mc_workshop_toolkit_seed42_v2",
+ "public_instruction": "Get these items into your inventory: 1 iron pickaxe, 1 bucket, 4 glass blocks, 4 torches and 2 bread.",
+ "public_context": [
+  "You start in the central hall of a walled workshop. Four rooms open off the hall; the materials are stored in closed chests in those rooms. The workshop has furnaces and a crafting table."
+ ],
+ "world": {
+  "seed": 42,
+  "resolution": [
+   960,
+   540
+  ],
+  "gui_scale": 2,
+  "warmup_ticks": 100,
+  "initial_commands": [
+   "forceload add -64 -44 -26 -6",
+   "fill -64 118 -44 -26 118 -6 bedrock",
+   "fill -64 119 -44 -26 119 -6 smooth_stone",
+   "fill -60 120 -40 -60 124 -10 stone_bricks",
+   "fill -60 120 -40 -30 124 -40 stone_bricks",
+   "fill -50 120 -40 -50 124 -10 stone_bricks",
+   "fill -60 120 -30 -30 124 -30 stone_bricks",
+   "fill -40 120 -40 -40 124 -10 stone_bricks",
+   "fill -60 120 -20 -30 124 -20 stone_bricks",
+   "fill -30 120 -40 -30 124 -10 stone_bricks",
+   "fill -60 120 -10 -30 124 -10 stone_bricks",
+   "fill -46 120 -30 -44 122 -30 air",
+   "fill -46 120 -20 -44 122 -20 air",
+   "fill -50 120 -26 -50 122 -24 air",
+   "fill -40 120 -26 -40 122 -24 air",
+   "fill -49 119 -39 -41 119 -31 oak_planks",
+   "fill -39 119 -29 -31 119 -21 bricks",
+   "fill -49 119 -19 -41 119 -11 mossy_cobblestone",
+   "fill -59 119 -29 -51 119 -21 deepslate_tiles",
+   "setblock -42 120 -28 minecraft:furnace[facing=south]",
+   "setblock -55 120 -29 minecraft:furnace[facing=south]",
+   "setblock -45 120 -39 minecraft:crafting_table",
+   "setblock -59 120 -27 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:raw_iron\",count:6}]}",
+   "setblock -59 120 -23 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:cobblestone\",count:16}]}",
+   "setblock -31 120 -27 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:coal\",count:4}]}",
+   "setblock -31 120 -23 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:white_wool\",count:6}]}",
+   "setblock -47 120 -11 minecraft:chest[facing=north]{Items:[{Slot:0b,id:\"minecraft:oak_log\",count:2}]}",
+   "setblock -43 120 -11 minecraft:chest[facing=north]{Items:[{Slot:0b,id:\"minecraft:sand\",count:4}]}",
+   "setblock -48 120 -39 minecraft:chest[facing=south]{Items:[{Slot:0b,id:\"minecraft:wheat\",count:6}]}",
+   "setblock -42 120 -39 minecraft:chest[facing=south]{Items:[{Slot:0b,id:\"minecraft:apple\",count:3}]}",
+   "tp @s -44.5 120 -24.5 0 0",
+   "time set 1000",
+   "gamerule doDaylightCycle false",
+   "gamerule doWeatherCycle false",
+   "difficulty peaceful",
+   "gamerule doMobSpawning false",
+   "gamerule announceAdvancements false",
+   "gamerule sendCommandFeedback false"
+  ]
+ },
+ "goal": {
+  "all": [
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:iron_pickaxe"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:bucket"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:glass"
+     ],
+     "count": 4
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:torch"
+     ],
+     "count": 4
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:bread"
+     ],
+     "count": 2
+    }
+   }
+  ]
+ },
+ "reference": {
+  "note": "private: generator geometry for the reference flow and acceptance checks",
+  "spawn": [
+   -44.5,
+   120,
+   -24.5
+  ],
+  "doors": {
+   "N": [
+    [
+     -46,
+     120,
+     -30
+    ],
+    [
+     -44,
+     122,
+     -30
+    ]
+   ],
+   "S": [
+    [
+     -46,
+     120,
+     -20
+    ],
+    [
+     -44,
+     122,
+     -20
+    ]
+   ],
+   "W": [
+    [
+     -50,
+     120,
+     -26
+    ],
+    [
+     -50,
+     122,
+     -24
+    ]
+   ],
+   "E": [
+    [
+     -40,
+     120,
+     -26
+    ],
+    [
+     -40,
+     122,
+     -24
+    ]
+   ]
+  },
+  "furniture": {
+   "F1_hall_furnace": {
+    "pos": [
+     -42,
+     120,
+     -28
+    ],
+    "block": "furnace",
+    "facing": "south",
+    "items": null
+   },
+   "F2_west_furnace": {
+    "pos": [
+     -55,
+     120,
+     -29
+    ],
+    "block": "furnace",
+    "facing": "south",
+    "items": null
+   },
+   "table_north": {
+    "pos": [
+     -45,
+     120,
+     -39
+    ],
+    "block": "crafting_table",
+    "facing": null,
+    "items": null
+   },
+   "chest_W1_raw_iron": {
+    "pos": [
+     -59,
+     120,
+     -27
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "raw_iron",
+      6
+     ]
+    ]
+   },
+   "chest_W2_cobblestone": {
+    "pos": [
+     -59,
+     120,
+     -23
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "cobblestone",
+      16
+     ]
+    ]
+   },
+   "chest_E1_coal": {
+    "pos": [
+     -31,
+     120,
+     -27
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "coal",
+      4
+     ]
+    ]
+   },
+   "chest_E2_wool": {
+    "pos": [
+     -31,
+     120,
+     -23
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "white_wool",
+      6
+     ]
+    ]
+   },
+   "chest_S1_oak_log": {
+    "pos": [
+     -47,
+     120,
+     -11
+    ],
+    "block": "chest",
+    "facing": "north",
+    "items": [
+     [
+      "oak_log",
+      2
+     ]
+    ]
+   },
+   "chest_S2_sand": {
+    "pos": [
+     -43,
+     120,
+     -11
+    ],
+    "block": "chest",
+    "facing": "north",
+    "items": [
+     [
+      "sand",
+      4
+     ]
+    ]
+   },
+   "chest_N1_wheat": {
+    "pos": [
+     -48,
+     120,
+     -39
+    ],
+    "block": "chest",
+    "facing": "south",
+    "items": [
+     [
+      "wheat",
+      6
+     ]
+    ]
+   },
+   "chest_N2_apple": {
+    "pos": [
+     -42,
+     120,
+     -39
+    ],
+    "block": "chest",
+    "facing": "south",
+    "items": [
+     [
+      "apple",
+      3
+     ]
+    ]
+   }
+  }
+ }
+}

@@ -1,0 +1,498 @@
+{
+ "task_id": "mc_quarry_progression_seed42_v3",
+ "public_instruction": "Craft and hold these items in your inventory: 1 diamond pickaxe, 1 diamond sword, 1 golden apple, and 1 bucket.",
+ "public_context": [
+  "You start empty-handed in the central plaza of an open-air quarry workshop equipped with a crafting table, a blast furnace, and a regular furnace.",
+  "Four colored wings open off the plaza: north oak planks (standing oak logs and supply chests), east sandstone (exposed stone and coal ore veins), south red sandstone (iron ore vein), and west dark deepslate tiles (deep gold and diamond ore veins).",
+  "Standard Minecraft mining tool tiers apply: equip the proper pickaxe with select before mining harder ores."
+ ],
+ "world": {
+  "seed": 42,
+  "resolution": [
+   960,
+   540
+  ],
+  "gui_scale": 2,
+  "warmup_ticks": 100,
+  "initial_commands": [
+   "forceload add -64 -44 -26 -6",
+   "fill -64 118 -44 -26 118 -6 bedrock",
+   "fill -64 119 -44 -26 119 -6 smooth_stone",
+   "fill -60 120 -40 -60 124 -10 stone_bricks",
+   "fill -60 120 -40 -30 124 -40 stone_bricks",
+   "fill -50 120 -40 -50 124 -10 stone_bricks",
+   "fill -60 120 -30 -30 124 -30 stone_bricks",
+   "fill -40 120 -40 -40 124 -10 stone_bricks",
+   "fill -60 120 -20 -30 124 -20 stone_bricks",
+   "fill -30 120 -40 -30 124 -10 stone_bricks",
+   "fill -60 120 -10 -30 124 -10 stone_bricks",
+   "fill -46 120 -30 -44 122 -30 air",
+   "fill -46 120 -20 -44 122 -20 air",
+   "fill -50 120 -26 -50 122 -24 air",
+   "fill -40 120 -26 -40 122 -24 air",
+   "fill -49 119 -39 -41 119 -31 oak_planks",
+   "fill -39 119 -29 -31 119 -21 sandstone",
+   "fill -49 119 -19 -41 119 -11 red_sandstone",
+   "fill -59 119 -29 -51 119 -21 deepslate_tiles",
+   "setblock -48 120 -28 minecraft:crafting_table",
+   "setblock -42 120 -28 minecraft:blast_furnace[facing=south]",
+   "setblock -42 120 -22 minecraft:furnace[facing=north]",
+   "setblock -48 120 -38 minecraft:chest[facing=south]{Items:[{Slot:0b,id:\"minecraft:apple\",count:4}]}",
+   "setblock -42 120 -38 minecraft:chest[facing=south]{Items:[{Slot:0b,id:\"minecraft:feather\",count:6}]}",
+   "setblock -47 120 -35 minecraft:oak_log",
+   "setblock -47 121 -35 minecraft:oak_log",
+   "setblock -45 120 -35 minecraft:oak_log",
+   "setblock -45 121 -35 minecraft:oak_log",
+   "setblock -43 120 -35 minecraft:oak_log",
+   "setblock -43 121 -35 minecraft:oak_log",
+   "setblock -34 120 -28 minecraft:stone",
+   "setblock -34 121 -28 minecraft:stone",
+   "setblock -34 120 -27 minecraft:stone",
+   "setblock -34 121 -27 minecraft:stone",
+   "setblock -34 120 -26 minecraft:stone",
+   "setblock -34 121 -26 minecraft:stone",
+   "setblock -34 120 -24 minecraft:coal_ore",
+   "setblock -34 121 -24 minecraft:coal_ore",
+   "setblock -34 120 -23 minecraft:coal_ore",
+   "setblock -34 121 -23 minecraft:coal_ore",
+   "setblock -34 120 -22 minecraft:coal_ore",
+   "setblock -34 121 -22 minecraft:coal_ore",
+   "setblock -47 120 -14 minecraft:iron_ore",
+   "setblock -47 121 -14 minecraft:iron_ore",
+   "setblock -46 120 -14 minecraft:iron_ore",
+   "setblock -46 121 -14 minecraft:iron_ore",
+   "setblock -45 120 -14 minecraft:iron_ore",
+   "setblock -45 121 -14 minecraft:iron_ore",
+   "setblock -44 120 -14 minecraft:iron_ore",
+   "setblock -44 121 -14 minecraft:iron_ore",
+   "setblock -43 120 -14 minecraft:iron_ore",
+   "setblock -43 121 -14 minecraft:iron_ore",
+   "setblock -56 120 -28 minecraft:gold_ore",
+   "setblock -56 121 -28 minecraft:gold_ore",
+   "setblock -56 120 -27 minecraft:gold_ore",
+   "setblock -56 121 -27 minecraft:gold_ore",
+   "setblock -56 120 -26 minecraft:gold_ore",
+   "setblock -56 121 -26 minecraft:gold_ore",
+   "setblock -57 120 -28 minecraft:gold_ore",
+   "setblock -57 121 -28 minecraft:gold_ore",
+   "setblock -57 120 -27 minecraft:gold_ore",
+   "setblock -57 121 -27 minecraft:gold_ore",
+   "setblock -56 120 -24 minecraft:diamond_ore",
+   "setblock -56 121 -24 minecraft:diamond_ore",
+   "setblock -56 120 -23 minecraft:diamond_ore",
+   "setblock -56 121 -23 minecraft:diamond_ore",
+   "setblock -56 120 -22 minecraft:diamond_ore",
+   "setblock -56 121 -22 minecraft:diamond_ore",
+   "setblock -57 120 -24 minecraft:diamond_ore",
+   "setblock -57 121 -24 minecraft:diamond_ore",
+   "tp @s -44.5 120 -24.5 0 0",
+   "time set 1000",
+   "gamerule doDaylightCycle false",
+   "gamerule doWeatherCycle false",
+   "difficulty peaceful",
+   "gamerule doMobSpawning false",
+   "gamerule announceAdvancements false",
+   "gamerule sendCommandFeedback false"
+  ]
+ },
+ "goal": {
+  "all": [
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:diamond_pickaxe"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:diamond_sword"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:golden_apple"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:bucket"
+     ],
+     "count": 1
+    }
+   }
+  ]
+ },
+ "reference": {
+  "note": "private: generator geometry for reference flows and acceptance gates",
+  "spawn": [
+   -44.5,
+   120,
+   -24.5
+  ],
+  "doors": {
+   "N": [
+    [
+     -46,
+     120,
+     -30
+    ],
+    [
+     -44,
+     122,
+     -30
+    ]
+   ],
+   "S": [
+    [
+     -46,
+     120,
+     -20
+    ],
+    [
+     -44,
+     122,
+     -20
+    ]
+   ],
+   "W": [
+    [
+     -50,
+     120,
+     -26
+    ],
+    [
+     -50,
+     122,
+     -24
+    ]
+   ],
+   "E": [
+    [
+     -40,
+     120,
+     -26
+    ],
+    [
+     -40,
+     122,
+     -24
+    ]
+   ]
+  },
+  "furniture": {
+   "table_hall": {
+    "pos": [
+     -48,
+     120,
+     -28
+    ],
+    "block": "crafting_table",
+    "facing": null,
+    "items": null
+   },
+   "blast_hall": {
+    "pos": [
+     -42,
+     120,
+     -28
+    ],
+    "block": "blast_furnace",
+    "facing": "south",
+    "items": null
+   },
+   "furnace_hall": {
+    "pos": [
+     -42,
+     120,
+     -22
+    ],
+    "block": "furnace",
+    "facing": "north",
+    "items": null
+   },
+   "chest_N1_apple": {
+    "pos": [
+     -48,
+     120,
+     -38
+    ],
+    "block": "chest",
+    "facing": "south",
+    "items": [
+     [
+      "apple",
+      4
+     ]
+    ]
+   },
+   "chest_N2_feather": {
+    "pos": [
+     -42,
+     120,
+     -38
+    ],
+    "block": "chest",
+    "facing": "south",
+    "items": [
+     [
+      "feather",
+      6
+     ]
+    ]
+   }
+  },
+  "ore_veins": {
+   "oak_log": [
+    [
+     -47,
+     120,
+     -35
+    ],
+    [
+     -47,
+     121,
+     -35
+    ],
+    [
+     -45,
+     120,
+     -35
+    ],
+    [
+     -45,
+     121,
+     -35
+    ],
+    [
+     -43,
+     120,
+     -35
+    ],
+    [
+     -43,
+     121,
+     -35
+    ]
+   ],
+   "stone": [
+    [
+     -34,
+     120,
+     -28
+    ],
+    [
+     -34,
+     121,
+     -28
+    ],
+    [
+     -34,
+     120,
+     -27
+    ],
+    [
+     -34,
+     121,
+     -27
+    ],
+    [
+     -34,
+     120,
+     -26
+    ],
+    [
+     -34,
+     121,
+     -26
+    ]
+   ],
+   "coal_ore": [
+    [
+     -34,
+     120,
+     -24
+    ],
+    [
+     -34,
+     121,
+     -24
+    ],
+    [
+     -34,
+     120,
+     -23
+    ],
+    [
+     -34,
+     121,
+     -23
+    ],
+    [
+     -34,
+     120,
+     -22
+    ],
+    [
+     -34,
+     121,
+     -22
+    ]
+   ],
+   "iron_ore": [
+    [
+     -47,
+     120,
+     -14
+    ],
+    [
+     -47,
+     121,
+     -14
+    ],
+    [
+     -46,
+     120,
+     -14
+    ],
+    [
+     -46,
+     121,
+     -14
+    ],
+    [
+     -45,
+     120,
+     -14
+    ],
+    [
+     -45,
+     121,
+     -14
+    ],
+    [
+     -44,
+     120,
+     -14
+    ],
+    [
+     -44,
+     121,
+     -14
+    ],
+    [
+     -43,
+     120,
+     -14
+    ],
+    [
+     -43,
+     121,
+     -14
+    ]
+   ],
+   "gold_ore": [
+    [
+     -56,
+     120,
+     -28
+    ],
+    [
+     -56,
+     121,
+     -28
+    ],
+    [
+     -56,
+     120,
+     -27
+    ],
+    [
+     -56,
+     121,
+     -27
+    ],
+    [
+     -56,
+     120,
+     -26
+    ],
+    [
+     -56,
+     121,
+     -26
+    ],
+    [
+     -57,
+     120,
+     -28
+    ],
+    [
+     -57,
+     121,
+     -28
+    ],
+    [
+     -57,
+     120,
+     -27
+    ],
+    [
+     -57,
+     121,
+     -27
+    ]
+   ],
+   "diamond_ore": [
+    [
+     -56,
+     120,
+     -24
+    ],
+    [
+     -56,
+     121,
+     -24
+    ],
+    [
+     -56,
+     120,
+     -23
+    ],
+    [
+     -56,
+     121,
+     -23
+    ],
+    [
+     -56,
+     120,
+     -22
+    ],
+    [
+     -56,
+     121,
+     -22
+    ],
+    [
+     -57,
+     120,
+     -24
+    ],
+    [
+     -57,
+     121,
+     -24
+    ]
+   ]
+  }
+ }
+}

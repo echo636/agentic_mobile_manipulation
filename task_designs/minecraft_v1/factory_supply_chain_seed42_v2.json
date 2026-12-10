@@ -1,0 +1,651 @@
+{
+ "task_id": "mc_factory_supply_chain_seed42_v2",
+ "public_instruction": "Get these items into your inventory: 2 pistons, 1 dispenser, 16 rails, 2 lanterns, 1 cake, 1 bookshelf, 16 glass panes, 4 baked potatoes, 4 stone bricks, and 1 block of gold.",
+ "public_context": [
+  "You start in the middle of an east-west central corridor inside a 6-wing open-air factory.",
+  "Three wings open to the north: northwest oak planks (wood, sugar cane, leather, crafting table), north-center bricks (coal, raw iron, raw gold, blast furnace), northeast quartz (redstone, string, furnace).",
+  "Three wings open to the south: southwest mossy cobblestone (cobblestone, sand, furnace), south-center sandstone (wheat, potato, egg, milk buckets, smoker), southeast dark deepslate tiles (extra crafting table and miscellaneous storage)."
+ ],
+ "world": {
+  "seed": 42,
+  "resolution": [
+   960,
+   540
+  ],
+  "gui_scale": 2,
+  "warmup_ticks": 100,
+  "initial_commands": [
+   "forceload add -74 -44 -30 -10",
+   "fill -74 118 -44 -30 118 -10 bedrock",
+   "fill -74 119 -44 -30 119 -10 smooth_stone",
+   "fill -70 120 -40 -34 124 -40 stone_bricks",
+   "fill -70 120 -14 -34 124 -14 stone_bricks",
+   "fill -70 120 -40 -70 124 -14 stone_bricks",
+   "fill -34 120 -40 -34 124 -14 stone_bricks",
+   "fill -70 120 -30 -34 124 -30 stone_bricks",
+   "fill -70 120 -24 -34 124 -24 stone_bricks",
+   "fill -58 120 -40 -58 124 -30 stone_bricks",
+   "fill -46 120 -40 -46 124 -30 stone_bricks",
+   "fill -58 120 -24 -58 124 -14 stone_bricks",
+   "fill -46 120 -24 -46 124 -14 stone_bricks",
+   "fill -65 120 -30 -63 122 -30 air",
+   "fill -53 120 -30 -51 122 -30 air",
+   "fill -41 120 -30 -39 122 -30 air",
+   "fill -65 120 -24 -63 122 -24 air",
+   "fill -53 120 -24 -51 122 -24 air",
+   "fill -41 120 -24 -39 122 -24 air",
+   "fill -69 119 -39 -59 119 -31 oak_planks",
+   "fill -57 119 -39 -47 119 -31 bricks",
+   "fill -45 119 -39 -35 119 -31 quartz_block",
+   "fill -69 119 -23 -59 119 -15 mossy_cobblestone",
+   "fill -57 119 -23 -47 119 -15 sandstone",
+   "fill -45 119 -23 -35 119 -15 deepslate_tiles",
+   "setblock -64 120 -38 minecraft:crafting_table",
+   "setblock -68 120 -38 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:oak_log\",count:8}]}",
+   "setblock -68 120 -35 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:sugar_cane\",count:18}]}",
+   "setblock -68 120 -32 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:leather\",count:4}]}",
+   "setblock -52 120 -38 minecraft:blast_furnace[facing=south]",
+   "setblock -55 120 -38 minecraft:chest[facing=south]{Items:[{Slot:0b,id:\"minecraft:coal\",count:12}]}",
+   "setblock -49 120 -38 minecraft:chest[facing=south]{Items:[{Slot:0b,id:\"minecraft:raw_iron\",count:14}]}",
+   "setblock -56 120 -34 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:raw_gold\",count:10}]}",
+   "setblock -40 120 -38 minecraft:furnace[facing=south]",
+   "setblock -36 120 -38 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:redstone\",count:6}]}",
+   "setblock -36 120 -35 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:string\",count:4}]}",
+   "setblock -36 120 -32 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:feather\",count:6}]}",
+   "setblock -64 120 -16 minecraft:furnace[facing=north]",
+   "setblock -68 120 -16 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:cobblestone\",count:24}]}",
+   "setblock -68 120 -19 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:sand\",count:8}]}",
+   "setblock -68 120 -22 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:bricks\",count:8}]}",
+   "setblock -52 120 -16 minecraft:smoker[facing=north]",
+   "setblock -55 120 -16 minecraft:chest[facing=north]{Items:[{Slot:0b,id:\"minecraft:wheat\",count:6}]}",
+   "setblock -49 120 -16 minecraft:chest[facing=north]{Items:[{Slot:0b,id:\"minecraft:potato\",count:4}]}",
+   "setblock -56 120 -20 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:egg\",count:2}]}",
+   "setblock -48 120 -20 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:milk_bucket\",count:1},{Slot:1b,id:\"minecraft:milk_bucket\",count:1},{Slot:2b,id:\"minecraft:milk_bucket\",count:1}]}",
+   "setblock -40 120 -16 minecraft:crafting_table",
+   "setblock -36 120 -16 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:white_wool\",count:6}]}",
+   "setblock -36 120 -20 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:apple\",count:4}]}",
+   "tp @s -51.5 120 -26.5 0 0",
+   "time set 1000",
+   "gamerule doDaylightCycle false",
+   "gamerule doWeatherCycle false",
+   "difficulty peaceful",
+   "gamerule doMobSpawning false",
+   "gamerule announceAdvancements false",
+   "gamerule sendCommandFeedback false"
+  ]
+ },
+ "goal": {
+  "all": [
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:piston"
+     ],
+     "count": 2
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:dispenser"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:rail"
+     ],
+     "count": 16
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:lantern"
+     ],
+     "count": 2
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:cake"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:bookshelf"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:glass_pane"
+     ],
+     "count": 16
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:baked_potato"
+     ],
+     "count": 4
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:stone_bricks"
+     ],
+     "count": 4
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:gold_block"
+     ],
+     "count": 1
+    }
+   }
+  ]
+ },
+ "reference": {
+  "note": "private: generator geometry for reference flows and acceptance gates",
+  "spawn": [
+   -51.5,
+   120,
+   -26.5
+  ],
+  "doors": {
+   "NW": [
+    [
+     -65,
+     120,
+     -30
+    ],
+    [
+     -63,
+     122,
+     -30
+    ]
+   ],
+   "NC": [
+    [
+     -53,
+     120,
+     -30
+    ],
+    [
+     -51,
+     122,
+     -30
+    ]
+   ],
+   "NE": [
+    [
+     -41,
+     120,
+     -30
+    ],
+    [
+     -39,
+     122,
+     -30
+    ]
+   ],
+   "SW": [
+    [
+     -65,
+     120,
+     -24
+    ],
+    [
+     -63,
+     122,
+     -24
+    ]
+   ],
+   "SC": [
+    [
+     -53,
+     120,
+     -24
+    ],
+    [
+     -51,
+     122,
+     -24
+    ]
+   ],
+   "SE": [
+    [
+     -41,
+     120,
+     -24
+    ],
+    [
+     -39,
+     122,
+     -24
+    ]
+   ]
+  },
+  "rooms": {
+   "NW": {
+    "a": [
+     -69,
+     -39
+    ],
+    "b": [
+     -59,
+     -31
+    ],
+    "floor": "oak_planks"
+   },
+   "NC": {
+    "a": [
+     -57,
+     -39
+    ],
+    "b": [
+     -47,
+     -31
+    ],
+    "floor": "bricks"
+   },
+   "NE": {
+    "a": [
+     -45,
+     -39
+    ],
+    "b": [
+     -35,
+     -31
+    ],
+    "floor": "quartz_block"
+   },
+   "SW": {
+    "a": [
+     -69,
+     -23
+    ],
+    "b": [
+     -59,
+     -15
+    ],
+    "floor": "mossy_cobblestone"
+   },
+   "SC": {
+    "a": [
+     -57,
+     -23
+    ],
+    "b": [
+     -47,
+     -15
+    ],
+    "floor": "sandstone"
+   },
+   "SE": {
+    "a": [
+     -45,
+     -23
+    ],
+    "b": [
+     -35,
+     -15
+    ],
+    "floor": "deepslate_tiles"
+   }
+  },
+  "furniture": {
+   "table_NW": {
+    "pos": [
+     -64,
+     120,
+     -38
+    ],
+    "block": "crafting_table",
+    "facing": null,
+    "items": null
+   },
+   "chest_NW1_oak_log": {
+    "pos": [
+     -68,
+     120,
+     -38
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "oak_log",
+      8
+     ]
+    ]
+   },
+   "chest_NW2_sugar_cane": {
+    "pos": [
+     -68,
+     120,
+     -35
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "sugar_cane",
+      18
+     ]
+    ]
+   },
+   "chest_NW3_leather": {
+    "pos": [
+     -68,
+     120,
+     -32
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "leather",
+      4
+     ]
+    ]
+   },
+   "blast_NC": {
+    "pos": [
+     -52,
+     120,
+     -38
+    ],
+    "block": "blast_furnace",
+    "facing": "south",
+    "items": null
+   },
+   "chest_NC1_coal": {
+    "pos": [
+     -55,
+     120,
+     -38
+    ],
+    "block": "chest",
+    "facing": "south",
+    "items": [
+     [
+      "coal",
+      12
+     ]
+    ]
+   },
+   "chest_NC2_raw_iron": {
+    "pos": [
+     -49,
+     120,
+     -38
+    ],
+    "block": "chest",
+    "facing": "south",
+    "items": [
+     [
+      "raw_iron",
+      14
+     ]
+    ]
+   },
+   "chest_NC3_raw_gold": {
+    "pos": [
+     -56,
+     120,
+     -34
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "raw_gold",
+      10
+     ]
+    ]
+   },
+   "furnace_NE": {
+    "pos": [
+     -40,
+     120,
+     -38
+    ],
+    "block": "furnace",
+    "facing": "south",
+    "items": null
+   },
+   "chest_NE1_redstone": {
+    "pos": [
+     -36,
+     120,
+     -38
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "redstone",
+      6
+     ]
+    ]
+   },
+   "chest_NE2_string": {
+    "pos": [
+     -36,
+     120,
+     -35
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "string",
+      4
+     ]
+    ]
+   },
+   "chest_NE3_feather": {
+    "pos": [
+     -36,
+     120,
+     -32
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "feather",
+      6
+     ]
+    ]
+   },
+   "furnace_SW": {
+    "pos": [
+     -64,
+     120,
+     -16
+    ],
+    "block": "furnace",
+    "facing": "north",
+    "items": null
+   },
+   "chest_SW1_cobblestone": {
+    "pos": [
+     -68,
+     120,
+     -16
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "cobblestone",
+      24
+     ]
+    ]
+   },
+   "chest_SW2_sand": {
+    "pos": [
+     -68,
+     120,
+     -19
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "sand",
+      8
+     ]
+    ]
+   },
+   "chest_SW3_bricks": {
+    "pos": [
+     -68,
+     120,
+     -22
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "bricks",
+      8
+     ]
+    ]
+   },
+   "smoker_SC": {
+    "pos": [
+     -52,
+     120,
+     -16
+    ],
+    "block": "smoker",
+    "facing": "north",
+    "items": null
+   },
+   "chest_SC1_wheat": {
+    "pos": [
+     -55,
+     120,
+     -16
+    ],
+    "block": "chest",
+    "facing": "north",
+    "items": [
+     [
+      "wheat",
+      6
+     ]
+    ]
+   },
+   "chest_SC2_potato": {
+    "pos": [
+     -49,
+     120,
+     -16
+    ],
+    "block": "chest",
+    "facing": "north",
+    "items": [
+     [
+      "potato",
+      4
+     ]
+    ]
+   },
+   "chest_SC3_egg": {
+    "pos": [
+     -56,
+     120,
+     -20
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "egg",
+      2
+     ]
+    ]
+   },
+   "chest_SC4_milk": {
+    "pos": [
+     -48,
+     120,
+     -20
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "milk_bucket",
+      1
+     ],
+     [
+      "milk_bucket",
+      1
+     ],
+     [
+      "milk_bucket",
+      1
+     ]
+    ]
+   },
+   "table_SE": {
+    "pos": [
+     -40,
+     120,
+     -16
+    ],
+    "block": "crafting_table",
+    "facing": null,
+    "items": null
+   },
+   "chest_SE1_wool": {
+    "pos": [
+     -36,
+     120,
+     -16
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "white_wool",
+      6
+     ]
+    ]
+   },
+   "chest_SE2_apple": {
+    "pos": [
+     -36,
+     120,
+     -20
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "apple",
+      4
+     ]
+    ]
+   }
+  }
+ }
+}
