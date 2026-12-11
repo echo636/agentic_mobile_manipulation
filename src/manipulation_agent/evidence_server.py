@@ -15,12 +15,13 @@ import tempfile
 from mcp import types
 from PIL import Image
 
-from .agent.action_outcome import accepted, classify
+from .agent.action_outcome import PLACEMENTS, accepted, classify
 from .agent.navigation_memory import NavigationMemory, NAVIGATION_MEMORY_TOOLS
 from .agent.navigation_progress import panorama, public_progress, update_progress
 from .tools.feedback_help import feedback_tool_description, with_action_intent
 from .agent.action_evidence import EvidenceMemory, INSPECT_TOOL, digest, sample, valid_point
 from .agent.placement_history import PHOTO_LABEL, PlacementHistory
+from .observations.boundary import ERROR_MESSAGES
 from .runtime.elapsed_clock import elapsed_seconds
 
 VIEWS = {'front', 'back', 'left', 'right'}
@@ -91,20 +92,21 @@ def public_result(name, args, raw, *, controller_feedback=False, previous_hand=N
         wipe_reported = primitive == 'wipe' and status in {'completed', 'not_completed'}
         attachment_reported = primitive in {'attach', 'hang'} and status in {'completed', 'not_attached'}
         switch_action = primitive in {'toggle_on', 'toggle_off'}
-        if controller_feedback or status == 'not_executed' or wipe_reported or attachment_reported or switch_action:
+        pick_or_place = primitive == 'grasp' or primitive in PLACEMENTS
+        if controller_feedback or status == 'not_executed' or wipe_reported or attachment_reported or switch_action or pick_or_place:
             effect.update(status=status, message=message)
             if attachment_reported and outcome == 'success':
                 effect['verification'] = 'attachment_after_settling'
             elif switch_action and outcome == 'success':
                 effect['verification'] = raw['effect']['verification']
-            elif status in {'not_executed', 'not_attached'} or (switch_action and outcome == 'failed'):
+            elif (status in {'not_executed', 'not_attached'} or (switch_action and outcome == 'failed')
+                  or (pick_or_place and outcome != 'unconfirmed')):
                 effect['verification'] = 'manipulation_controller'
             receipt = {'ok': {'success': True, 'failed': False, 'unconfirmed': None}[outcome],
                        'effect': effect, 'hand': {'state': hand}}
             if controller_feedback:
                 receipt['outcome'] = outcome
-            if outcome == 'failed' and code in {'empty_hand', 'hand_occupied'}:
-                # The same public gripper error also corrects the episode's hand memory.
+            if outcome == 'failed' and (code in {'empty_hand', 'hand_occupied'} or (pick_or_place and code in ERROR_MESSAGES)):
                 receipt['error'] = {'code': code}
             return receipt
         return {'ok': True, 'effect': effect, 'hand': {'state': hand}}

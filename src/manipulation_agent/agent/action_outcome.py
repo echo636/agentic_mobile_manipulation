@@ -1,6 +1,6 @@
 """Public primitive outcomes from navigation, actuator commands and gripper measurements."""
 
-from ..observations.boundary import ATTACHMENT_FAILURES, ATTACHMENT_SUCCESS, ERROR_MESSAGES, LOCAL_STANCE_MESSAGES, RELEASED_STAGES, SWITCH_SUCCESS
+from ..observations.boundary import ATTACHMENT_FAILURES, ATTACHMENT_SUCCESS, ERROR_MESSAGES, LOCAL_STANCE_MESSAGES, RELEASE_FAILURE_MESSAGES, SWITCH_SUCCESS
 
 NAVIGATION = {
     'reached': ('success', 'Reached the selected destination.'),
@@ -33,8 +33,12 @@ COMMAND_PROBLEMS = {
     'navigation_stalled': 'The base made no navigation progress.',
     'navigation_path_blocked': 'The selected route was blocked.',
 }
-PLACEMENTS = {'place_on_top', 'place_inside', 'place_under', 'place_next_to'}
-AFTER_RELEASE = RELEASED_STAGES
+PLACEMENTS = {
+    'place_on_top': 'on top of', 'place_inside': 'inside',
+    'place_under': 'under', 'place_next_to': 'next to',
+}
+
+
 
 # These codes originate in simulator state checks. Describe only the rejected
 # operation, even when the lower-level diagnostic knows the state of the world.
@@ -105,6 +109,8 @@ def classify(primitive, raw, hand, previous_hand):
     completed = motor_completed and motor.get('verification') == 'executor_operation_only'
 
     if primitive in PLACEMENTS and raw.get('ok') is False:
+        if error.get('code') == 'postcondition_error' and error.get('stage') in RELEASE_FAILURE_MESSAGES:
+            return 'failed', 'failed_after_release', RELEASE_FAILURE_MESSAGES[error['stage']]
         if error.get('stage') == 'released_rolled_back':
             return 'failed', 'not_placed', 'Placement failed. The original grasp was restored.'
         if error.get('stage') == 'rollback_unconfirmed':
@@ -117,6 +123,8 @@ def classify(primitive, raw, hand, previous_hand):
     if dispatched is False or (dispatched is None and raw.get('ok') is False
                                and (selection_refused or precondition_refused)):
         return 'failed', 'not_executed', refusal_reason(primitive, error)
+    if primitive == 'grasp' and raw.get('ok') is False and code == 'grasp_load_limit':
+        return 'failed', 'not_executed', ERROR_MESSAGES[code]
     problem = COMMAND_PROBLEMS.get(code)
     if primitive in SWITCH_SUCCESS:
         if motor_completed and motor.get('verification') == 'switch_state_after_step':
@@ -164,23 +172,21 @@ def classify(primitive, raw, hand, previous_hand):
         return 'unconfirmed', 'command_completed', 'Closing command completed. This command can shut several panels of the selected object together.'
     if completed and primitive == 'attach':
         return 'unconfirmed', 'command_completed', 'Attachment command completed.'
+    if primitive == 'grasp' and raw.get('ok') is False:
+        return 'failed', 'incomplete', 'The grasp controller reported failure.'
     if primitive == 'grasp' and (dispatched is True or completed):
         if hand == 'empty':
             return 'failed', 'incomplete', 'The gripper is empty after the grasp.'
-        if raw.get('ok') is False and error.get('code') == 'postcondition_error':
-            return 'failed', 'incomplete', 'The grasp controller reported failure.'
         if hand == 'holding' and previous_hand == 'empty':
             return 'success', 'completed', 'The gripper now holds an object.'
         if completed:
-            return 'success', 'completed', 'Grasp command succeeded.'
+            return 'success', 'completed', 'Grasp succeeded on the selected object.'
         return 'unconfirmed', 'started', 'Grasp attempted. Pickup unconfirmed.'
     if primitive in PLACEMENTS:
-        # These motor paths all passed the release command. Suppress their
-        # simulator-only support, containment and payload checks on both paths.
-        if ((completed and (motor.get('local_adjustment') or {}).get('operation_committed') is True)
-                or (raw.get('ok') is False and error.get('code') == 'postcondition_error'
-                    and error.get('stage') in AFTER_RELEASE)):
-            return 'unconfirmed', 'release_executed', 'Released. Final placement unconfirmed.'
+        if completed and (motor.get('local_adjustment') or {}).get('operation_committed') is not False:
+            return 'success', 'completed', f'Placement succeeded {PLACEMENTS[primitive]} the selected target.'
+        if raw.get('ok') is False:
+            return 'failed', 'incomplete', ERROR_MESSAGES.get(code) or 'Placement failed.'
     if primitive == 'release' and previous_hand == 'holding' and hand == 'empty':
         return 'success', 'completed', 'The gripper released its load.'
     if dispatched is True:

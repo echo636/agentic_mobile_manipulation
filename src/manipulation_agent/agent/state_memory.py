@@ -250,6 +250,8 @@ def _is_anonymous_id(value: Any, prefix: str) -> bool:
 
 
 def _format_entity_id(entity_id: str, info: dict[str, Any] | None) -> str:
+    if (info or {}).get('model_label'):
+        return f"{entity_id} [your label: {info['model_label']}]"
     label = (info or {}).get('label')
     if isinstance(label, str) and label and label != entity_id:
         return f'{entity_id}({label})'
@@ -263,9 +265,9 @@ def _placed_by_robot(info, object_states: dict[str, dict[str, Any]] | None = Non
     named = []
     for oid in items:
         obj = (object_states or {}).get(oid) if isinstance(object_states, dict) else None
-        lbl = (obj or {}).get('label')
+        lbl = (obj or {}).get('model_label')
         if isinstance(lbl, str) and lbl:
-            named.append(lbl)
+            named.append(f'your label: {lbl}')
         elif not _is_anonymous_id(oid, 'item'):
             named.append(str(oid))
     if named:
@@ -280,6 +282,7 @@ class StateMemory:
         self.steps_observed: int = 0
         self.last_revision: int = 0
         self.robot_clock_s: float | None = None
+        self.last_action_revision: int | None = None
         self._loc_seq: int = 0
         self._item_seq: int = 0
         self._container_seq: int = 0
@@ -345,6 +348,7 @@ class StateMemory:
             'last_revision': self.last_revision,
             'robot_clock_s': self.robot_clock_s,
             'clock_observed': self.robot_clock_s is not None,
+            'last_action_revision': self.last_action_revision,
             'counters': {
                 'loc': self._loc_seq,
                 'item': self._item_seq,
@@ -369,6 +373,7 @@ class StateMemory:
         mem = cls(output_dir=output_dir)
         if not isinstance(data, dict):
             return mem
+        mem.last_action_revision = data.get('last_action_revision')
         mem.steps_observed = int(data.get('steps_observed') or 0)
         mem.last_revision = int(data.get('last_revision') or 0)
         mem.robot_clock_s = elapsed_seconds(data.get('robot_clock_s'))
@@ -400,6 +405,26 @@ class StateMemory:
             mem.unresolved_notes_goals = [str(x) for x in data['unresolved_notes_goals']]
         if isinstance(data.get('failure_streak'), dict):
             mem.failure_streak.update(copy.deepcopy(data['failure_streak']))
+        # Old snapshots used the actor's item label as the object's primary key.
+        # Keep its grasp and placement records linked without asserting that identity.
+        renamed = {}
+        for old, obj in list(mem.object_states.items()):
+            if label := obj.pop('label', None):
+                key = old
+                if not _is_anonymous_id(old, 'item'):
+                    key = mem._new_item_id()
+                    renamed[old] = key
+                    del mem.object_states[old]
+                obj.update(id=key, model_label=label)
+                mem.object_states[key] = obj
+        held = mem.hand_holding.get('item')
+        if held in renamed:
+            mem.hand_holding['item'] = renamed[held]
+        if label := mem.hand_holding.pop('label', None):
+            mem.hand_holding['model_label'] = label
+        for container in mem.container_states.values():
+            if renamed and 'items_inside' in container:
+                container['items_inside'] = [renamed.get(i, i) for i in container['items_inside']]
         return mem
 
     def _persist(self) -> None:
@@ -548,25 +573,18 @@ class StateMemory:
             if info.get('state') == 'open'
         }
 
-    def _regrasped_unverified_item(self) -> str | None:
-        """Id to reuse when a grasp picks an item up again where an unverified release happened.
-
-        Public evidence only: an earlier receipt reported a release whose placement was not
-        verified at the robot's current memory location, and a grasp now completes at that same
-        location. The most recent such item is assumed to be the one picked up again, so it keeps
-        its id instead of leaving a stale unverified record behind.
-        """
-        candidates = [
-            (int(info.get('last_step') or 0), oid)
-            for oid, info in self.object_states.items()
-            if info.get('status') == 'unverified_after_release' and info.get('area') == self.current_location
-        ]
-        return max(candidates)[1] if candidates else None
+    def _new_item_id(self) -> str:
+        # A handle identifies a pickup in our history, independent of the actor's guess.
+        while True:
+            self._item_seq += 1
+            key = f'item_{self._item_seq}'
+            if key not in self.object_states and key != self.hand_holding.get('item'):
+                return key
 
     def unverified_items(self) -> list[str]:
         return [
             oid for oid, info in self.object_states.items()
-            if info.get('status') == 'unverified_after_release'
+            if info.get('status') in {'unverified_after_release', 'placement_failed_after_release'}
         ]
 
     def for_planner(self, *, default_unobserved_travel_s: float | None = None) -> dict[str, Any]:
@@ -687,7 +705,7 @@ class StateMemory:
 
     def has_custom_labels(self) -> bool:
         for oid, info in self.object_states.items():
-            if info.get('label') or not _is_anonymous_id(oid, 'item'):
+            if info.get('model_label') or not _is_anonymous_id(oid, 'item'):
                 return True
         for cid, info in self.container_states.items():
             if info.get('label') or not _is_anonymous_id(cid, 'container'):
@@ -926,6 +944,12 @@ class StateMemory:
             self._persist()
             return
 
+        action_revision = obs.get('revision')
+        if isinstance(action_revision, int) and args.get('revision') == action_revision - 1:
+            if self.last_action_revision == action_revision:
+                return
+            self.last_action_revision = action_revision
+
         if not isinstance(budget.get('steps_used'), int):
             self.steps_observed += 1
         step = self.steps_observed
@@ -937,8 +961,10 @@ class StateMemory:
         effect = result.get('effect') if isinstance(result.get('effect'), dict) else {}
         status = effect.get('status')
         if hand is None and (primitive == 'grasp' or primitive in HAND_RELEASING_PRIMITIVES):
-            if status == 'release_executed' or (primitive in {'attach', 'hang'} and status == 'not_attached'):
+            if status in {'release_executed', 'failed_after_release'} or (primitive in {'attach', 'hang'} and status == 'not_attached'):
                 hand = 'empty'
+            elif primitive in HAND_RELEASING_PRIMITIVES and status == 'not_placed':
+                hand = 'holding_item'
             elif outcome == 'unconfirmed' or (outcome == 'failed' and status == 'incomplete'):
                 hand = 'unknown'
         if outcome == 'unconfirmed':
@@ -1041,7 +1067,7 @@ class StateMemory:
             self._update_tool_state(tool_rcpt, step=step)
 
         # 5. Reconcile against public gripper proprioception & postcondition release errors
-        self._reconcile_hand_proprioception(hand, error, step=step)
+        self._reconcile_hand_proprioception(hand, error, step=step, failed_release=(status == 'failed_after_release'))
 
         self._persist()
 
@@ -1101,33 +1127,9 @@ class StateMemory:
             explicit_item = _clean_short(
                 args.get('item_label') or args.get('object_label') or args.get('target_label'), 40
             )
-            regrasped = self._regrasped_unverified_item()
-            if explicit_item:
-                if regrasped is not None and _is_anonymous_id(regrasped, 'item'):
-                    self.object_states.pop(regrasped, None)
-                item_id = explicit_item
-                existing = self.object_states.get(item_id)
-                if (existing is not None and existing.get('status') not in {'held', 'unverified_after_release'}
-                        and existing.get('area') != self.current_location):
-                    suffix = 2
-                    while f'{explicit_item}#{suffix}' in self.object_states:
-                        suffix += 1
-                    item_id = f'{explicit_item}#{suffix}'
-            else:
-                item_id = regrasped
-                if item_id is None:
-                    self._item_seq += 1
-                    item_id = f'item_{self._item_seq}'
-
-            # If grasping from a currently open container in the same view/proximity, remove one matching item if tracked
-            container_lookup_args = {k: v for k, v in args.items() if k != 'target_label'}
-            src_cid = self._match_or_create_container(
-                container_lookup_args, view=view, point=point, hint=None, expected_current_state='open', create_if_missing=False
-            )
-            if src_cid and self.container_states[src_cid]['items_inside']:
-                inside_list = self.container_states[src_cid]['items_inside']
-                if item_id in inside_list:
-                    inside_list.remove(item_id)
+            # A successful grasp while still holding the same load can be idempotent.
+            # After a release, neither the click location nor a repeated name identifies it.
+            item_id = self.hand_holding.get('item') or self._new_item_id()
 
             self.hand_holding = {
                 'status': 'holding_item',
@@ -1137,7 +1139,7 @@ class StateMemory:
                 'hint': hint,
             }
             if explicit_item:
-                self.hand_holding['label'] = explicit_item
+                self.hand_holding['model_label'] = explicit_item
             prev_obj = self.object_states.get(item_id, {})
             obj_entry = {
                 **prev_obj,
@@ -1152,14 +1154,13 @@ class StateMemory:
                 'hint': hint or prev_obj.get('hint'),
             }
             if explicit_item:
-                obj_entry['label'] = explicit_item
+                obj_entry['model_label'] = explicit_item
             self.object_states[item_id] = obj_entry
 
         elif primitive in HAND_RELEASING_PRIMITIVES:
             held_id = self.hand_holding.get('item')
             if not held_id:
-                self._item_seq += 1
-                held_id = f'item_{self._item_seq}'
+                held_id = self._new_item_id()
             held_hint = self.hand_holding.get('hint')
             place_item_label = _clean_short(args.get('item_label') or args.get('object_label'), 40)
             status_label = PLACEMENT_STATUS_MAP.get(primitive, 'placed')
@@ -1205,8 +1206,8 @@ class StateMemory:
                 'last_revision': self.last_revision,
                 'hint': held_hint or prev_obj.get('hint') or hint,
             }
-            if place_item_label and not obj_entry.get('label'):
-                obj_entry['label'] = place_item_label
+            if place_item_label and not obj_entry.get('model_label'):
+                obj_entry['model_label'] = place_item_label
             self.object_states[held_id] = obj_entry
             self.hand_holding = {
                 'status': 'empty',
@@ -1272,6 +1273,7 @@ class StateMemory:
         error: dict[str, Any],
         *,
         step: int | None = None,
+        failed_release: bool = False,
     ) -> None:
         cur_step = self.steps_observed if step is None else step
         stage = str(error.get('stage') or '')
@@ -1286,19 +1288,19 @@ class StateMemory:
             old_item = self.hand_holding.get('item')
             if old_item:
                 previous = self.object_states.get(old_item, {})
+                release_status = 'placement_failed_after_release' if failed_release or stage in RELEASED_STAGES else 'unverified_after_release'
                 self.object_states[old_item] = {
                     **previous, 'id': old_item,
                     'location': f'unverified_at:{self.current_location}' if hand_prop == 'empty' else 'unknown',
                     'area': self.current_location,
-                    'status': 'unverified_after_release' if hand_prop == 'empty' else 'hand_outcome_unconfirmed',
+                    'status': release_status if hand_prop == 'empty' else 'hand_outcome_unconfirmed',
                     'verified_placement': False, 'last_step': cur_step, 'last_revision': self.last_revision,
                 }
             self.hand_holding = {'status': hand_prop, 'item': None, 'since_step': cur_step,
                                  'from_location': None, 'hint': None}
         elif hand_prop == 'holding_item':
             if self.hand_holding.get('status') != 'holding_item':
-                self._item_seq += 1
-                inferred_id = f'item_{self._item_seq}'
+                inferred_id = self._new_item_id()
                 self.hand_holding = {
                     'status': 'holding_item',
                     'item': inferred_id,
@@ -1424,10 +1426,12 @@ class StateMemory:
                 + (f"({o['pieces_created']}pcs)" if o.get('pieces_created') else '')
                 for o in verified_objs[-4:]
             ]
-            obj_line = f"- Verified items({len(verified_objs)}): " + (', '.join(recent_v) if recent_v else 'none')
+            obj_line = f"- Confirmed actions({len(verified_objs)}): " + (', '.join(recent_v) if recent_v else 'none')
             if unverified:
-                unv_disp = [_format_entity_id(uid, self.object_states.get(uid)) for uid in unverified[:3]]
-                obj_line += f" | UNVERIFIED_RELEASE: {', '.join(unv_disp)}"
+                for uid in unverified[-3:]:
+                    obj = self.object_states[uid]
+                    result = 'placement failed after release' if obj['status'] == 'placement_failed_after_release' else 'landing unknown'
+                    obj_line += f" | step {obj.get('last_step', '?')}: {_format_entity_id(uid, obj)} {result}"
             lines.append(obj_line)
 
         # Line 4: Process, tool state, and failure loop alert
@@ -1465,9 +1469,9 @@ class StateMemory:
             'item': hand_item,
             'source': 'episode_memory',
         }
-        hand_lbl = self.hand_holding.get('label') or (self.object_states.get(hand_item) or {}).get('label')
-        if hand_lbl and hand_lbl != hand_item:
-            hand_block['label'] = hand_lbl
+        hand_lbl = self.hand_holding.get('model_label') or (self.object_states.get(hand_item) or {}).get('model_label')
+        if hand_lbl:
+            hand_block['model_label'] = hand_lbl
         view: dict[str, Any] = {
             'summary': self.render_memory_summary(),
             'current_location': self.current_location,

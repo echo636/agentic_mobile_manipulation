@@ -111,9 +111,14 @@ class ControlledCarry:
     def _grasp_state(self, obj, max_steps, point):
         """Transfer once, then let OG's assisted-grasp joint own the object."""
         from omnigibson.utils import transform_utils as T
+        from omnigibson.utils.constants import PrimType
         held = self._get_held()
         if held is obj:
             return {'primitive': 'grasp', 'postcondition': 'selected_object_already_held'}
+        cloth = obj.prim_type == PrimType.CLOTH
+        joint_type = 'FixedJoint' if cloth else self.robot._get_assisted_grasp_joint_type(obj, obj.root_link_name)
+        if joint_type is None:
+            raise SkillError('grasp_load_limit', 'Selected object exceeds the assisted-grasp load limit')
         arm = self.primitives.arm
         original = obj.get_position_orientation()
         dependencies = self._grasp_carried_dependencies(obj, self._grasp_dependencies(obj))
@@ -125,7 +130,7 @@ class ControlledCarry:
         obj.set_position_orientation(position=position, orientation=orientation)
         self._relocate_contents(obj, contents)
         relocate_particles(self.env.scene, particles)
-        self.robot._establish_grasp(obj, obj.root_link_name, arm, contact, 'FixedJoint')
+        self.robot._establish_grasp(obj, obj.root_link_name, arm, contact, joint_type)
         self._grasped_payload = (obj, list(dependencies), list(contents))
         if max_steps > 0:
             self._step(self.primitives._empty_action())
@@ -133,8 +138,6 @@ class ControlledCarry:
             self._grasped_payload = None
             raise SkillError('postcondition_error', 'Native grasp did not hold the selected object', changed=True)
         self.frames_revision = -1
-        from omnigibson.utils.constants import PrimType
-        cloth = obj.prim_type == PrimType.CLOTH
         return {'primitive': 'grasp',
                 'implementation': 'native_cloth_attachment_and_gripper_joint' if cloth else 'native_assisted_grasp_joint',
                 'postcondition': 'selected_object_in_native_grasp', 'fixed_joint_created': True,

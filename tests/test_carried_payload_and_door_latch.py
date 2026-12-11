@@ -197,6 +197,7 @@ class CarriedPayloadRetentionTests(unittest.TestCase):
         def release_grasp(arm=None):
             held_ref['obj'] = None
 
+        robot._get_assisted_grasp_joint_type = lambda obj, link: 'FixedJoint'
         robot._establish_grasp = establish_grasp
         robot.release_grasp_immediately = release_grasp
 

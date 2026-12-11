@@ -35,6 +35,7 @@ def labeled_rgb_images(observation, reference_image=None):
 
 
 ERROR_MESSAGES = {
+    'grasp_load_limit': 'Grasp failed. The selected object exceeds the gripper load limit.',
     'articulation_endpoint_unresolved':'The executor could not find a checked, stable open position for the selected object\'s door or lid.',
     'look_rotation_blocked':'The requested turn has no checked clearance for the robot and carried item. Use the current four views; choose a different general approach if needed instead of repeating this turn.',
     'needs_macro_navigation':'The selected target is outside local adjustment range. Use navigate_to for a closer general approach, then select the target in the returned RGB.',
@@ -93,10 +94,13 @@ LOCAL_STANCE_MESSAGES = {
 }
 
 
-RELEASED_STAGES = frozenset({
-    'released_placement_unconfirmed', 'released_supported_not_adjacent',
-    'released_supported_payload_unconfirmed', 'released_inside_payload_unconfirmed',
-})
+RELEASE_FAILURE_MESSAGES = {
+    'released_placement_unconfirmed': 'Placement failed its check after release; your hand is empty.',
+    'released_supported_not_adjacent': 'Placement failed. The item remains on the receiving surface but did not settle next to the selected target. Your hand is empty.',
+    'released_supported_payload_unconfirmed': 'Placement failed its payload check. The item remains on the receiving surface. Your hand is empty.',
+    'released_inside_payload_unconfirmed': 'Placement failed its payload check. The item remains inside the selected container. Your hand is empty.',
+}
+RELEASED_STAGES = frozenset(RELEASE_FAILURE_MESSAGES)
 
 SWITCH_SUCCESS = {'toggle_on': 'The selected switch is on.', 'toggle_off': 'The selected switch is off.'}
 ATTACHMENT_SUCCESS = 'The held item was released and is attached to the selected target.'
@@ -123,22 +127,8 @@ def public_execution_error(exc: SkillError) -> dict:
                       'select the intended object or panel in RGB.')
     if code in {'local_adjustment_blocked','local_adjustment_exhausted'} and exc.stage in LOCAL_STANCE_MESSAGES:
         result.update(stage=exc.stage,message=LOCAL_STANCE_MESSAGES[exc.stage])
-    if code == 'postcondition_error' and exc.stage == 'released_placement_unconfirmed':
-        result.update(stage=exc.stage, message='The object was released; your hand is empty. '
-                      'The requested placement was not verified after settling. '
-                      'Inspect the returned RGB to locate the object before choosing the next action.')
-    if code == 'postcondition_error' and exc.stage == 'released_supported_not_adjacent':
-        result.update(stage=exc.stage, message='The object was released and remains on the receiving surface, '
-                      'but the requested next-to relation was not verified after settling. '
-                      'Your hand is empty. Inspect the returned RGB before choosing the next action.')
-    if code == 'postcondition_error' and exc.stage == 'released_supported_payload_unconfirmed':
-        result.update(stage=exc.stage, message='The object was released and remains on the receiving surface. '
-                      'Your hand is empty. Retention of its carried contents could not be confirmed; '
-                      'inspect the returned RGB for displaced contents before choosing the next action.')
-    if code == 'postcondition_error' and exc.stage == 'released_inside_payload_unconfirmed':
-        result.update(stage=exc.stage, message='The object was released and remains inside the selected container. '
-                      'Your hand is empty. Retention of the contents could not be confirmed; '
-                      'inspect the returned RGB for displaced contents before choosing the next action.')
+    if code == 'postcondition_error' and exc.stage in RELEASE_FAILURE_MESSAGES:
+        result.update(stage=exc.stage, message=RELEASE_FAILURE_MESSAGES[exc.stage])
     if code == 'postcondition_error' and exc.stage == 'articulation_contents_unconfirmed':
         result.update(stage=exc.stage, message='The requested open or closed state was reached, '
                       'but retention of existing contents could not be confirmed. Inspect the returned RGB '

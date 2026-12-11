@@ -1,4 +1,4 @@
-"""State memory keeps one id per item across re-grasps and across controller sessions (defect fixes)."""
+"""Pickup records stay distinct across uncertain releases, repeated labels and session restarts."""
 import json
 
 from manipulation_agent.agent.state_memory import StateMemory
@@ -30,17 +30,31 @@ def _navigate(rev):
              'robot_time': {'this_call': {'travel_m': 4.0, 'travel_s': 9.0}, 'total_s': 100.0 + rev}})
 
 
-def test_grasp_release_regrasp_keeps_the_same_id_and_clears_unverified():
+def test_two_pickups_at_one_location_with_one_label_keep_separate_records():
     mem = StateMemory()
-    for call in (_grasp(1), _place_unverified(2)):
-        mem.observe('act', *call)
-    assert mem.unverified_items() == ['item_1']
-    mem.observe('act', *_grasp(3))
-    assert mem.hand_holding['item'] == 'item_1'
+    for args, result in (_grasp(1), _place_unverified(2), _grasp(3)):
+        mem.observe('act', {**args, 'item_label': 'candle'}, result)
+    hand = mem.public_view()['hand_holding']
+    assert (hand['item'], hand['model_label']) == ('item_2', 'candle')
+    assert 'holding(candle)' not in mem.build_handoff_context('')
+    assert mem.for_planner()['hand_holding']['model_label'] == 'candle'
     mem.observe('act', *_place_ok(4))
-    assert mem.unverified_items() == []
-    assert list(mem.object_states) == ['item_1']
-    assert mem.object_states['item_1']['verified_placement'] is True
+    assert mem.unverified_items() == ['item_1']
+    assert 'placement failed after release' in mem.public_view()['summary']
+    assert mem.object_states['item_2']['verified_placement'] is True
+    assert mem.public_view()['verified_placements_count'] == 1
+
+
+def test_legacy_model_labels_are_migrated_with_container_and_hand_links():
+    mem = StateMemory.from_dict({
+        'hand_holding': {'status': 'holding_item', 'item': 'candle', 'label': 'candle'},
+        'object_states': {'candle': {'id': 'candle', 'label': 'candle', 'status': 'held'}},
+        'container_states': {'bin': {'items_inside': ['candle']}},
+    })
+    assert mem.for_planner()['hand_holding']['item'] == 'item_1'
+    assert mem.container_states['bin']['items_inside'] == ['item_1']
+    assert mem.object_states['item_1']['model_label'] == 'candle'
+    assert StateMemory.from_dict(mem.to_dict()).to_dict() == mem.to_dict()
 
 
 def test_grasp_elsewhere_after_unverified_release_is_a_new_item():

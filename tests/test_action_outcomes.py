@@ -138,7 +138,7 @@ class PublicActionOutcomes(unittest.TestCase):
                               {'ok': True, 'outcome': 'success', 'effect': {'status': 'completed'}}, [])
                 memory.record('act', args, receipt, [])
                 self.assertEqual(receipt['state_memory']['hand_holding']['status'], 'empty')
-                self.assertTrue(memory.ledger.object_states['bulb']['verified_placement'])
+                self.assertTrue(memory.ledger.object_states['item_1']['verified_placement'])
                 legacy = {**raw, 'effect': {**raw['effect'], 'verification': 'executor_operation_only'}}
                 self.assertIsNone(public_result('act', args, legacy, controller_feedback=True)['ok'])
 
@@ -243,10 +243,10 @@ class PublicActionOutcomes(unittest.TestCase):
                 memory = EpisodeMemory(config)
                 self.assertEqual(memory.ledger.for_planner()['hand_occupied'],
                                  {'empty': False, 'holding_item': True}.get(expected))
-                self.assertFalse(memory.ledger.object_states['bulb']['verified_placement'])
+                self.assertFalse(memory.ledger.object_states['item_1']['verified_placement'])
                 if expected != 'holding_item':
                     self.assertIsNone(memory.ledger.hand_holding['item'])
-                    self.assertNotEqual(memory.ledger.object_states['bulb']['location'], 'in_hand')
+                    self.assertNotEqual(memory.ledger.object_states['item_1']['location'], 'in_hand')
                     self.assertNotIn('holding(bulb)', memory.ledger.build_handoff_context(''))
 
     def test_unnamed_navigation_records_do_not_claim_distinct_places(self):
@@ -412,19 +412,31 @@ class PublicActionOutcomes(unittest.TestCase):
         self.assertEqual(result['outcome'], 'failed')
         self.assertIn('timed out', result['effect']['message'])
 
-    def test_release_receipt_does_not_reveal_hidden_relation(self):
-        raw = {'ok': True, 'effect': {'primitive': 'place_inside', 'status': 'completed',
-               'verification': 'executor_operation_only', 'local_adjustment': {'operation_committed': True}},
-               'manipulation_command': {'source': 'manipulation_controller', 'dispatched': True}}
-        success = public_result('act', cmd('place_inside', 0), raw, controller_feedback=True)
-        raw.update(ok=False, error={'code': 'postcondition_error', 'stage': 'released_placement_unconfirmed'})
-        raw.pop('effect')
-        failure = public_result('act', cmd('place_inside', 0), raw, controller_feedback=True)
-        self.assertEqual(success, failure)
-        self.assertEqual(failure['outcome'], 'unconfirmed')
-        self.assertEqual(failure['effect']['status'], 'release_executed')
-        del raw['manipulation_command']
-        self.assertEqual(public_result('act', cmd('place_inside', 0), raw, controller_feedback=True), failure)
+    def test_placement_result_survives_both_feedback_modes(self):
+        from manipulation_agent.agent.action_outcome import PLACEMENTS, RELEASE_FAILURE_MESSAGES
+        from manipulation_agent.observations.boundary import RELEASED_STAGES
+        self.assertEqual(set(RELEASE_FAILURE_MESSAGES), RELEASED_STAGES)
+        for primitive in PLACEMENTS:
+            args = cmd(primitive, 0)
+            effect = dict(primitive=primitive, status='completed', verification='executor_operation_only',
+                          local_adjustment={'operation_committed': True})
+            for feedback in (True, False):
+                def receipt(raw):
+                    return public_result('act', args, raw, controller_feedback=feedback)
+                success = receipt(dict(ok=True, effect=effect))
+                self.assertIs(success['ok'], True)
+                self.assertEqual(success['effect']['status'], 'completed')
+                for stage in RELEASED_STAGES:
+                    failed = receipt(dict(ok=False, error=dict(code='postcondition_error', stage=stage, message='PRIVATE')))
+                    self.assertIs(failed['ok'], False)
+                    self.assertEqual(failed['effect']['status'], 'failed_after_release')
+                    self.assertNotIn('PRIVATE', str(failed))
+                for incomplete in ({}, {**effect, 'status': 'started'}, {**effect, 'primitive': 'grasp'}):
+                    self.assertIsNone(receipt(dict(ok=True, effect=incomplete))['ok'])
+                for stage, status in [('released_rolled_back', 'not_placed'), ('rollback_unconfirmed', 'incomplete')]:
+                    r = receipt(dict(ok=False, error=dict(code='postcondition_error', stage=stage)))
+                    self.assertIs(r['ok'], False)
+                    self.assertEqual(r['effect']['status'], status)
 
     def test_grasp_uses_terminal_controller_result_without_an_occupancy_sensor(self):
         args = cmd('grasp', 0)
