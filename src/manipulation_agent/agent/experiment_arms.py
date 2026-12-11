@@ -1,8 +1,10 @@
 """Matched actor-side options for experiments with the Jingyi motor."""
-ARMS = ('base', 'dag', 'memory', 'dag-memory', 'solver-memory')
+ARMS = ('base', 'dag', 'memory', 'dag-memory', 'solver-memory', 'solver-memory-no-notes')
 
 
 def controller_defaults(arm):
+    if arm == 'solver-memory-no-notes':
+        return {**controller_defaults('solver-memory'), 'vista_notes': False}
     dag = arm in ('dag', 'dag-memory')
     memory = arm in ('memory', 'dag-memory', 'solver-memory')
     return dict(actor_solver=(arm == 'solver-memory'), agent_profile='basic-skills', rgb_reference_review=True, action_feedback='evidence',
