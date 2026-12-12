@@ -32,9 +32,9 @@ ACT_BATCH_TOOL: dict[str, Any] = {
         'Stops immediately on the first error and returns a compact step log plus the final observation. '
         'Use this whenever steps are safe to chain without intermediate visual inspection: '
         '(1) navigate_to a visible target then immediately act on "front_center" (navigate_to faces the approached target at [0.5, 0.5]), '
-        '(2) multiple stationary operations on the same target (e.g. put + put_fuel, or take + put + put_fuel using target="same"), '
-        '(3) chains of targetless operations (craft chains, wait, select by item, inventory). '
-        'End a batch right after opening a screen (use on a container or inventory) so you can inspect the returned view. '
+        '(2) multiple stationary operations on the same target using target="same", '
+        '(3) chains of targetless operations (e.g. wait, release, or deterministic multi-step actions). '
+        'End a batch whenever you need to inspect newly revealed contents or updated visual state. '
         'Revisions are auto-threaded between steps; every atomic step still counts toward the episode step budget.'
     ),
     'inputSchema': {
@@ -479,8 +479,13 @@ def _compact_effect(effect: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def compact_receipt(result: dict[str, Any], *, unchanged_views: list[str] | None = None) -> dict[str, Any]:
-    """Produce a lean model-facing JSON receipt without dropping any decision-relevant facts."""
+    """Produce a lean model-facing JSON receipt without dropping any decision-relevant facts.
+
+    Non-observation tools (e.g. list_skills, read_skill) pass through untouched.
+    """
     if not isinstance(result, dict):
+        return result
+    if not any(k in result for k in ('observation', 'effect', 'batch', 'initialized', 'closed')):
         return result
     out: dict[str, Any] = {}
     if 'ok' in result:
@@ -535,7 +540,7 @@ def compact_receipt(result: dict[str, Any], *, unchanged_views: list[str] | None
         if budget.get('message'):
             out['budget_msg'] = budget['message']
 
-    for passthrough in ('rolling_handoff', 'failure_memory', 'finish_guard', 'state_memory'):
+    for passthrough in ('rolling_handoff', 'failure_memory', 'finish_guard', 'state_memory', 'auxiliary_feedback'):
         if passthrough in result:
             out[passthrough] = result[passthrough]
 

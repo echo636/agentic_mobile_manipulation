@@ -256,3 +256,42 @@ class TestThinHarness(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_compact_receipt_preserves_basic_skills_payloads():
+    """list_skills and read_skill responses must pass through compact_receipt untouched."""
+    skills_resp = {'ok': True, 'skills': [{'name': 'visual-manipulation', 'path': 'visual-manipulation/SKILL.md'}]}
+    assert compact_receipt(skills_resp) == skills_resp
+    read_resp = {'ok': True, 'name': 'visual-manipulation/SKILL.md', 'content': '# Visual Manipulation\nRule 1...'}
+    assert compact_receipt(read_resp) == read_resp
+
+
+def test_resolve_batch_step_supports_robot_omnigibson_primitives():
+    """act_batch step translation supports OmniGibson robot act parameters (placement angles, wait, release)."""
+    robot_schema = {
+        'act_props': {
+            'primitive': {'type': 'string'},
+            'target': {'type': ['object', 'null']},
+            'revision': {'type': 'integer'},
+            'wait_seconds': {'type': ['number', 'null']},
+            'placement_yaw_degrees': {'type': ['number', 'null']},
+            'placement_roll_degrees': {'type': ['number', 'null']},
+        },
+        'look_props': {'yaw_degrees': {'type': 'number'}, 'revision': {'type': 'integer'}},
+    }
+    views = {'front': 'rgb-0001-front', 'right': 'rgb-0001-right', 'back': 'rgb-0001-back', 'left': 'rgb-0001-left'}
+    tool, args, last_t = resolve_batch_step(
+        {'primitive': 'place_on_top', 'target': {'view': 'front', 'point': [0.4, 0.6]}, 'placement_yaw_degrees': 90.0},
+        idx=0, cur_rev=1, latest_views=views, moved=False, last_target=None, act_schema=robot_schema,
+    )
+    assert tool == 'act'
+    assert args['primitive'] == 'place_on_top'
+    assert args['target'] == {'image_ref': 'rgb-0001-front', 'point': [0.4, 0.6]}
+    assert args['placement_yaw_degrees'] == 90.0
+    assert args['wait_seconds'] is None
+    assert last_t == ('front', [0.4, 0.6])
+    tool2, args2, _ = resolve_batch_step(
+        {'primitive': 'release', 'target': None},
+        idx=1, cur_rev=2, latest_views=views, moved=False, last_target=last_t, act_schema=robot_schema,
+    )
+    assert tool2 == 'act' and args2['primitive'] == 'release' and args2['target'] is None

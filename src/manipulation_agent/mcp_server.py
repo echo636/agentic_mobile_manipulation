@@ -571,7 +571,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
             else:
                 raw_by_view = {f['view']: await _fetch_verified(f['view']) for f in frames}
                 if view_diff is not None:
-                    force = {'front'} if force_front else None
+                    force = {'front'}
                     changed_views, unchanged = view_diff.filter_changed(raw_by_view, force_views=force)
                 else:
                     changed_views = avail
