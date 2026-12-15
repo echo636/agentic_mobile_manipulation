@@ -23,21 +23,57 @@ TOOLS = E / 'tools/pi_harness'
 PI_BIN = TOOLS / 'node_modules/.bin/pi'
 PI_EXT = TOOLS / 'pi_thin_mc_extension.ts'
 DEFAULT_FREEZE = E / 'source_freeze_mc_thin_v2_5ee88217'
+HARNESS_SRC = E / 'source'
 PY = '/mnt/data/home/sunyujie/miniforge3/envs/behavior/bin/python'
 
 sys.path.insert(0, str(DEFAULT_FREEZE / 'src'))
 from manipulation_agent.executors.minecraft.tasks import load_task, public_text  # noqa: E402
 
-MINIMAL_MC_SYSTEM_PROMPT = """Complete the user's task in the Minecraft world using only the first-person screenshots, feedback and game action tools.
+MINIMAL_MC_SYSTEM_PROMPT_NOBATCH = """Complete the user's task in the Minecraft world using only the first-person screenshots, feedback and game action tools.
 Start with mcp__manipulation__initialize({}) and inspect the front, back, left and right views. Targets can be selected from any current view without turning first.
 For mcp__manipulation__act, use the current revision and target={image_ref: current image reference, point: [x,y]}. Coordinates run from 0 to 1, left to right and top to bottom. Select a visible part of the intended block or creature. Use navigate_to for travel and exploration.
 Inspect the returned images and feedback after each action. A failed action may still have changed something; reselect from the new images before trying again.
 Use wait to let timed processes progress. wait takes target=null; leave unused optional arguments null.
 Before finishing, check the requested items, quantities, locations and states. Call mcp__manipulation__finish with achieved, blocked or aborted and a brief reason, then wait for closed=true.
 
-Work autonomously through the whole instruction in this episode; nobody reads your messages or replies until you finish. Ending a turn without an accepted finish call only pauses the player, so keep calling tools instead of reporting progress. Use finish(outcome=blocked) or finish(outcome=aborted) only for a concrete obstacle that persists after materially different attempts, or when no act/look steps remain; work that merely remains to be done is not a reason to stop.
+Work autonomously through the whole instruction in this episode; nobody reads your messages or replies until you finish. Ending a turn without an accepted finish call only pauses the player, so keep calling tools instead of reporting progress. Use finish(outcome=blocked) or finish(outcome=aborted) only for a concrete obstacle that persists after materially different attempts, or when no act/look steps remain; work that merely remains to be done is not a reason to stop."""
 
-Efficiency (mcp__manipulation__act_batch): prefer act_batch to chain deterministic multi-step sequences in one turn (e.g. navigate_to a chest then use "front_center"; or take/put/put_fuel on "same"; or multi-step craft chains). End a batch right after opening an unknown screen (use/inventory) so you can inspect it. Unchanged views are omitted from returned images (see unchanged_views in receipts), while all current view image_refs remain valid targets. Before calling finish(achieved), verify required items/counts (e.g. via inventory)."""
+MC_THIN_MEMORY_ADDON = (
+    "\n\nUpper-layer visual memory & working ledger (0 action steps, 0 robot time):"
+    "\n- mcp__manipulation__inspect_views: zoom into any small, distant, or ambiguous item on the newest frame "
+    "(returns high-detail crop with full-image [x,y] coordinate grid) OR compare up to 4 archived/current frames "
+    "side-by-side without walking back. Pass exact image_refs (via visual_history) or shorthand `rev:<N>:<view>`."
+    "\n- mcp__manipulation__update_notes / read_notes: maintain concise Markdown in `scene_map` (observed areas, "
+    "containers/stations, remaining supply counts, key rev/image_ref bookmarks) and `working` (numbered goal checklist "
+    "`[ ]`/`[x]` and active timed processes with `t=...`). Update at key milestones; before calling finish, cross-check "
+    "every goal in `working` against inventory/RGB."
+)
+
+MC_THIN_PLANNER_ADDON = (
+    "\n\nUpper-layer spatiotemporal planner (0 action steps, 0 robot time):"
+    "\n- mcp__manipulation__plan_schedule: once you have surveyed the main locations and stations, call "
+    "plan_schedule BEFORE executing long multi-room transfers or passive waiting loops so you get a globally "
+    "time- and travel-optimal order (e.g. `{here:\"L1\", travel:[\"L1-L2:20\"], entities:[{id:\"e1\",loc:\"L1\"}], "
+    "ops:[{id:\"op1\",loc:\"L1\",dur:10,hand:false,passive:80,passive_eff:[\"v=true\"]}], "
+    "goals:{vars:[\"v=true\"]}}`). Update with `done`/`started` when major phases finish."
+)
+
+PLANNER_NUDGE_ADDON = (
+    "\n- Planning checkpoint: as soon as the main locations, stations, and timed steps are known (either from the "
+    "task briefing right after initialize() or after your initial survey), call mcp__manipulation__plan_schedule "
+    "ONCE (coarse ~8-16 phase ops with rough travel/passive seconds; only declare entities actually constrained by "
+    "goals/ops; predicates/effects accept `var=true`, `at(e)==L`, or `e@L`) BEFORE starting multi-location execution "
+    "or waiting loops, and follow its time- and travel-optimal order."
+)
+
+PLAN_SKETCH_ADDON = (
+    "\n\nUpper-layer global plan sketch (0 action steps, 0 robot time, no solver):"
+    "\n- mcp__manipulation__record_plan: as soon as the main locations, stations, and timed steps are known (either "
+    "from the task briefing right after initialize() or after your initial survey), call record_plan ONCE with a "
+    "concise numbered global execution schedule (maximizing parallel passive process overlap, minimizing room-to-room "
+    "backtracking, and batching carries) BEFORE starting multi-location execution or waiting loops. Your latest plan "
+    "stays pinned in view; update it only if major phases change."
+)
 
 
 def health(url: str):
@@ -69,6 +105,7 @@ def parse_pi_usage(events_path: Path) -> dict:
     output_tok = 0
     reasoning_tok = 0
     total_tok = 0
+    peak_context_tok = 0
     assistant_turns = 0
     tool_calls = 0
     tool_errors = 0
@@ -90,14 +127,16 @@ def parse_pi_usage(events_path: Path) -> dict:
             if msg.get('role') == 'assistant':
                 assistant_turns += 1
                 u = msg.get('usage') or {}
-                # Note: in Pi Usage, input = uncached input, cacheRead = cached input, totalTokens = sum.
                 inp = int(u.get('input') or 0)
                 cr = int(u.get('cacheRead') or 0)
                 cw = int(u.get('cacheWrite') or 0)
                 out = int(u.get('output') or 0)
                 reas = int(u.get('reasoning') or 0)
                 tot = int(u.get('totalTokens') or (inp + cr + cw + out))
-                input_tok += inp + cr + cw
+                turn_ctx = inp + cr + cw
+                if turn_ctx > peak_context_tok:
+                    peak_context_tok = turn_ctx
+                input_tok += turn_ctx
                 cached_tok += cr
                 cache_write_tok += cw
                 output_tok += out
@@ -110,11 +149,19 @@ def parse_pi_usage(events_path: Path) -> dict:
             if ev.get('isError'):
                 tool_errors += 1
 
+    unc = max(0, input_tok - cached_tok)
+    eq_in = round(unc + 0.1 * cached_tok)
+    eq_tot = round(unc + 0.1 * cached_tok + 6.0 * output_tok)
     return {
         'input_tokens': input_tok,
         'cached_input_tokens': cached_tok,
         'cache_write_tokens': cache_write_tok,
-        'uncached_input_tokens': max(0, input_tok - cached_tok),
+        'uncached_input_tokens': unc,
+        'eq_billable_input_tokens': eq_in,
+        'eq_total_cost_tokens': eq_tot,
+        'cache_hit_rate': round(cached_tok / input_tok, 4) if input_tok > 0 else 0.0,
+        'peak_context_tokens': peak_context_tok,
+        'avg_uncached_per_turn': round(unc / assistant_turns, 1) if assistant_turns > 0 else 0.0,
         'output_tokens': output_tok,
         'reasoning_tokens': reasoning_tok,
         'total_tokens': total_tok,
@@ -133,13 +180,22 @@ def main():
     ap.add_argument('--model', default='gemini-4-neon')
     ap.add_argument('--thinking', default='medium', choices=('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'))
     ap.add_argument('--keep-latest-images', type=int, default=1)
-    ap.add_argument('--image-resolution', default='default', choices=('default', 'low', 'medium', 'adaptive'))
+    ap.add_argument('--image-resolution', default='default', choices=('default', 'low', 'medium', 'adaptive', 'adaptive_high'))
+    ap.add_argument('--hoist-images', choices=('off', 'on'), default='off')
+    ap.add_argument('--ultra-compact', choices=('off', 'on'), default='off')
+    ap.add_argument('--action-batch', choices=('off', 'on'), default='on')
+    ap.add_argument('--thin-memory', choices=('off', 'on'), default='off')
+    ap.add_argument('--thin-planner', choices=('off', 'on'), default='off')
+    ap.add_argument('--pin-notes', choices=('off', 'on'), default='off')
+    ap.add_argument('--planner-nudge', choices=('off', 'on'), default='off')
+    ap.add_argument('--plan-sketch', choices=('off', 'on'), default='off')
     ap.add_argument('--max-agent-steps', type=int, default=150)
-    ap.add_argument('--unfinished-turn-nudges', type=int, default=2)
+    ap.add_argument('--unfinished-turn-nudges', type=int, default=3)
     ap.add_argument('--gpu', type=int, default=1)
     ap.add_argument('--port', type=int, default=29691)
     ap.add_argument('--episode-wall-seconds', type=int, default=3600)
     ap.add_argument('--source', type=Path, default=DEFAULT_FREEZE)
+    ap.add_argument('--harness-source', type=Path, default=HARNESS_SRC)
     a = ap.parse_args()
 
     # Check auth readiness upfront before starting LiveCraft
@@ -179,13 +235,31 @@ def main():
         'provider': a.provider,
         'model': a.model,
         'effort': a.thinking,
-        'arm': 'pi_thin' if a.image_resolution == 'default' else f'pi_thin_{a.image_resolution}',
-        'arm_label_zh': f'Pi 轻薄原生裁剪版（430 tok 提示词 + 仅留最新 {a.keep_latest_images} 轮图 + 视觉分辨率={a.image_resolution} + act_batch）',
+        'arm': (
+            f"pi_thin_{'batch' if a.action_batch == 'on' else 'nobatch'}_{a.image_resolution}"
+            f"{'_hoist' if a.hoist_images == 'on' else ''}"
+            f"{'_uc' if a.ultra_compact == 'on' else ''}"
+            f"{'_mem' if a.thin_memory == 'on' else ''}"
+            f"{'_plan' if a.thin_planner == 'on' else ''}"
+            f"{'_pin' if a.pin_notes == 'on' else ''}"
+            f"{'_pnudge' if a.planner_nudge == 'on' else ''}"
+            f"{'_sketch' if a.plan_sketch == 'on' else ''}"
+        ),
+        'arm_label_zh': f'Pi 轻薄原生裁剪版（仅留最新 {a.keep_latest_images} 轮图 + 视觉分辨率={a.image_resolution} + hoist={a.hoist_images} + uc={a.ultra_compact} + mem={a.thin_memory} + plan={a.thin_planner} + pin={a.pin_notes} + pnudge={a.planner_nudge} + sketch={a.plan_sketch}）',
         'keep_latest_images': a.keep_latest_images,
         'image_resolution': a.image_resolution,
+        'hoist_images': a.hoist_images,
+        'ultra_compact': a.ultra_compact,
+        'action_batch': a.action_batch,
+        'thin_memory': a.thin_memory,
+        'thin_planner': a.thin_planner,
+        'pin_notes': a.pin_notes,
+        'planner_nudge': a.planner_nudge,
+        'plan_sketch': a.plan_sketch,
         'max_agent_steps': a.max_agent_steps,
         'tool_domain': 'minecraft',
         'source': str(source),
+        'harness_source': str(a.harness_source.resolve()),
         **freeze_info,
         'status': 'starting',
     }
@@ -206,7 +280,7 @@ def main():
                  str(a.gpu), str(a.port), '--max-agent-steps', str(a.max_agent_steps),
                  '--controller', f'pi:{a.provider}/{a.model}', '--goal-skill', 'none', '--argument-tolerance', 'on'],
                 stdout=blog, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                start_new_session=True, env={**os.environ, 'MC_SOURCE': str(source)},
+                start_new_session=True, env={**os.environ, 'MC_SOURCE': str(source), 'ALSOFT_DRIVERS': 'null'},
             )
         record['bridge_pid'] = bridge.pid
         t0 = time.monotonic()
@@ -220,17 +294,47 @@ def main():
         mcp_args = [
             '-B', '-m', 'manipulation_agent.mcp_server', '--bridge', url,
             '--argument-tolerance', 'on', '--thin-images', 'on',
-            '--compact-receipts', 'on', '--image-detail', 'auto', '--action-batch', 'on',
+            '--compact-receipts', 'on', '--image-detail', 'auto', '--action-batch', a.action_batch,
         ]
+        if a.thin_memory == 'on':
+            mcp_args += [
+                '--vista-visual-memory', 'on',
+                '--vista-notes', 'on',
+                '--vista-state-dir', str(out / 'vista_state'),
+            ]
+        if a.thin_planner == 'on':
+            mcp_args += ['--thin-planner', 'on']
+        if a.plan_sketch == 'on':
+            mcp_args += ['--plan-sketch', 'on']
+        mcp_py_src = a.harness_source.resolve()
         pi_env = {
             **os.environ,
             'MC_PI_MCP_CMD': PY,
             'MC_PI_MCP_ARGS_JSON': json.dumps(mcp_args),
-            'MC_PI_PYTHONPATH': str(source / 'src'),
+            'MC_PI_PYTHONPATH': str(mcp_py_src / 'src'),
             'MC_PI_KEEP_LATEST_IMAGES': str(a.keep_latest_images),
             'MC_PI_IMAGE_RESOLUTION': '' if a.image_resolution == 'default' else a.image_resolution,
+            'MC_PI_HOIST_IMAGES': a.hoist_images,
+            'MC_PI_ULTRA_COMPACT': a.ultra_compact,
+            'MC_PI_PIN_NOTES': a.pin_notes,
+            'MC_PI_PLANNER_NUDGE': a.planner_nudge,
+            'MC_PI_SKETCH_NUDGE': a.plan_sketch,
             'MC_PI_PRUNE_STATS_FILE': str(prune_stats),
         }
+        batch_addon = (
+            '\n\nEfficiency (mcp__manipulation__act_batch): prefer act_batch to chain deterministic multi-step sequences '
+            'in one turn (e.g. navigate_to a chest then use "front_center"; or take/put/put_fuel on "same"; or '
+            'multi-step craft chains). End a batch right after opening an unknown screen (use/inventory) so you can '
+            'inspect it. Before calling finish(achieved), verify required items/counts (e.g. via inventory).'
+        )
+        sys_prompt = (
+            MINIMAL_MC_SYSTEM_PROMPT_NOBATCH
+            + (batch_addon if a.action_batch == 'on' else '')
+            + (MC_THIN_MEMORY_ADDON if a.thin_memory == 'on' else '')
+            + (MC_THIN_PLANNER_ADDON if a.thin_planner == 'on' else '')
+            + (PLANNER_NUDGE_ADDON if (a.thin_planner == 'on' and a.planner_nudge == 'on') else '')
+            + (PLAN_SKETCH_ADDON if a.plan_sketch == 'on' else '')
+        )
 
         t1 = time.monotonic()
         record.update(phase='controller_running')
@@ -257,7 +361,7 @@ def main():
                 '--no-prompt-templates',
                 '--no-themes',
                 '--no-context-files',
-                '--system-prompt', MINIMAL_MC_SYSTEM_PROMPT,
+                '--system-prompt', sys_prompt,
             ]
             if is_continue:
                 cmd.append('--continue')

@@ -72,6 +72,46 @@ BATCH_ADDON = (
     "objects or verify a grasp/placement."
 )
 
+THIN_MEMORY_ADDON = (
+    "\n\nUpper-layer visual memory & working ledger (0 action steps, 0 robot time):"
+    "\n- mcp__manipulation__inspect_views: zoom into any small, distant, or ambiguous item on the newest frame "
+    "(returns high-detail crop with full-image [x,y] coordinate grid) OR compare up to 4 archived/current frames "
+    "side-by-side without walking back or reopening closed enclosures. Pass exact image_refs (via visual_history) "
+    "or shorthand `rev:<N>:<view>` using any prior receipt's rev."
+    "\n- mcp__manipulation__update_notes / read_notes: maintain concise Markdown in `scene_map` (observed areas, "
+    "enclosure contents with exact counts/types, key rev/image_ref bookmarks) and `working` (numbered goal checklist "
+    "`[ ]`/`[x]` and active timed processes with `t=...`). Update at key milestones; before calling finish, cross-check "
+    "every item in `working` against fresh RGB or archived inspect_views."
+)
+
+THIN_PLANNER_ADDON = (
+    "\n\nUpper-layer spatiotemporal planner (0 action steps, 0 robot time):"
+    "\n- mcp__manipulation__plan_schedule: once you have surveyed the main locations and objects, call "
+    "plan_schedule BEFORE executing long multi-room transfers or passive waiting loops so you get a globally "
+    "time- and travel-optimal order (e.g. `{here:\"L1\", travel:[\"L1-L2:20\"], entities:[{id:\"c1\",loc:\"L1\",cap:3},"
+    "{id:\"e1\",loc:\"L1\"}], ops:[{id:\"op1\",loc:\"L1\",dur:10,hand:false,passive:120,passive_eff:[\"v=true\"]}], "
+    "goals:{at:{\"e1\":\"L2\"}, vars:[\"v=true\"], empty_hand:true}}`). Update with `done`/`started` or new "
+    "discoveries when major branches change."
+)
+
+PLANNER_NUDGE_ADDON = (
+    "\n- Planning checkpoint: as soon as the main locations, stations, and timed steps are known (either from the "
+    "task briefing right after initialize() or after your initial survey), call mcp__manipulation__plan_schedule "
+    "ONCE (coarse ~8-16 phase ops with rough travel/passive seconds; only declare entities actually constrained by "
+    "goals/ops; predicates/effects accept `var=true`, `at(e)==L`, or `e@L`; if an item must satisfy a state before "
+    "moving to its destination, model moving it as an op with `pre` + `eff: [\"at(e)=dst\"]` or `place_pre`) BEFORE "
+    "starting multi-location execution or waiting loops, and follow its time- and travel-optimal order."
+)
+
+PLAN_SKETCH_ADDON = (
+    "\n\nUpper-layer global plan sketch (0 action steps, 0 robot time, no solver):"
+    "\n- mcp__manipulation__record_plan: as soon as the main locations, stations, and timed steps are known (either "
+    "from the task briefing right after initialize() or after your initial survey), call record_plan ONCE with a "
+    "concise numbered global execution schedule (maximizing parallel passive process overlap, minimizing room-to-room "
+    "backtracking, and batching carries) BEFORE starting multi-location execution or waiting loops. Your latest plan "
+    "stays pinned in view; update it only if major phases change."
+)
+
 
 def _health(url: str):
     try:
@@ -247,6 +287,16 @@ def main():
                     help='Omit pixel-unchanged side/back views (front always kept) via real-robot RGB ViewDiffTracker')
     ap.add_argument('--keep-latest-images', type=int, default=1)
     ap.add_argument('--action-batch', choices=('off', 'on'), default='off')
+    ap.add_argument('--thin-memory', choices=('off', 'on'), default='off',
+                    help='Upper-layer A: high-detail hoisted inspect_views + visual_history + dual scene_map/working notes')
+    ap.add_argument('--thin-planner', choices=('off', 'on'), default='off',
+                    help='Upper-layer B: ultra-thin zero-domain spatiotemporal schedule planner (plan_schedule)')
+    ap.add_argument('--pin-notes', choices=('off', 'on'), default='off',
+                    help='Pin latest self-authored scene_map/working and plan_schedule ephemerally alongside latest RGB (0 prefix bloat)')
+    ap.add_argument('--planner-nudge', choices=('off', 'on'), default='off',
+                    help='Ephemeral 1-line reminder to call plan_schedule once main locations/stations are known (0 prefix mutation)')
+    ap.add_argument('--plan-sketch', choices=('off', 'on'), default='off',
+                    help='Option B zero-solver ablation: ephemeral reminder + pinned plain-text record_plan (0 solver, 0 prefix mutation)')
     ap.add_argument('--finish-guard', choices=('off', 'on'), default='on')
     ap.add_argument('--max-agent-steps', type=int, default=0, help='0 = use rc5 task default')
     ap.add_argument('--unfinished-turn-nudges', type=int, default=2)
@@ -285,6 +335,11 @@ def main():
         f"{'_hoist' if a.hoist_images == 'on' else ''}"
         f"{'_uc' if a.ultra_compact == 'on' else ''}"
         f"{'_vdiff' if a.view_diff == 'on' else ''}"
+        f"{'_mem' if a.thin_memory == 'on' else ''}"
+        f"{'_plan' if a.thin_planner == 'on' else ''}"
+        f"{'_pin' if a.pin_notes == 'on' else ''}"
+        f"{'_pnudge' if a.planner_nudge == 'on' else ''}"
+        f"{'_sketch' if a.plan_sketch == 'on' else ''}"
     )
     record = {
         'name': a.name,
@@ -315,6 +370,11 @@ def main():
         'ultra_compact': a.ultra_compact,
         'view_diff': a.view_diff,
         'action_batch': a.action_batch,
+        'thin_memory': a.thin_memory,
+        'thin_planner': a.thin_planner,
+        'pin_notes': a.pin_notes,
+        'planner_nudge': a.planner_nudge,
+        'plan_sketch': a.plan_sketch,
         'finish_guard': a.finish_guard,
         'max_agent_steps': max_steps,
         'status': 'starting',
@@ -403,6 +463,16 @@ def main():
         ]
         if a.finish_guard == 'on':
             mcp_args += ['--finish-guard', 'on', '--guard-state', str(out / 'finish_guard_state.json')]
+        if a.thin_memory == 'on':
+            mcp_args += [
+                '--vista-visual-memory', 'on',
+                '--vista-notes', 'on',
+                '--vista-state-dir', str(out / 'vista_state'),
+            ]
+        if a.thin_planner == 'on':
+            mcp_args += ['--thin-planner', 'on']
+        if a.plan_sketch == 'on':
+            mcp_args += ['--plan-sketch', 'on']
 
         pi_env = {
             **os.environ,
@@ -413,9 +483,19 @@ def main():
             'MC_PI_IMAGE_RESOLUTION': '' if a.image_resolution == 'default' else a.image_resolution,
             'MC_PI_HOIST_IMAGES': a.hoist_images,
             'MC_PI_ULTRA_COMPACT': a.ultra_compact,
+            'MC_PI_PIN_NOTES': a.pin_notes,
+            'MC_PI_PLANNER_NUDGE': a.planner_nudge,
+            'MC_PI_SKETCH_NUDGE': a.plan_sketch,
             'MC_PI_PRUNE_STATS_FILE': str(prune_stats),
         }
-        sys_prompt = ROBOT_BASE_SYSTEM_PROMPT + (BATCH_ADDON if a.action_batch == 'on' else '')
+        sys_prompt = (
+            ROBOT_BASE_SYSTEM_PROMPT
+            + (BATCH_ADDON if a.action_batch == 'on' else '')
+            + (THIN_MEMORY_ADDON if a.thin_memory == 'on' else '')
+            + (THIN_PLANNER_ADDON if a.thin_planner == 'on' else '')
+            + (PLANNER_NUDGE_ADDON if (a.thin_planner == 'on' and a.planner_nudge == 'on') else '')
+            + (PLAN_SKETCH_ADDON if a.plan_sketch == 'on' else '')
+        )
 
         t1 = time.monotonic()
         record.update(phase='controller_running')

@@ -38,12 +38,36 @@ export default function (pi: ExtensionAPI) {
   //   images. Preserves 100% byte-identical append-only KV prefix across turns and keeps all errors/batch/
   //   material-transfer/finish_guard fields untouched.
   const ultraCompact = (process.env.MC_PI_ULTRA_COMPACT || "").trim().toLowerCase() === "on";
+  // Default-off ephemeral pinned working memory ("on"):
+  //   Tracks the model's own latest `update_notes` (scene_map + working) and latest `plan_schedule`
+  //   compact steps from the conversation history (100% pure model I/O, zero simulator state) and
+  //   pins them inside the ephemeral trailing `user_input` alongside the latest RGB images.
+  //   Because the trailing `user_input` is discarded on the next turn, permanent history stays
+  //   byte-identical append-only plain text (90-95% KV cache hit) while preventing long-horizon forgetting!
+  const pinNotes = (process.env.MC_PI_PIN_NOTES || "").trim().toLowerCase() === "on";
+  // Default-off ephemeral planner checkpoint reminder ("on"):
+  //   Purely inspects conversation tool history (0 simulator state, 0 domain words).
+  //   Until `plan_schedule` has produced a non-empty schedule once, appends a 1-line reminder
+  //   inside the ephemeral trailing `user_input` (0 KV prefix mutation) and pins the resulting
+  //   schedule once computed.
+  const plannerNudge = (process.env.MC_PI_PLANNER_NUDGE || "").trim().toLowerCase() === "on";
+  // Default-off zero-solver plain-text plan sketch reminder & ephemeral pin ("on"):
+  //   Exact mirror of plannerNudge for Option B ablation (record_plan vs plan_schedule):
+  //   reminds once until `record_plan` is called, then pins the model's plain-text sketch
+  //   in the ephemeral trailing `user_input` (0 solver, 0 DSL, 0 KV prefix mutation).
+  const sketchNudge = (process.env.MC_PI_SKETCH_NUDGE || "").trim().toLowerCase() === "on";
 
   const BOILERPLATE_MSG = "Operation completed on the selected target. Inspect the returned RGB.";
 
   const slimObservationReceipt = (
     raw: string,
-  ): { slim: string; viewsMap: Record<string, string> | null; sentViews: string[]; unchangedViews: string[] | null } => {
+  ): {
+    isObservation: boolean;
+    slim: string;
+    viewsMap: Record<string, string> | null;
+    sentViews: string[];
+    unchangedViews: string[] | null;
+  } => {
     const lines = raw.split("\n");
     const first = (lines[0] || "").trim();
     const sentViews: string[] = [];
@@ -52,23 +76,26 @@ export default function (pi: ExtensionAPI) {
       if (m) sentViews.push(m[1]);
     }
     if (!first.startsWith("{")) {
-      return { slim: raw, viewsMap: null, sentViews, unchangedViews: null };
+      return { isObservation: false, slim: raw, viewsMap: null, sentViews, unchangedViews: null };
     }
     let obj: any;
     try {
       obj = JSON.parse(first);
     } catch {
-      return { slim: raw, viewsMap: null, sentViews, unchangedViews: null };
+      return { isObservation: false, slim: raw, viewsMap: null, sentViews, unchangedViews: null };
     }
-    if (!obj || typeof obj !== "object" || (obj.rev === undefined && !obj.views)) {
-      return { slim: raw, viewsMap: null, sentViews, unchangedViews: null };
+    const viewsDict =
+      obj && typeof obj === "object" && obj.views && typeof obj.views === "object" && !Array.isArray(obj.views)
+        ? (obj.views as Record<string, string>)
+        : null;
+    if (!obj || typeof obj !== "object" || (obj.rev === undefined && !viewsDict)) {
+      return { isObservation: false, slim: raw, viewsMap: null, sentViews, unchangedViews: null };
     }
-    const viewsMap: Record<string, string> | null =
-      obj.views && typeof obj.views === "object" ? obj.views : null;
+    const viewsMap: Record<string, string> | null = viewsDict;
     const unchangedViews: string[] | null = Array.isArray(obj.unchanged_views) ? obj.unchanged_views : null;
 
     if (!ultraCompact) {
-      return { slim: raw, viewsMap, sentViews, unchangedViews };
+      return { isObservation: true, slim: raw, viewsMap, sentViews, unchangedViews };
     }
 
     const out: Record<string, any> = {};
@@ -114,7 +141,7 @@ export default function (pi: ExtensionAPI) {
       }
     }
 
-    return { slim: JSON.stringify(out), viewsMap, sentViews, unchangedViews };
+    return { isObservation: true, slim: JSON.stringify(out), viewsMap, sentViews, unchangedViews };
   };
 
   if (mcpCommand) {
@@ -213,7 +240,7 @@ export default function (pi: ExtensionAPI) {
     return { messages: pruned };
   });
 
-  if (hoistImages || ultraCompact || (imageResolution && imageResolution !== "default")) {
+  if (hoistImages || ultraCompact || pinNotes || (imageResolution && imageResolution !== "default")) {
     const resolveImageRes = (imgIdx: number, viewName?: string): string | undefined => {
       if (!imageResolution || imageResolution === "default") return undefined;
       const isFront = viewName ? viewName === "front" : imgIdx === 0;
@@ -229,9 +256,70 @@ export default function (pi: ExtensionAPI) {
       }
       let touched = false;
       const hoistedImages: any[] = [];
+      let hoistedIsInspect = false;
       let latestViewsMap: Record<string, string> | null = null;
       let latestSentViews: string[] = [];
       let latestUnchangedViews: string[] | null = null;
+      let latestSceneMap = "";
+      let latestWorking = "";
+      let latestPlanSteps: string[] = [];
+      let latestPlanMeta = "";
+      let latestPlanSketch = "";
+      let hasInitialized = false;
+      let hasSolvedPlan = false;
+      let hasRecordedSketch = false;
+      let actCallCount = 0;
+      const callNameById = new Map<string, string>();
+
+      if (pinNotes || plannerNudge || sketchNudge) {
+        for (const step of payload.input) {
+          if (!step || typeof step !== "object") continue;
+          if (step.type === "function_call") {
+            const cname = String(step.name || "");
+            if (step.id) callNameById.set(String(step.id), cname);
+            if (cname === "mcp__manipulation__initialize") hasInitialized = true;
+            if (cname === "mcp__manipulation__act" || cname === "mcp__manipulation__act_batch") actCallCount += 1;
+            if (sketchNudge && cname === "mcp__manipulation__record_plan" && step.arguments && typeof step.arguments === "object") {
+              if (typeof step.arguments.plan === "string" && step.arguments.plan.trim()) {
+                latestPlanSketch = step.arguments.plan.trim();
+                hasRecordedSketch = true;
+              }
+            }
+            if (pinNotes && cname === "mcp__manipulation__update_notes" && step.arguments && typeof step.arguments === "object") {
+              if (typeof step.arguments.scene_map === "string" && step.arguments.scene_map.trim()) {
+                latestSceneMap = step.arguments.scene_map.trim();
+              }
+              if (typeof step.arguments.working === "string" && step.arguments.working.trim()) {
+                latestWorking = step.arguments.working.trim();
+              }
+            }
+          } else if (step.type === "function_result") {
+            const cid = String(step.call_id || "");
+            const cname = String(step.name || callNameById.get(cid) || "");
+            if (cname === "mcp__manipulation__plan_schedule") {
+              const rawStr =
+                typeof step.result === "string"
+                  ? step.result
+                  : Array.isArray(step.result)
+                    ? step.result
+                        .filter((b: any) => b && b.type === "text" && typeof b.text === "string")
+                        .map((b: any) => b.text)
+                        .join("\n")
+                    : "";
+              try {
+                const pObj = JSON.parse(rawStr);
+                if (pObj && pObj.ok && Array.isArray(pObj.steps) && pObj.steps.length > 0) {
+                  hasSolvedPlan = true;
+                  latestPlanSteps = pObj.steps.map((s: any) => String(s)).slice(0, 20);
+                  latestPlanMeta = `clock=${pObj.clock_s ?? "?"}s, est_rem=${pObj.est_remaining_s ?? "?"}s, travel=${pObj.travel_s ?? "?"}s`;
+                }
+              } catch {
+                // ignore non-JSON
+              }
+            }
+          }
+        }
+      }
 
       const patchList = (items: any[], sentViews: string[] = []) => {
         let imgIdx = 0;
@@ -265,16 +353,23 @@ export default function (pi: ExtensionAPI) {
               .join("\n");
             const parsed = slimObservationReceipt(rawText);
             if (hoistImages && step.result.some((item: any) => item && item.type === "image")) {
+              const isInspect = !parsed.isObservation && parsed.sentViews.length === 0;
               let imgIdx = 0;
               for (const item of step.result) {
                 if (!item || item.type !== "image") continue;
-                const res = resolveImageRes(imgIdx, parsed.sentViews[imgIdx]);
+                // Explicitly requested zoom/archive inspections always get full "high" detail
+                // while remaining ephemeral (hoisted to trailing user_input, never mutating prefix).
+                const res = isInspect ? "high" : resolveImageRes(imgIdx, parsed.sentViews[imgIdx]);
                 imgIdx += 1;
                 hoistedImages.push(res ? { ...item, resolution: res } : item);
               }
-              latestViewsMap = parsed.viewsMap;
-              latestSentViews = parsed.sentViews;
-              latestUnchangedViews = parsed.unchangedViews;
+              if (isInspect) {
+                hoistedIsInspect = true;
+              } else {
+                latestViewsMap = parsed.viewsMap;
+                latestSentViews = parsed.sentViews;
+                latestUnchangedViews = parsed.unchangedViews;
+              }
               touched = true;
               // Byte-identical string to what future turns emit -> 100% immutable append-only KV prefix!
               return { ...step, result: parsed.slim };
@@ -289,24 +384,71 @@ export default function (pi: ExtensionAPI) {
       });
 
       if (hoistedImages.length > 0) {
-        const orderLabel = latestSentViews.length > 0 ? latestSentViews.join(", ") : "front, back, left, right";
-        const refParts: string[] = [];
-        if (latestViewsMap) {
-          for (const v of ["front", "back", "left", "right"]) {
-            if (latestViewsMap[v]) refParts.push(`${v}=${latestViewsMap[v]}`);
+        let headerText: string;
+        if (hoistedIsInspect && !latestViewsMap) {
+          headerText =
+            "Requested high-detail inspection/zoom image(s) (grid ticks show full-image [x, y] on CURRENT refs; ARCHIVED refs are view-only). Continue autonomously by calling the next tool.";
+        } else {
+          const orderLabel = latestSentViews.length > 0 ? latestSentViews.join(", ") : "front, back, left, right";
+          const refParts: string[] = [];
+          if (latestViewsMap) {
+            for (const v of ["front", "back", "left", "right"]) {
+              if (latestViewsMap[v]) refParts.push(`${v}=${latestViewsMap[v]}`);
+            }
+          }
+          const refStr = refParts.length > 0 ? ` Current image_refs: ${refParts.join(", ")}.` : "";
+          const unchStr =
+            latestUnchangedViews && latestUnchangedViews.length > 0
+              ? ` Unchanged views omitted (same scene as previous stance, image_refs still valid): ${latestUnchangedViews.join(", ")}.`
+              : "";
+          headerText = `Latest RGB images (ordered: ${orderLabel}).${refStr}${unchStr} Continue autonomously by calling the next manipulation tool.`;
+        }
+        let pinnedPrefix = "";
+        const pinParts: string[] = [];
+        if (pinNotes && latestSceneMap) {
+          pinParts.push(`[Pinned scene_map]\n${latestSceneMap.slice(0, 1200)}`);
+        }
+        if (pinNotes && latestWorking) {
+          pinParts.push(`[Pinned working]\n${latestWorking.slice(0, 1000)}`);
+        }
+        if ((pinNotes || plannerNudge) && latestPlanSteps.length > 0) {
+          pinParts.push(`[Pinned plan_schedule (${latestPlanMeta})]\n${latestPlanSteps.join(" | ")}`);
+        }
+        if (sketchNudge && latestPlanSketch) {
+          pinParts.push(`[Pinned plan_sketch]\n${latestPlanSketch.slice(0, 1200)}`);
+        }
+        if (plannerNudge && hasInitialized && !hasSolvedPlan) {
+          if (actCallCount === 0) {
+            pinParts.push(
+              "[Planner Reminder]: If the task briefing already describes the main locations, stations, and timed processes, call mcp__manipulation__plan_schedule ONCE right now (0 action steps, 0 robot time) to compute the globally time- and travel-optimal order before starting multi-location execution; otherwise survey the main areas first, then call plan_schedule before long multi-room transfers or waiting loops.",
+            );
+          } else if (actCallCount >= 4 && actCallCount <= 22) {
+            pinParts.push(
+              "[Planner Reminder]: You have not called mcp__manipulation__plan_schedule yet (0 action steps, 0 robot time). Once the main locations, stations, and timed processes are known, call plan_schedule ONCE to obtain a globally time- and travel-optimal schedule before continuing multi-room transfers or waiting loops.",
+            );
           }
         }
-        const refStr = refParts.length > 0 ? ` Current image_refs: ${refParts.join(", ")}.` : "";
-        const unchStr =
-          latestUnchangedViews && latestUnchangedViews.length > 0
-            ? ` Unchanged views omitted (same scene as previous stance, image_refs still valid): ${latestUnchangedViews.join(", ")}.`
-            : "";
+        if (sketchNudge && hasInitialized && !hasRecordedSketch) {
+          if (actCallCount === 0) {
+            pinParts.push(
+              "[Plan Sketch Reminder]: If the task briefing already describes the main locations, stations, and timed processes, call mcp__manipulation__record_plan ONCE right now (0 action steps, 0 robot time) with a brief numbered global schedule (overlapping long passive waits, minimizing room backtracking, batching carries) before starting multi-location execution; otherwise survey the main areas first, then call record_plan before long multi-room transfers or waiting loops.",
+            );
+          } else if (actCallCount >= 4 && actCallCount <= 22) {
+            pinParts.push(
+              "[Plan Sketch Reminder]: You have not called mcp__manipulation__record_plan yet (0 action steps, 0 robot time). Once the main locations, stations, and timed processes are known, call record_plan ONCE with a concise numbered global schedule before continuing multi-room transfers or waiting loops.",
+            );
+          }
+        }
+        if (pinParts.length > 0) {
+          pinnedPrefix = pinParts.join("\n") + "\n\n";
+          touched = true;
+        }
         newInput.push({
           type: "user_input",
           content: [
             {
               type: "text",
-              text: `Latest RGB images (ordered: ${orderLabel}).${refStr}${unchStr} Continue autonomously by calling the next manipulation tool.`,
+              text: pinnedPrefix + headerText,
             },
             ...hoistedImages,
           ],

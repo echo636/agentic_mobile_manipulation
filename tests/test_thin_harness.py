@@ -295,3 +295,23 @@ def test_resolve_batch_step_supports_robot_omnigibson_primitives():
         idx=1, cur_rev=2, latest_views=views, moved=False, last_target=last_t, act_schema=robot_schema,
     )
     assert tool2 == 'act' and args2['primitive'] == 'release' and args2['target'] is None
+
+
+def test_summarize_batch_step_preserves_inventory_full_drop_warning():
+    """act_batch step summaries must NOT swallow non-nominal warnings (e.g. full/dropped) when ok=True."""
+    from manipulation_agent.agent.thin_harness import summarize_batch_step
+
+    nominal = summarize_batch_step(
+        1, 'craft', 'compass', True,
+        {'items_crafted': 2, 'message': 'Crafted 2 item(s) in 2 crafting operation(s). The crafted items are in the inventory.'},
+    )
+    assert nominal == {'i': 1, 'p': 'craft', 'ok': True, 'item': 'compass', 'items_crafted': 2}
+    assert 'msg' not in nominal
+
+    warned = summarize_batch_step(
+        6, 'craft', 'lantern', True,
+        {'items_crafted': 4, 'dropped': 3, 'message': 'Crafted 4 item(s). The inventory was full; 3 item(s) were dropped at your feet.'},
+    )
+    assert warned['items_crafted'] == 4
+    assert warned['dropped'] == 3
+    assert 'dropped at your feet' in warned['msg']

@@ -1,0 +1,476 @@
+{
+  "BEHAVIOR C4 (hydrogen)": {
+    "Pi v3 (n=3)": [
+      {
+        "name": "pi_beh_C4_hydmed_hoist_uc_adapt_nobatch_r1",
+        "ok": true,
+        "steps": 149,
+        "fail": 4,
+        "rt": 2599.914094956976,
+        "dist": 654.5789679966043,
+        "wall": 1703.978709215764,
+        "eq_in": 1095562,
+        "eq_tot": 1566460,
+        "cache": 94.76,
+        "peak": 97317
+      },
+      {
+        "name": "pi_beh_C4_hydmed_hoist_uc_adapt_nobatch_r3",
+        "ok": true,
+        "steps": 131,
+        "fail": 3,
+        "rt": 2082.311874789776,
+        "dist": 505.6810054604085,
+        "wall": 1287.4512232007692,
+        "eq_in": 716689,
+        "eq_tot": 941749,
+        "cache": 91.58,
+        "peak": 54663
+      },
+      {
+        "name": "pi_beh_C4_hydmed_hoist_uc_adapt_nobatch_r4",
+        "ok": true,
+        "steps": 108,
+        "fail": 3,
+        "rt": 1989.653895682011,
+        "dist": 442.62541079969554,
+        "wall": 1219.7147986548953,
+        "eq_in": 648113,
+        "eq_tot": 931007,
+        "cache": 91.06,
+        "peak": 63516
+      }
+    ],
+    "Pi v4 (n=3)": [
+      {
+        "name": "pi_beh_C4_hydmed_v4ab_r1",
+        "ok": true,
+        "steps": 104,
+        "fail": 3,
+        "rt": 1467.2120947109825,
+        "dist": 292.4476891831966,
+        "wall": 1431.2572476508794,
+        "eq_in": 560034,
+        "eq_tot": 752964,
+        "cache": 90.58,
+        "peak": 49483
+      },
+      {
+        "name": "pi_beh_C4_hydmed_v4ab_r2",
+        "ok": true,
+        "steps": 158,
+        "fail": 4,
+        "rt": 2039.531290612633,
+        "dist": 527.3995552728334,
+        "wall": 1860.1740583023056,
+        "eq_in": 1385282,
+        "eq_tot": 1847720,
+        "cache": 95.5,
+        "peak": 103692
+      },
+      {
+        "name": "pi_beh_C4_hydmed_v4ab_r3b",
+        "ok": true,
+        "steps": 100,
+        "fail": 5,
+        "rt": 1322.9829297806853,
+        "dist": 238.93680492343287,
+        "wall": 1216.1640811808174,
+        "eq_in": 588989,
+        "eq_tot": 775571,
+        "cache": 91.43,
+        "peak": 50550
+      }
+    ],
+    "record_plan (n=3)": [
+      {
+        "name": "pi_beh_C4_hydmed_optB_sketch_r1",
+        "ok": true,
+        "steps": 83,
+        "fail": 4,
+        "rt": 1106.0878334028384,
+        "dist": 129.78449439322742,
+        "wall": 1113.4801821991568,
+        "eq_in": 404264,
+        "eq_tot": 540608,
+        "cache": 87.45,
+        "peak": 36889
+      },
+      {
+        "name": "pi_beh_C4_hydmed_optB_sketch_r2",
+        "ok": false,
+        "steps": 124,
+        "fail": 6,
+        "rt": 1707.5385849249183,
+        "dist": 354.41781774200365,
+        "wall": 1854.2131159836426,
+        "eq_in": 723729,
+        "eq_tot": 988221,
+        "cache": 91.59,
+        "peak": 58910
+      },
+      {
+        "name": "pi_beh_C4_hydmed_optB_sketch_r3",
+        "ok": true,
+        "steps": 125,
+        "fail": 7,
+        "rt": 1601.7322113039986,
+        "dist": 307.0952732232104,
+        "wall": 1790.3369327086257,
+        "eq_in": 666821,
+        "eq_tot": 885611,
+        "cache": 91.34,
+        "peak": 53101
+      }
+    ]
+  },
+  "BEHAVIOR T1 (hydrogen)": {
+    "Pi v3 (n=3)": [
+      {
+        "name": "pi_beh_T1_hydmed_hoist_uc_adapt_nobatch_r2",
+        "ok": false,
+        "steps": 93,
+        "fail": 11,
+        "rt": 911.2911487053374,
+        "dist": 103.60944467013262,
+        "wall": 1314.574283781345,
+        "eq_in": 437305,
+        "eq_tot": 596569,
+        "cache": 88.56,
+        "peak": 39931
+      },
+      {
+        "name": "pi_beh_T1_hydmed_hoist_uc_adapt_nobatch_r3",
+        "ok": true,
+        "steps": 78,
+        "fail": 4,
+        "rt": 862.1325164336524,
+        "dist": 108.34574930256859,
+        "wall": 1022.9364444829989,
+        "eq_in": 374184,
+        "eq_tot": 512400,
+        "cache": 86.82,
+        "peak": 35081
+      },
+      {
+        "name": "pi_beh_T1_hydmed_hoist_uc_adapt_nobatch_r4",
+        "ok": true,
+        "steps": 78,
+        "fail": 5,
+        "rt": 795.2287424496499,
+        "dist": 91.57080299736339,
+        "wall": 1123.098865653621,
+        "eq_in": 349162,
+        "eq_tot": 480064,
+        "cache": 88.3,
+        "peak": 34971
+      }
+    ],
+    "Pi v4 (n=3)": [
+      {
+        "name": "pi_beh_T1_hydmed_v4ab_r1",
+        "ok": true,
+        "steps": 84,
+        "fail": 10,
+        "rt": 902.4427927621648,
+        "dist": 79.51037226136062,
+        "wall": 1545.0081753105624,
+        "eq_in": 438311,
+        "eq_tot": 597623,
+        "cache": 90.75999999999999,
+        "peak": 43141
+      },
+      {
+        "name": "pi_beh_T1_hydmed_v4ab_r2b",
+        "ok": true,
+        "steps": 63,
+        "fail": 2,
+        "rt": 743.5961357439992,
+        "dist": 83.77532640648519,
+        "wall": 909.8820788151352,
+        "eq_in": 316235,
+        "eq_tot": 448733,
+        "cache": 87.53999999999999,
+        "peak": 34650
+      },
+      {
+        "name": "pi_beh_T1_hydmed_v4ab_r3",
+        "ok": true,
+        "steps": 78,
+        "fail": 5,
+        "rt": 848.6766111372777,
+        "dist": 80.71589534515361,
+        "wall": 1309.0002831601305,
+        "eq_in": 509284,
+        "eq_tot": 701920,
+        "cache": 90.7,
+        "peak": 49457
+      }
+    ],
+    "record_plan (n=3)": [
+      {
+        "name": "pi_beh_T1_hydmed_optB_sketch_r1",
+        "ok": true,
+        "steps": 86,
+        "fail": 6,
+        "rt": 857.0038405920548,
+        "dist": 109.24359525920487,
+        "wall": 1340.5057102466235,
+        "eq_in": 381028,
+        "eq_tot": 506098,
+        "cache": 86.83,
+        "peak": 34030
+      },
+      {
+        "name": "pi_beh_T1_hydmed_optB_sketch_r2b",
+        "ok": false,
+        "steps": 68,
+        "fail": 7,
+        "rt": 739.0461076622904,
+        "dist": 84.82963019253287,
+        "wall": 1431.7532741882605,
+        "eq_in": 323525,
+        "eq_tot": 441245,
+        "cache": 84.59,
+        "peak": 31302
+      },
+      {
+        "name": "pi_beh_T1_hydmed_optB_sketch_r3b",
+        "ok": true,
+        "steps": 77,
+        "fail": 8,
+        "rt": 812.6719162772102,
+        "dist": 85.00496524939155,
+        "wall": 1282.391818947508,
+        "eq_in": 355977,
+        "eq_tot": 481311,
+        "cache": 84.85000000000001,
+        "peak": 32304
+      }
+    ]
+  },
+  "BEHAVIOR T7 (neon)": {
+    "Pi v3 (n=3)": [
+      {
+        "name": "pi_beh_T7_neonmed_hoist_uc_adapt_nobatch_r1",
+        "ok": false,
+        "steps": 96,
+        "fail": 0,
+        "rt": 1255.8345847067335,
+        "dist": 350.239395448438,
+        "wall": 1395.419668501243,
+        "eq_in": 479475,
+        "eq_tot": 674643,
+        "cache": 90.98,
+        "peak": 45490
+      },
+      {
+        "name": "pi_beh_T7_neonmed_hoist_uc_adapt_nobatch_r3",
+        "ok": true,
+        "steps": 94,
+        "fail": 2,
+        "rt": 1065.2674807741196,
+        "dist": 241.1380376307082,
+        "wall": 1315.492542253225,
+        "eq_in": 409378,
+        "eq_tot": 547654,
+        "cache": 88.75999999999999,
+        "peak": 36057
+      },
+      {
+        "name": "pi_beh_T7_neonmed_hoist_uc_adapt_nobatch_r4",
+        "ok": true,
+        "steps": 95,
+        "fail": 1,
+        "rt": 1128.823675886669,
+        "dist": 312.8791792035904,
+        "wall": 1237.3983269379241,
+        "eq_in": 450371,
+        "eq_tot": 617255,
+        "cache": 88.35,
+        "peak": 39431
+      }
+    ],
+    "Pi v4.1 (n=3)": [
+      {
+        "name": "pi_beh_T7_neonmed_v41ab_r1",
+        "ok": true,
+        "steps": 86,
+        "fail": 0,
+        "rt": 1030.0747648980534,
+        "dist": 265.9539006421552,
+        "wall": 1393.9627250927733,
+        "eq_in": 539222,
+        "eq_tot": 761018,
+        "cache": 91.85,
+        "peak": 56064
+      },
+      {
+        "name": "pi_beh_T7_neonmed_v41ab_r2",
+        "ok": true,
+        "steps": 67,
+        "fail": 0,
+        "rt": 820.7163894203884,
+        "dist": 165.68079844688882,
+        "wall": 1170.1701757791452,
+        "eq_in": 371166,
+        "eq_tot": 547080,
+        "cache": 89.87,
+        "peak": 43773
+      },
+      {
+        "name": "pi_beh_T7_neonmed_v41ab_r3",
+        "ok": true,
+        "steps": 82,
+        "fail": 1,
+        "rt": 1054.9261781331647,
+        "dist": 286.05986595694156,
+        "wall": 1049.5889202265535,
+        "eq_in": 449773,
+        "eq_tot": 649717,
+        "cache": 90.73,
+        "peak": 49642
+      }
+    ],
+    "record_plan (n=3)": [
+      {
+        "name": "pi_beh_T7_neonmed_optB_sketch_r1",
+        "ok": false,
+        "steps": 97,
+        "fail": 3,
+        "rt": 1106.5693591842653,
+        "dist": 277.17985700435054,
+        "wall": 1499.7776946212398,
+        "eq_in": 439368,
+        "eq_tot": 599892,
+        "cache": 88.81,
+        "peak": 40186
+      },
+      {
+        "name": "pi_beh_T7_neonmed_optB_sketch_r2b",
+        "ok": true,
+        "steps": 87,
+        "fail": 2,
+        "rt": 994.1215165141673,
+        "dist": 221.2532942350902,
+        "wall": 1500.287752513308,
+        "eq_in": 403045,
+        "eq_tot": 552319,
+        "cache": 89.11,
+        "peak": 37413
+      },
+      {
+        "name": "pi_beh_T7_neonmed_optB_sketch_r3b",
+        "ok": true,
+        "steps": 110,
+        "fail": 4,
+        "rt": 1348.724058081952,
+        "dist": 366.92560118732627,
+        "wall": 1857.587145321886,
+        "eq_in": 571996,
+        "eq_tot": 762682,
+        "cache": 91.28,
+        "peak": 47025
+      }
+    ]
+  },
+  "MC 304-step mega (hydrogen)": {
+    "Pi v3 (n=2)": [
+      {
+        "name": "pi_mega_v1_v3_hydmed_r1",
+        "ok": true,
+        "steps": 280,
+        "fail": 31,
+        "rt": 375.45,
+        "dist": 577.0487732352794,
+        "wall": 881.0445611121831,
+        "eq_in": 859915,
+        "eq_tot": 1147339,
+        "cache": 93.26,
+        "peak": 69257
+      },
+      {
+        "name": "pi_mega_v1_v3_hydmed_r2",
+        "ok": true,
+        "steps": 342,
+        "fail": 49,
+        "rt": 461.05,
+        "dist": 849.984848098351,
+        "wall": 1216.9445021270076,
+        "eq_in": 1436394,
+        "eq_tot": 1868016,
+        "cache": 95.44,
+        "peak": 98788
+      }
+    ],
+    "Pi v4.1 (n=2)": [
+      {
+        "name": "pi_mega_v1_v41_hydmed_r1",
+        "ok": true,
+        "steps": 285,
+        "fail": 7,
+        "rt": 309.5,
+        "dist": 583.2031021678301,
+        "wall": 852.9751100442372,
+        "eq_in": 885017,
+        "eq_tot": 1161695,
+        "cache": 93.42,
+        "peak": 69029
+      },
+      {
+        "name": "pi_mega_v1_v41_hydmed_r2",
+        "ok": true,
+        "steps": 340,
+        "fail": 20,
+        "rt": 430.9,
+        "dist": 720.8305191658001,
+        "wall": 989.6372123564361,
+        "eq_in": 1076463,
+        "eq_tot": 1390149,
+        "cache": 94.13,
+        "peak": 79394
+      }
+    ],
+    "record_plan (n=3)": [
+      {
+        "name": "pi_mega_v1_optB_sketch_hydmed_r1",
+        "ok": true,
+        "steps": 258,
+        "fail": 12,
+        "rt": 303.9,
+        "dist": 612.3330444827413,
+        "wall": 1045.4859740895918,
+        "eq_in": 778315,
+        "eq_tot": 1027633,
+        "cache": 92.67,
+        "peak": 61523
+      },
+      {
+        "name": "pi_mega_v1_optB_sketch_hydmed_r2b",
+        "ok": true,
+        "steps": 284,
+        "fail": 30,
+        "rt": 380.55,
+        "dist": 782.2447327281731,
+        "wall": 1325.4144770745188,
+        "eq_in": 1091126,
+        "eq_tot": 1433552,
+        "cache": 93.85,
+        "peak": 80630
+      },
+      {
+        "name": "pi_mega_v1_optB_sketch_hydmed_r3",
+        "ok": true,
+        "steps": 316,
+        "fail": 15,
+        "rt": 405.3,
+        "dist": 639.1025971044418,
+        "wall": 1331.4730503520695,
+        "eq_in": 979563,
+        "eq_tot": 1290747,
+        "cache": 93.67999999999999,
+        "peak": 74562
+      }
+    ]
+  }
+}

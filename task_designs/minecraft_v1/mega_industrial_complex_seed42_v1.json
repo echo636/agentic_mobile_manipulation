@@ -1,0 +1,1333 @@
+{
+ "task_id": "mc_mega_industrial_complex_seed42_v1",
+ "public_instruction": "Start empty-handed and obtain all 20 of these items in your inventory: 1 diamond pickaxe, 1 diamond sword, 1 golden apple, 1 block of gold, 1 iron chestplate, 2 compasses, 16 rails, 4 lanterns, 2 blocks of copper, 3 pistons, 2 dispensers, 2 observers, 2 bookshelves, 1 cake, 2 pumpkin pies, 16 glass panes, 3 blocks of bricks, 6 smooth stone, 8 baked potatoes, and 8 steaks (cooked beef).",
+ "public_context": [
+  "You start empty-handed at the center of a 60-block east-west grand corridor connecting 10 open-air color-coded wings (5 north, 5 south).",
+  "North wings from west to east: N1 oak planks (standing oak logs, sugar cane, leather, logs, crafting table); N2 sandstone (exposed stone & coal ore veins, bulk coal); N3 bricks (exposed iron & copper ore veins, 2 blast furnaces, bulk raw iron & raw gold); N4 dark deepslate tiles (exposed deep gold & diamond ore veins); N5 quartz (redstone, string, quartz, crafting table).",
+  "South wings from west to east: S1 mossy cobblestone (2 regular furnaces, cobblestone, sand, clay balls); S2 terracotta (smoker, wheat, eggs, 3 milk buckets, pumpkins); S3 prismarine bricks (crafting table, smoker, potatoes, raw beef, apples); S4 red sandstone (extra coal and miscellaneous storage); S5 copper blocks (bulk raw copper & extra raw iron).",
+  "Standard Minecraft tool tiers apply: equip the proper pickaxe with select before mining harder ores."
+ ],
+ "world": {
+  "seed": 42,
+  "resolution": [
+   960,
+   540
+  ],
+  "gui_scale": 2,
+  "warmup_ticks": 100,
+  "initial_commands": [
+   "forceload add -84 -44 -16 -10",
+   "fill -84 118 -44 -16 118 -10 bedrock",
+   "fill -84 119 -44 -16 119 -10 smooth_stone",
+   "fill -80 120 -40 -20 124 -40 stone_bricks",
+   "fill -80 120 -14 -20 124 -14 stone_bricks",
+   "fill -80 120 -40 -80 124 -14 stone_bricks",
+   "fill -20 120 -40 -20 124 -14 stone_bricks",
+   "fill -80 120 -30 -20 124 -30 stone_bricks",
+   "fill -80 120 -24 -20 124 -24 stone_bricks",
+   "fill -68 120 -40 -68 124 -30 stone_bricks",
+   "fill -68 120 -24 -68 124 -14 stone_bricks",
+   "fill -56 120 -40 -56 124 -30 stone_bricks",
+   "fill -56 120 -24 -56 124 -14 stone_bricks",
+   "fill -44 120 -40 -44 124 -30 stone_bricks",
+   "fill -44 120 -24 -44 124 -14 stone_bricks",
+   "fill -32 120 -40 -32 124 -30 stone_bricks",
+   "fill -32 120 -24 -32 124 -14 stone_bricks",
+   "fill -75 120 -30 -73 122 -30 air",
+   "fill -63 120 -30 -61 122 -30 air",
+   "fill -51 120 -30 -49 122 -30 air",
+   "fill -39 120 -30 -37 122 -30 air",
+   "fill -27 120 -30 -25 122 -30 air",
+   "fill -75 120 -24 -73 122 -24 air",
+   "fill -63 120 -24 -61 122 -24 air",
+   "fill -51 120 -24 -49 122 -24 air",
+   "fill -39 120 -24 -37 122 -24 air",
+   "fill -27 120 -24 -25 122 -24 air",
+   "fill -79 119 -39 -69 119 -31 oak_planks",
+   "fill -67 119 -39 -57 119 -31 sandstone",
+   "fill -55 119 -39 -45 119 -31 bricks",
+   "fill -43 119 -39 -33 119 -31 deepslate_tiles",
+   "fill -31 119 -39 -21 119 -31 quartz_block",
+   "fill -79 119 -23 -69 119 -15 mossy_cobblestone",
+   "fill -67 119 -23 -57 119 -15 terracotta",
+   "fill -55 119 -23 -45 119 -15 prismarine_bricks",
+   "fill -43 119 -23 -33 119 -15 red_sandstone",
+   "fill -31 119 -23 -21 119 -15 copper_block",
+   "setblock -74 120 -38 minecraft:crafting_table",
+   "setblock -78 120 -38 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:sugar_cane\",count:28}]}",
+   "setblock -78 120 -35 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:leather\",count:10}]}",
+   "setblock -78 120 -32 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:oak_log\",count:10}]}",
+   "setblock -65 120 -38 minecraft:chest[facing=south]{Items:[{Slot:0b,id:\"minecraft:coal\",count:24}]}",
+   "setblock -59 120 -38 minecraft:chest[facing=south]{Items:[{Slot:0b,id:\"minecraft:flint\",count:8}]}",
+   "setblock -52 120 -38 minecraft:blast_furnace[facing=south]",
+   "setblock -48 120 -38 minecraft:blast_furnace[facing=south]",
+   "setblock -54 120 -32 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:raw_iron\",count:24}]}",
+   "setblock -46 120 -32 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:raw_gold\",count:14}]}",
+   "setblock -41 120 -38 minecraft:chest[facing=south]{Items:[{Slot:0b,id:\"minecraft:feather\",count:8}]}",
+   "setblock -35 120 -38 minecraft:chest[facing=south]{Items:[{Slot:0b,id:\"minecraft:bone\",count:8}]}",
+   "setblock -26 120 -38 minecraft:crafting_table",
+   "setblock -22 120 -38 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:redstone\",count:16}]}",
+   "setblock -22 120 -35 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:string\",count:12}]}",
+   "setblock -22 120 -32 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:quartz\",count:8}]}",
+   "setblock -76 120 -16 minecraft:furnace[facing=north]",
+   "setblock -72 120 -16 minecraft:furnace[facing=north]",
+   "setblock -78 120 -18 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:cobblestone\",count:48}]}",
+   "setblock -78 120 -20 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:sand\",count:12}]}",
+   "setblock -78 120 -22 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:clay_ball\",count:16}]}",
+   "setblock -62 120 -16 minecraft:smoker[facing=north]",
+   "setblock -65 120 -16 minecraft:chest[facing=north]{Items:[{Slot:0b,id:\"minecraft:wheat\",count:12}]}",
+   "setblock -59 120 -16 minecraft:chest[facing=north]{Items:[{Slot:0b,id:\"minecraft:egg\",count:6}]}",
+   "setblock -66 120 -20 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:milk_bucket\",count:1},{Slot:1b,id:\"minecraft:milk_bucket\",count:1},{Slot:2b,id:\"minecraft:milk_bucket\",count:1}]}",
+   "setblock -58 120 -20 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:pumpkin\",count:4}]}",
+   "setblock -52 120 -16 minecraft:crafting_table",
+   "setblock -48 120 -16 minecraft:smoker[facing=north]",
+   "setblock -54 120 -19 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:potato\",count:8}]}",
+   "setblock -46 120 -19 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:beef\",count:8}]}",
+   "setblock -54 120 -22 minecraft:chest[facing=east]{Items:[{Slot:0b,id:\"minecraft:apple\",count:4}]}",
+   "setblock -41 120 -16 minecraft:chest[facing=north]{Items:[{Slot:0b,id:\"minecraft:dried_kelp\",count:8}]}",
+   "setblock -35 120 -16 minecraft:chest[facing=north]{Items:[{Slot:0b,id:\"minecraft:ink_sac\",count:6}]}",
+   "setblock -38 120 -20 minecraft:chest[facing=north]{Items:[{Slot:0b,id:\"minecraft:coal\",count:12}]}",
+   "setblock -22 120 -16 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:raw_copper\",count:16}]}",
+   "setblock -22 120 -19 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:raw_iron\",count:10}]}",
+   "setblock -22 120 -22 minecraft:chest[facing=west]{Items:[{Slot:0b,id:\"minecraft:rotten_flesh\",count:8}]}",
+   "setblock -72 120 -36 minecraft:oak_log",
+   "setblock -72 121 -36 minecraft:oak_log",
+   "setblock -70 120 -36 minecraft:oak_log",
+   "setblock -70 121 -36 minecraft:oak_log",
+   "setblock -70 120 -34 minecraft:oak_log",
+   "setblock -70 121 -34 minecraft:oak_log",
+   "setblock -65 120 -35 minecraft:stone",
+   "setblock -65 121 -35 minecraft:stone",
+   "setblock -64 120 -35 minecraft:stone",
+   "setblock -64 121 -35 minecraft:stone",
+   "setblock -63 120 -35 minecraft:stone",
+   "setblock -63 121 -35 minecraft:stone",
+   "setblock -60 120 -35 minecraft:coal_ore",
+   "setblock -60 121 -35 minecraft:coal_ore",
+   "setblock -59 120 -35 minecraft:coal_ore",
+   "setblock -59 121 -35 minecraft:coal_ore",
+   "setblock -58 120 -35 minecraft:coal_ore",
+   "setblock -58 121 -35 minecraft:coal_ore",
+   "setblock -54 120 -35 minecraft:iron_ore",
+   "setblock -54 121 -35 minecraft:iron_ore",
+   "setblock -53 120 -35 minecraft:iron_ore",
+   "setblock -53 121 -35 minecraft:iron_ore",
+   "setblock -52 120 -35 minecraft:iron_ore",
+   "setblock -52 121 -35 minecraft:iron_ore",
+   "setblock -51 120 -35 minecraft:iron_ore",
+   "setblock -51 121 -35 minecraft:iron_ore",
+   "setblock -48 120 -35 minecraft:copper_ore",
+   "setblock -48 121 -35 minecraft:copper_ore",
+   "setblock -47 120 -35 minecraft:copper_ore",
+   "setblock -47 121 -35 minecraft:copper_ore",
+   "setblock -46 120 -35 minecraft:copper_ore",
+   "setblock -46 121 -35 minecraft:copper_ore",
+   "setblock -41 120 -35 minecraft:gold_ore",
+   "setblock -41 121 -35 minecraft:gold_ore",
+   "setblock -40 120 -35 minecraft:gold_ore",
+   "setblock -40 121 -35 minecraft:gold_ore",
+   "setblock -39 120 -35 minecraft:gold_ore",
+   "setblock -39 121 -35 minecraft:gold_ore",
+   "setblock -38 120 -35 minecraft:gold_ore",
+   "setblock -38 121 -35 minecraft:gold_ore",
+   "setblock -36 120 -35 minecraft:diamond_ore",
+   "setblock -36 121 -35 minecraft:diamond_ore",
+   "setblock -35 120 -35 minecraft:diamond_ore",
+   "setblock -35 121 -35 minecraft:diamond_ore",
+   "setblock -34 120 -35 minecraft:diamond_ore",
+   "setblock -34 121 -35 minecraft:diamond_ore",
+   "setblock -35 120 -36 minecraft:diamond_ore",
+   "setblock -35 121 -36 minecraft:diamond_ore",
+   "tp @s -49.5 120 -26.5 0 0",
+   "time set 1000",
+   "gamerule doDaylightCycle false",
+   "gamerule doWeatherCycle false",
+   "difficulty peaceful",
+   "gamerule doMobSpawning false",
+   "gamerule announceAdvancements false",
+   "gamerule sendCommandFeedback false"
+  ]
+ },
+ "goal": {
+  "all": [
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:diamond_pickaxe"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:diamond_sword"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:golden_apple"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:gold_block"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:iron_chestplate"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:compass"
+     ],
+     "count": 2
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:rail"
+     ],
+     "count": 16
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:lantern"
+     ],
+     "count": 4
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:copper_block"
+     ],
+     "count": 2
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:piston"
+     ],
+     "count": 3
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:dispenser"
+     ],
+     "count": 2
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:observer"
+     ],
+     "count": 2
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:bookshelf"
+     ],
+     "count": 2
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:cake"
+     ],
+     "count": 1
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:pumpkin_pie"
+     ],
+     "count": 2
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:glass_pane"
+     ],
+     "count": 16
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:bricks"
+     ],
+     "count": 3
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:smooth_stone"
+     ],
+     "count": 6
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:baked_potato"
+     ],
+     "count": 8
+    }
+   },
+   {
+    "inventory_count_at_least": {
+     "items": [
+      "minecraft:cooked_beef"
+     ],
+     "count": 8
+    }
+   }
+  ]
+ },
+ "reference": {
+  "note": "private: generator geometry for reference flows and acceptance gates",
+  "spawn": [
+   -49.5,
+   120,
+   -26.5
+  ],
+  "doors": {
+   "N1": [
+    [
+     -75,
+     120,
+     -30
+    ],
+    [
+     -73,
+     122,
+     -30
+    ]
+   ],
+   "N2": [
+    [
+     -63,
+     120,
+     -30
+    ],
+    [
+     -61,
+     122,
+     -30
+    ]
+   ],
+   "N3": [
+    [
+     -51,
+     120,
+     -30
+    ],
+    [
+     -49,
+     122,
+     -30
+    ]
+   ],
+   "N4": [
+    [
+     -39,
+     120,
+     -30
+    ],
+    [
+     -37,
+     122,
+     -30
+    ]
+   ],
+   "N5": [
+    [
+     -27,
+     120,
+     -30
+    ],
+    [
+     -25,
+     122,
+     -30
+    ]
+   ],
+   "S1": [
+    [
+     -75,
+     120,
+     -24
+    ],
+    [
+     -73,
+     122,
+     -24
+    ]
+   ],
+   "S2": [
+    [
+     -63,
+     120,
+     -24
+    ],
+    [
+     -61,
+     122,
+     -24
+    ]
+   ],
+   "S3": [
+    [
+     -51,
+     120,
+     -24
+    ],
+    [
+     -49,
+     122,
+     -24
+    ]
+   ],
+   "S4": [
+    [
+     -39,
+     120,
+     -24
+    ],
+    [
+     -37,
+     122,
+     -24
+    ]
+   ],
+   "S5": [
+    [
+     -27,
+     120,
+     -24
+    ],
+    [
+     -25,
+     122,
+     -24
+    ]
+   ]
+  },
+  "rooms": {
+   "N1": {
+    "a": [
+     -79,
+     -39
+    ],
+    "b": [
+     -69,
+     -31
+    ],
+    "floor": "oak_planks"
+   },
+   "N2": {
+    "a": [
+     -67,
+     -39
+    ],
+    "b": [
+     -57,
+     -31
+    ],
+    "floor": "sandstone"
+   },
+   "N3": {
+    "a": [
+     -55,
+     -39
+    ],
+    "b": [
+     -45,
+     -31
+    ],
+    "floor": "bricks"
+   },
+   "N4": {
+    "a": [
+     -43,
+     -39
+    ],
+    "b": [
+     -33,
+     -31
+    ],
+    "floor": "deepslate_tiles"
+   },
+   "N5": {
+    "a": [
+     -31,
+     -39
+    ],
+    "b": [
+     -21,
+     -31
+    ],
+    "floor": "quartz_block"
+   },
+   "S1": {
+    "a": [
+     -79,
+     -23
+    ],
+    "b": [
+     -69,
+     -15
+    ],
+    "floor": "mossy_cobblestone"
+   },
+   "S2": {
+    "a": [
+     -67,
+     -23
+    ],
+    "b": [
+     -57,
+     -15
+    ],
+    "floor": "terracotta"
+   },
+   "S3": {
+    "a": [
+     -55,
+     -23
+    ],
+    "b": [
+     -45,
+     -15
+    ],
+    "floor": "prismarine_bricks"
+   },
+   "S4": {
+    "a": [
+     -43,
+     -23
+    ],
+    "b": [
+     -33,
+     -15
+    ],
+    "floor": "red_sandstone"
+   },
+   "S5": {
+    "a": [
+     -31,
+     -23
+    ],
+    "b": [
+     -21,
+     -15
+    ],
+    "floor": "copper_block"
+   }
+  },
+  "furniture": {
+   "table_N1": {
+    "pos": [
+     -74,
+     120,
+     -38
+    ],
+    "block": "crafting_table",
+    "facing": null,
+    "items": null
+   },
+   "chest_N1a_sugar_cane": {
+    "pos": [
+     -78,
+     120,
+     -38
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "sugar_cane",
+      28
+     ]
+    ]
+   },
+   "chest_N1b_leather": {
+    "pos": [
+     -78,
+     120,
+     -35
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "leather",
+      10
+     ]
+    ]
+   },
+   "chest_N1c_logs": {
+    "pos": [
+     -78,
+     120,
+     -32
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "oak_log",
+      10
+     ]
+    ]
+   },
+   "chest_N2a_coal": {
+    "pos": [
+     -65,
+     120,
+     -38
+    ],
+    "block": "chest",
+    "facing": "south",
+    "items": [
+     [
+      "coal",
+      24
+     ]
+    ]
+   },
+   "chest_N2b_flint": {
+    "pos": [
+     -59,
+     120,
+     -38
+    ],
+    "block": "chest",
+    "facing": "south",
+    "items": [
+     [
+      "flint",
+      8
+     ]
+    ]
+   },
+   "blast_N3a": {
+    "pos": [
+     -52,
+     120,
+     -38
+    ],
+    "block": "blast_furnace",
+    "facing": "south",
+    "items": null
+   },
+   "blast_N3b": {
+    "pos": [
+     -48,
+     120,
+     -38
+    ],
+    "block": "blast_furnace",
+    "facing": "south",
+    "items": null
+   },
+   "chest_N3a_raw_iron": {
+    "pos": [
+     -54,
+     120,
+     -32
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "raw_iron",
+      24
+     ]
+    ]
+   },
+   "chest_N3b_raw_gold": {
+    "pos": [
+     -46,
+     120,
+     -32
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "raw_gold",
+      14
+     ]
+    ]
+   },
+   "chest_N4a_feather": {
+    "pos": [
+     -41,
+     120,
+     -38
+    ],
+    "block": "chest",
+    "facing": "south",
+    "items": [
+     [
+      "feather",
+      8
+     ]
+    ]
+   },
+   "chest_N4b_bone": {
+    "pos": [
+     -35,
+     120,
+     -38
+    ],
+    "block": "chest",
+    "facing": "south",
+    "items": [
+     [
+      "bone",
+      8
+     ]
+    ]
+   },
+   "table_N5": {
+    "pos": [
+     -26,
+     120,
+     -38
+    ],
+    "block": "crafting_table",
+    "facing": null,
+    "items": null
+   },
+   "chest_N5a_redstone": {
+    "pos": [
+     -22,
+     120,
+     -38
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "redstone",
+      16
+     ]
+    ]
+   },
+   "chest_N5b_string": {
+    "pos": [
+     -22,
+     120,
+     -35
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "string",
+      12
+     ]
+    ]
+   },
+   "chest_N5c_quartz": {
+    "pos": [
+     -22,
+     120,
+     -32
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "quartz",
+      8
+     ]
+    ]
+   },
+   "furnace_S1a": {
+    "pos": [
+     -76,
+     120,
+     -16
+    ],
+    "block": "furnace",
+    "facing": "north",
+    "items": null
+   },
+   "furnace_S1b": {
+    "pos": [
+     -72,
+     120,
+     -16
+    ],
+    "block": "furnace",
+    "facing": "north",
+    "items": null
+   },
+   "chest_S1a_cobble": {
+    "pos": [
+     -78,
+     120,
+     -18
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "cobblestone",
+      48
+     ]
+    ]
+   },
+   "chest_S1b_sand": {
+    "pos": [
+     -78,
+     120,
+     -20
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "sand",
+      12
+     ]
+    ]
+   },
+   "chest_S1c_clay": {
+    "pos": [
+     -78,
+     120,
+     -22
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "clay_ball",
+      16
+     ]
+    ]
+   },
+   "smoker_S2": {
+    "pos": [
+     -62,
+     120,
+     -16
+    ],
+    "block": "smoker",
+    "facing": "north",
+    "items": null
+   },
+   "chest_S2a_wheat": {
+    "pos": [
+     -65,
+     120,
+     -16
+    ],
+    "block": "chest",
+    "facing": "north",
+    "items": [
+     [
+      "wheat",
+      12
+     ]
+    ]
+   },
+   "chest_S2b_egg": {
+    "pos": [
+     -59,
+     120,
+     -16
+    ],
+    "block": "chest",
+    "facing": "north",
+    "items": [
+     [
+      "egg",
+      6
+     ]
+    ]
+   },
+   "chest_S2c_milk": {
+    "pos": [
+     -66,
+     120,
+     -20
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "milk_bucket",
+      1
+     ],
+     [
+      "milk_bucket",
+      1
+     ],
+     [
+      "milk_bucket",
+      1
+     ]
+    ]
+   },
+   "chest_S2d_pumpkin": {
+    "pos": [
+     -58,
+     120,
+     -20
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "pumpkin",
+      4
+     ]
+    ]
+   },
+   "table_S3": {
+    "pos": [
+     -52,
+     120,
+     -16
+    ],
+    "block": "crafting_table",
+    "facing": null,
+    "items": null
+   },
+   "smoker_S3": {
+    "pos": [
+     -48,
+     120,
+     -16
+    ],
+    "block": "smoker",
+    "facing": "north",
+    "items": null
+   },
+   "chest_S3a_potato": {
+    "pos": [
+     -54,
+     120,
+     -19
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "potato",
+      8
+     ]
+    ]
+   },
+   "chest_S3b_beef": {
+    "pos": [
+     -46,
+     120,
+     -19
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "beef",
+      8
+     ]
+    ]
+   },
+   "chest_S3c_apple": {
+    "pos": [
+     -54,
+     120,
+     -22
+    ],
+    "block": "chest",
+    "facing": "east",
+    "items": [
+     [
+      "apple",
+      4
+     ]
+    ]
+   },
+   "chest_S4a_kelp": {
+    "pos": [
+     -41,
+     120,
+     -16
+    ],
+    "block": "chest",
+    "facing": "north",
+    "items": [
+     [
+      "dried_kelp",
+      8
+     ]
+    ]
+   },
+   "chest_S4b_ink": {
+    "pos": [
+     -35,
+     120,
+     -16
+    ],
+    "block": "chest",
+    "facing": "north",
+    "items": [
+     [
+      "ink_sac",
+      6
+     ]
+    ]
+   },
+   "chest_S4c_coal": {
+    "pos": [
+     -38,
+     120,
+     -20
+    ],
+    "block": "chest",
+    "facing": "north",
+    "items": [
+     [
+      "coal",
+      12
+     ]
+    ]
+   },
+   "chest_S5a_raw_copper": {
+    "pos": [
+     -22,
+     120,
+     -16
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "raw_copper",
+      16
+     ]
+    ]
+   },
+   "chest_S5b_raw_iron": {
+    "pos": [
+     -22,
+     120,
+     -19
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "raw_iron",
+      10
+     ]
+    ]
+   },
+   "chest_S5c_rotten": {
+    "pos": [
+     -22,
+     120,
+     -22
+    ],
+    "block": "chest",
+    "facing": "west",
+    "items": [
+     [
+      "rotten_flesh",
+      8
+     ]
+    ]
+   }
+  },
+  "ore_veins": {
+   "oak_log": [
+    [
+     -72,
+     120,
+     -36
+    ],
+    [
+     -72,
+     121,
+     -36
+    ],
+    [
+     -70,
+     120,
+     -36
+    ],
+    [
+     -70,
+     121,
+     -36
+    ],
+    [
+     -70,
+     120,
+     -34
+    ],
+    [
+     -70,
+     121,
+     -34
+    ]
+   ],
+   "stone": [
+    [
+     -65,
+     120,
+     -35
+    ],
+    [
+     -65,
+     121,
+     -35
+    ],
+    [
+     -64,
+     120,
+     -35
+    ],
+    [
+     -64,
+     121,
+     -35
+    ],
+    [
+     -63,
+     120,
+     -35
+    ],
+    [
+     -63,
+     121,
+     -35
+    ]
+   ],
+   "coal_ore": [
+    [
+     -60,
+     120,
+     -35
+    ],
+    [
+     -60,
+     121,
+     -35
+    ],
+    [
+     -59,
+     120,
+     -35
+    ],
+    [
+     -59,
+     121,
+     -35
+    ],
+    [
+     -58,
+     120,
+     -35
+    ],
+    [
+     -58,
+     121,
+     -35
+    ]
+   ],
+   "iron_ore": [
+    [
+     -54,
+     120,
+     -35
+    ],
+    [
+     -54,
+     121,
+     -35
+    ],
+    [
+     -53,
+     120,
+     -35
+    ],
+    [
+     -53,
+     121,
+     -35
+    ],
+    [
+     -52,
+     120,
+     -35
+    ],
+    [
+     -52,
+     121,
+     -35
+    ],
+    [
+     -51,
+     120,
+     -35
+    ],
+    [
+     -51,
+     121,
+     -35
+    ]
+   ],
+   "copper_ore": [
+    [
+     -48,
+     120,
+     -35
+    ],
+    [
+     -48,
+     121,
+     -35
+    ],
+    [
+     -47,
+     120,
+     -35
+    ],
+    [
+     -47,
+     121,
+     -35
+    ],
+    [
+     -46,
+     120,
+     -35
+    ],
+    [
+     -46,
+     121,
+     -35
+    ]
+   ],
+   "gold_ore": [
+    [
+     -41,
+     120,
+     -35
+    ],
+    [
+     -41,
+     121,
+     -35
+    ],
+    [
+     -40,
+     120,
+     -35
+    ],
+    [
+     -40,
+     121,
+     -35
+    ],
+    [
+     -39,
+     120,
+     -35
+    ],
+    [
+     -39,
+     121,
+     -35
+    ],
+    [
+     -38,
+     120,
+     -35
+    ],
+    [
+     -38,
+     121,
+     -35
+    ]
+   ],
+   "diamond_ore": [
+    [
+     -36,
+     120,
+     -35
+    ],
+    [
+     -36,
+     121,
+     -35
+    ],
+    [
+     -35,
+     120,
+     -35
+    ],
+    [
+     -35,
+     121,
+     -35
+    ],
+    [
+     -34,
+     120,
+     -35
+    ],
+    [
+     -34,
+     121,
+     -35
+    ],
+    [
+     -35,
+     120,
+     -36
+    ],
+    [
+     -35,
+     121,
+     -36
+    ]
+   ]
+  }
+ }
+}

@@ -523,6 +523,24 @@ class VisualMemoryStore:
             )
         return '\n'.join(lines)
 
+    def _resolve_shorthand_ref(self, ref: str) -> str:
+        """Resolve optional `rev:<N>:<view>` or `<N>:<view>` shorthand to its archived image_ref."""
+        if ref in self.known_refs or ref in self.latest_refs:
+            return ref
+        parts = ref.split(':')
+        if len(parts) == 3 and parts[0].lower() == 'rev' and parts[1].isdigit():
+            rev_num, view = int(parts[1]), parts[2].strip().lower()
+        elif len(parts) == 2 and parts[0].isdigit():
+            rev_num, view = int(parts[0]), parts[1].strip().lower()
+        else:
+            return ref
+        for rec in reversed(self.records):
+            if rec.get('revision') == rev_num:
+                imgs = rec.get('images') or {}
+                if isinstance(imgs.get(view), str):
+                    return imgs[view]
+        return ref
+
     def inspect(
         self,
         arguments: dict[str, Any],
@@ -619,6 +637,7 @@ class VisualMemoryStore:
                     [],
                 )
             ref = ref.strip()
+            ref = self._resolve_shorthand_ref(ref)
             if self.known_refs and ref not in self.known_refs and ref not in self.latest_refs:
                 return (
                     {

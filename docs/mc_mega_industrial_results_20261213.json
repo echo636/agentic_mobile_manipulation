@@ -1,0 +1,443 @@
+{
+  "reference": {
+    "mode": "mega_industrial",
+    "task_success": true,
+    "agent_steps": 304,
+    "robot_time_seconds": 444.4,
+    "travel_distance_m": 612.0538238691627,
+    "wall_seconds": 136.76052405999508,
+    "checks_total": 306,
+    "checks_passed": 306,
+    "goal_details": {
+      "all": [
+        {
+          "inventory_count_at_least": {
+            "have": 1,
+            "need": 1
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 1,
+            "need": 1
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 1,
+            "need": 1
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 1,
+            "need": 1
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 1,
+            "need": 1
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 2,
+            "need": 2
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 16,
+            "need": 16
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 4,
+            "need": 4
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 2,
+            "need": 2
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 3,
+            "need": 3
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 2,
+            "need": 2
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 2,
+            "need": 2
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 2,
+            "need": 2
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 1,
+            "need": 1
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 2,
+            "need": 2
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 16,
+            "need": 16
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 3,
+            "need": 3
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 6,
+            "need": 6
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 8,
+            "need": 8
+          }
+        },
+        {
+          "inventory_count_at_least": {
+            "have": 8,
+            "need": 8
+          }
+        }
+      ]
+    }
+  },
+  "runs": [
+    {
+      "name": "pi_mega_v1_v3_hydmed_r1",
+      "model": "gemini-4-hydrogen",
+      "effort": "medium",
+      "arm_short": "Pi v3",
+      "arm": "pi_thin_batch_adaptive_hoist_uc",
+      "round": "r1",
+      "task_success": true,
+      "goals_met": "20/20",
+      "agent_steps": 280,
+      "act_steps": 280,
+      "look_steps": 0,
+      "failed_steps": 31,
+      "assistant_turns": 149,
+      "robot_time_s": 375.4,
+      "travel_distance_m": 577.0,
+      "manipulation_s": 91.6,
+      "wait_s": 84.0,
+      "wall_s": 881.0,
+      "input_tokens": 5353615,
+      "cached_input_tokens": 4993000,
+      "uncached_input_tokens": 360615,
+      "output_tokens": 47904,
+      "reasoning_tokens": 33170,
+      "eq_in": 859915,
+      "eq_tot": 1147339,
+      "cache_hit_pct": 93.3,
+      "peak_ctx_tok": 69257,
+      "tools": {
+        "initialize": 1,
+        "act": 68,
+        "act_batch": 78,
+        "finish": 1
+      },
+      "avg_batch": 3.06,
+      "batch_drop_warnings_seen": 0
+    },
+    {
+      "name": "pi_mega_v1_v3_hydmed_r2",
+      "model": "gemini-4-hydrogen",
+      "effort": "medium",
+      "arm_short": "Pi v3",
+      "arm": "pi_thin_batch_adaptive_hoist_uc",
+      "round": "r2",
+      "task_success": true,
+      "goals_met": "20/20",
+      "agent_steps": 342,
+      "act_steps": 340,
+      "look_steps": 2,
+      "failed_steps": 49,
+      "assistant_turns": 194,
+      "robot_time_s": 461.1,
+      "travel_distance_m": 850.0,
+      "manipulation_s": 104.5,
+      "wait_s": 78.0,
+      "wall_s": 1216.9,
+      "input_tokens": 10182154,
+      "cached_input_tokens": 9717511,
+      "uncached_input_tokens": 464643,
+      "output_tokens": 71937,
+      "reasoning_tokens": 52338,
+      "eq_in": 1436394,
+      "eq_tot": 1868016,
+      "cache_hit_pct": 95.4,
+      "peak_ctx_tok": 98788,
+      "tools": {
+        "initialize": 1,
+        "act": 91,
+        "act_batch": 98,
+        "look": 2,
+        "finish": 1
+      },
+      "avg_batch": 3.21,
+      "batch_drop_warnings_seen": 2
+    },
+    {
+      "name": "pi_mega_v1_v41_hydmed_r1",
+      "model": "gemini-4-hydrogen",
+      "effort": "medium",
+      "arm_short": "Pi v4.1",
+      "arm": "pi_thin_batch_adaptive_hoist_uc_mem_plan_pin",
+      "round": "r1",
+      "task_success": true,
+      "goals_met": "20/20",
+      "agent_steps": 285,
+      "act_steps": 285,
+      "look_steps": 0,
+      "failed_steps": 7,
+      "assistant_turns": 147,
+      "robot_time_s": 309.5,
+      "travel_distance_m": 583.2,
+      "manipulation_s": 80.8,
+      "wait_s": 24.0,
+      "wall_s": 853.0,
+      "input_tokens": 5557283,
+      "cached_input_tokens": 5191407,
+      "uncached_input_tokens": 365876,
+      "output_tokens": 46113,
+      "reasoning_tokens": 29585,
+      "eq_in": 885017,
+      "eq_tot": 1161695,
+      "cache_hit_pct": 93.4,
+      "peak_ctx_tok": 69029,
+      "tools": {
+        "initialize": 1,
+        "update_notes": 9,
+        "act": 71,
+        "act_batch": 73,
+        "finish": 1
+      },
+      "avg_batch": 3.12,
+      "batch_drop_warnings_seen": 1
+    },
+    {
+      "name": "pi_mega_v1_v41_hydmed_r2",
+      "model": "gemini-4-hydrogen",
+      "effort": "medium",
+      "arm_short": "Pi v4.1",
+      "arm": "pi_thin_batch_adaptive_hoist_uc_mem_plan_pin",
+      "round": "r2",
+      "task_success": true,
+      "goals_met": "20/20",
+      "agent_steps": 340,
+      "act_steps": 339,
+      "look_steps": 1,
+      "failed_steps": 20,
+      "assistant_turns": 171,
+      "robot_time_s": 430.9,
+      "travel_distance_m": 720.8,
+      "manipulation_s": 142.1,
+      "wait_s": 40.0,
+      "wall_s": 989.6,
+      "input_tokens": 7041618,
+      "cached_input_tokens": 6627950,
+      "uncached_input_tokens": 413668,
+      "output_tokens": 52281,
+      "reasoning_tokens": 36127,
+      "eq_in": 1076463,
+      "eq_tot": 1390149,
+      "cache_hit_pct": 94.1,
+      "peak_ctx_tok": 79394,
+      "tools": {
+        "initialize": 1,
+        "act": 77,
+        "act_batch": 88,
+        "look": 1,
+        "visual_history": 1,
+        "inspect_views": 1,
+        "finish": 1
+      },
+      "avg_batch": 3.36,
+      "batch_drop_warnings_seen": 0
+    },
+    {
+      "name": "pi_mega_v1_v3_neonmed_r1",
+      "model": "gemini-4-neon",
+      "effort": "medium",
+      "arm_short": "Pi v3",
+      "arm": "pi_thin_batch_adaptive_hoist_uc",
+      "round": "r1",
+      "task_success": true,
+      "goals_met": "20/20",
+      "agent_steps": 193,
+      "act_steps": 193,
+      "look_steps": 0,
+      "failed_steps": 2,
+      "assistant_turns": 96,
+      "robot_time_s": 302.6,
+      "travel_distance_m": 509.3,
+      "manipulation_s": 76.6,
+      "wait_s": 63.0,
+      "wall_s": 733.8,
+      "input_tokens": 2515565,
+      "cached_input_tokens": 2282931,
+      "uncached_input_tokens": 232634,
+      "output_tokens": 32163,
+      "reasoning_tokens": 22925,
+      "eq_in": 460927,
+      "eq_tot": 653905,
+      "cache_hit_pct": 90.8,
+      "peak_ctx_tok": 46960,
+      "tools": {
+        "initialize": 1,
+        "act": 39,
+        "act_batch": 54,
+        "finish": 1
+      },
+      "avg_batch": 3.07,
+      "batch_drop_warnings_seen": 1
+    },
+    {
+      "name": "pi_mega_v1_v3_neonmed_r2",
+      "model": "gemini-4-neon",
+      "effort": "medium",
+      "arm_short": "Pi v3",
+      "arm": "pi_thin_batch_adaptive_hoist_uc",
+      "round": "r2",
+      "task_success": true,
+      "goals_met": "20/20",
+      "agent_steps": 176,
+      "act_steps": 176,
+      "look_steps": 0,
+      "failed_steps": 3,
+      "assistant_turns": 87,
+      "robot_time_s": 289.4,
+      "travel_distance_m": 427.8,
+      "manipulation_s": 71.2,
+      "wait_s": 78.0,
+      "wall_s": 675.3,
+      "input_tokens": 1972374,
+      "cached_input_tokens": 1762890,
+      "uncached_input_tokens": 209484,
+      "output_tokens": 26319,
+      "reasoning_tokens": 18514,
+      "eq_in": 385773,
+      "eq_tot": 543687,
+      "cache_hit_pct": 89.4,
+      "peak_ctx_tok": 39971,
+      "tools": {
+        "initialize": 1,
+        "act": 37,
+        "act_batch": 47,
+        "finish": 1
+      },
+      "avg_batch": 3.04,
+      "batch_drop_warnings_seen": 0
+    },
+    {
+      "name": "pi_mega_v1_v41_neonmed_r1",
+      "model": "gemini-4-neon",
+      "effort": "medium",
+      "arm_short": "Pi v4.1",
+      "arm": "pi_thin_batch_adaptive_hoist_uc_mem_plan_pin",
+      "round": "r1",
+      "task_success": false,
+      "goals_met": "17/20",
+      "agent_steps": 212,
+      "act_steps": 211,
+      "look_steps": 1,
+      "failed_steps": 8,
+      "assistant_turns": 110,
+      "robot_time_s": 294.9,
+      "travel_distance_m": 525.9,
+      "manipulation_s": 76.2,
+      "wait_s": 47.0,
+      "wall_s": 869.7,
+      "input_tokens": 4003470,
+      "cached_input_tokens": 3714684,
+      "uncached_input_tokens": 288786,
+      "output_tokens": 44441,
+      "reasoning_tokens": 30457,
+      "eq_in": 660254,
+      "eq_tot": 926900,
+      "cache_hit_pct": 92.8,
+      "peak_ctx_tok": 62898,
+      "tools": {
+        "initialize": 1,
+        "update_notes": 5,
+        "act": 50,
+        "act_batch": 56,
+        "finish": 1
+      },
+      "avg_batch": 2.96,
+      "batch_drop_warnings_seen": 0
+    },
+    {
+      "name": "pi_mega_v1_v41_neonmed_r2",
+      "model": "gemini-4-neon",
+      "effort": "medium",
+      "arm_short": "Pi v4.1",
+      "arm": "pi_thin_batch_adaptive_hoist_uc_mem_plan_pin",
+      "round": "r2",
+      "task_success": true,
+      "goals_met": "20/20",
+      "agent_steps": 209,
+      "act_steps": 208,
+      "look_steps": 1,
+      "failed_steps": 14,
+      "assistant_turns": 96,
+      "robot_time_s": 314.2,
+      "travel_distance_m": 456.8,
+      "manipulation_s": 83.2,
+      "wait_s": 77.0,
+      "wall_s": 824.9,
+      "input_tokens": 3078870,
+      "cached_input_tokens": 2824260,
+      "uncached_input_tokens": 254610,
+      "output_tokens": 41234,
+      "reasoning_tokens": 28558,
+      "eq_in": 537036,
+      "eq_tot": 784440,
+      "cache_hit_pct": 91.7,
+      "peak_ctx_tok": 60121,
+      "tools": {
+        "initialize": 1,
+        "update_notes": 5,
+        "act": 31,
+        "act_batch": 61,
+        "inspect_views": 1,
+        "look": 1,
+        "finish": 1
+      },
+      "avg_batch": 3.39,
+      "batch_drop_warnings_seen": 1
+    }
+  ]
+}

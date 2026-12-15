@@ -545,3 +545,36 @@ def compact_receipt(result: dict[str, Any], *, unchanged_views: list[str] | None
             out[passthrough] = result[passthrough]
 
     return out
+
+
+_BATCH_WARNING_TOKENS = (
+    'dropped', 'full', 'partial', 'warning', 'clamped',
+    'truncated', 'overflow', 'lost', 'spill', 'insufficient',
+)
+
+
+def summarize_batch_step(
+    idx: int,
+    prim: str,
+    item: Any,
+    ok: bool,
+    eff: dict[str, Any] | None,
+    err_obj: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build one compact act_batch step receipt without swallowing non-nominal warnings."""
+    entry: dict[str, Any] = {'i': idx, 'p': prim, 'ok': ok}
+    if item:
+        entry['item'] = item
+    if ok:
+        e = eff if isinstance(eff, dict) else {}
+        for k in ('items_crafted', 'items_moved', 'items_collected', 'dropped', 'screen_opened', 'navigation_status'):
+            if k in e and e[k] not in (None, False, 0):
+                entry[k] = e[k]
+        eff_msg = e.get('message')
+        if isinstance(eff_msg, str) and any(w in eff_msg.lower() for w in _BATCH_WARNING_TOKENS):
+            entry['msg'] = eff_msg
+    else:
+        eo = err_obj if isinstance(err_obj, dict) else {}
+        entry['err'] = eo.get('code')
+        entry['msg'] = eo.get('message')
+    return entry

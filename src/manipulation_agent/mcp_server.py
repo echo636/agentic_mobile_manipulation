@@ -80,6 +80,14 @@ from .agent.thin_harness import (
     fast_encode_image,
     resolve_batch_step,
     select_smart_views,
+    summarize_batch_step,
+)
+from .agent.thin_planner import (
+    PLAN_SKETCH_TOOL,
+    THIN_PLANNER_INSTRUCTION,
+    THIN_PLANNER_TOOL,
+    solve_thin_schedule,
+    thin_planner_catalog,
 )
 from .tools.zoom_select import ZOOM_LIMIT, ZOOM_TOOL, compose_region, two_step_catalog, zoom_image, zoom_to_full
 
@@ -357,7 +365,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         vista_predict_observe=False, vista_state_dir=None,
                         thin_images=False, view_diff_dedup=False, compact_receipts=False,
                         action_batch=False, image_detail='original',
-                        smart_views=False, mosaic_views=False):
+                        smart_views=False, mosaic_views=False, thin_planner=False, plan_sketch=False):
     """Freeze the bridge catalog and register it without changing its schemas.
 
     SDK Tool/FuncMetadata support schemas from external catalogs. The permissive
@@ -476,6 +484,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
         if (planning_mode == 'task_graph' and not bridge_has_task_graph)
         else None
     )
+    thin_graph_session = TaskGraphSession() if thin_planner else None
     view_diff = ViewDiffTracker() if view_diff_dedup else None
     latest_obs_state = {'revision': None, 'views': {}, 'last_front_was_screen': False}
     act_schema_info = {
@@ -765,6 +774,10 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     if proxy_memory is not None:
                         local_task_graph.sync_from_state_memory(proxy_memory)
                     local_task_graph.observe_public_action(name, arguments if isinstance(arguments, dict) else None, result)
+                if thin_graph_session is not None:
+                    if proxy_memory is not None:
+                        thin_graph_session.sync_from_state_memory(proxy_memory)
+                    thin_graph_session.observe_public_action(name, arguments if isinstance(arguments, dict) else None, result)
                 if (rolling_handoff_steps > 0 or rolling_handoff_images > 0 or rolling_handoff_turns > 0) and name in ('act', 'look') and isinstance(result, dict):
                     step_used = not (isinstance(result.get('error'), dict)
                                      and result['error'].get('action_step_used') is False)
@@ -935,6 +948,7 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
     catalog = place_catalog(catalog, names=place_names, ret=place_return)
     catalog = vista_catalog(catalog, visual_memory=vista_visual_memory, notes=vista_notes)
     catalog = batch_catalog(catalog, enabled=action_batch)
+    catalog = thin_planner_catalog(catalog, enabled=thin_planner)
     registered = [Tool(
         fn=wrap(spec['name']), name=spec['name'], description=spec.get('description', ''),
         parameters=deepcopy(spec['inputSchema']), is_async=True,
@@ -943,7 +957,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
         meta=deepcopy(spec.get('_meta')),
     ) for spec in catalog if spec['name'] != ZOOM_TOOL['name']
         and spec['name'] not in VISTA_TOOL_NAMES
-        and spec['name'] != ACT_BATCH_TOOL['name']]
+        and spec['name'] != ACT_BATCH_TOOL['name']
+        and spec['name'] != THIN_PLANNER_TOOL['name']]
     if action_batch:
         async def invoke_act_batch(**arguments):
             nonlocal segment_steps, segment_turns, handoff_due_emitted
@@ -1014,6 +1029,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                             guard.observe(res, tool_name, tool_args)
                         if vista_memory is not None:
                             vista_memory.observe(tool_name, tool_args, res)
+                        if thin_graph_session is not None:
+                            thin_graph_session.observe_public_action(tool_name, tool_args, res)
                         if failures is not None:
                             failures.observe(tool_name, tool_args, res)
                         if (rolling_handoff_steps > 0 or rolling_handoff_images > 0):
@@ -1029,14 +1046,10 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                     ok = bool(last_result.get('ok'))
                     prim = tool_args.get('primitive', tool_name)
                     eff = last_result.get('effect') if isinstance(last_result.get('effect'), dict) else {}
-                    entry = {'i': idx, 'p': prim, 'ok': ok}
-                    if tool_args.get('item'):
-                        entry['item'] = tool_args['item']
+                    err_obj = last_result.get('error') if isinstance(last_result.get('error'), dict) else {}
+                    entry = summarize_batch_step(idx, prim, tool_args.get('item'), ok, eff, err_obj)
+                    step_log.append(entry)
                     if ok:
-                        for k in ('items_crafted', 'items_moved', 'items_collected', 'screen_opened', 'navigation_status'):
-                            if k in eff and eff[k] not in (None, False):
-                                entry[k] = eff[k]
-                        step_log.append(entry)
                         if tool_name == 'look':
                             moved = True
                             last_target = None
@@ -1051,10 +1064,6 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
                         if bool(eff.get('screen_opened')) or prim == 'inventory':
                             force_front = True
                     else:
-                        err_obj = last_result.get('error') if isinstance(last_result.get('error'), dict) else {}
-                        entry['err'] = err_obj.get('code')
-                        entry['msg'] = err_obj.get('message')
-                        step_log.append(entry)
                         break
                 final_res = dict(last_result or {'ok': False})
                 final_res['batch'] = {
@@ -1253,6 +1262,53 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
             fn=invoke_update_notes, name=UPDATE_NOTES_TOOL['name'], description=UPDATE_NOTES_TOOL['description'],
             parameters=deepcopy(UPDATE_NOTES_TOOL['inputSchema']), is_async=True,
             fn_metadata=FuncMetadata(arg_model=BridgeArguments)))
+    if thin_graph_session is not None:
+        async def invoke_thin_planner(**arguments):
+            async with lock:
+                if argument_tolerance:
+                    from .tools.tolerance import unwrap
+                    unwrapped, _ = unwrap(arguments)
+                    if isinstance(unwrapped, dict):
+                        arguments = unwrapped
+                try:
+                    if proxy_memory is not None:
+                        thin_graph_session.sync_from_state_memory(proxy_memory)
+                    payload = solve_thin_schedule(thin_graph_session, arguments)
+                except SkillError as exc:
+                    payload = {'ok': False, 'error': {'code': exc.code, 'message': str(exc)}}
+                return [types.TextContent(type='text', text=json.dumps(without_wall_clock(payload), ensure_ascii=False))]
+
+        registered.append(Tool(
+            fn=invoke_thin_planner,
+            name=THIN_PLANNER_TOOL['name'],
+            description=THIN_PLANNER_TOOL['description'],
+            parameters=deepcopy(THIN_PLANNER_TOOL['inputSchema']),
+            is_async=True,
+            fn_metadata=FuncMetadata(arg_model=BridgeArguments),
+        ))
+    if plan_sketch:
+        async def invoke_plan_sketch(**arguments):
+            async with lock:
+                if argument_tolerance:
+                    from .tools.tolerance import unwrap
+                    unwrapped, _ = unwrap(arguments)
+                    if isinstance(unwrapped, dict):
+                        arguments = unwrapped
+                plan_txt = str(arguments.get('plan') or '').strip()
+                if not plan_txt:
+                    payload = {'ok': False, 'error': {'code': 'invalid_plan_sketch', 'message': 'plan must be a non-empty string'}}
+                else:
+                    payload = {'ok': True, 'recorded': True, 'chars': len(plan_txt)}
+                return [types.TextContent(type='text', text=json.dumps(payload, ensure_ascii=False))]
+
+        registered.append(Tool(
+            fn=invoke_plan_sketch,
+            name=PLAN_SKETCH_TOOL['name'],
+            description=PLAN_SKETCH_TOOL['description'],
+            parameters=deepcopy(PLAN_SKETCH_TOOL['inputSchema']),
+            is_async=True,
+            fn_metadata=FuncMetadata(arg_model=BridgeArguments),
+        ))
     mcp_instructions = (
         'One shared simulator episode. All clients share image revisions, budgets and closure. '
         'Select targets from the latest RGB. Tool completion is not task success.'
@@ -1267,6 +1323,8 @@ async def create_server(url: str, *, host='127.0.0.1', port=29431, finish_guard=
         mcp_instructions += ' ' + vista_hint
     if action_batch:
         mcp_instructions += ' ' + batch_instructions(mosaic=mosaic_views)
+    if thin_planner:
+        mcp_instructions += ' ' + THIN_PLANNER_INSTRUCTION
     return FastMCP(
         'manipulation-agentic-system', tools=registered, host=host, port=port,
         instructions=mcp_instructions,
@@ -1309,7 +1367,8 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
               receipt_next_step_on=False,
               vista_visual_memory=False, vista_notes=False, vista_predict_observe=False, vista_state_dir=None,
               thin_images=False, view_diff_dedup=False, compact_receipts=False,
-              action_batch=False, image_detail='original', smart_views=False, mosaic_views=False):
+              action_batch=False, image_detail='original', smart_views=False, mosaic_views=False,
+              thin_planner=False, plan_sketch=False):
     server = await create_server(url, host=host, port=port, finish_guard=finish_guard, guard_state=guard_state,
                                  enable_click_echo=enable_click_echo,
                                  max_inline_image_bytes=max_inline_image_bytes,
@@ -1332,7 +1391,8 @@ async def run(url: str, *, transport='stdio', host='127.0.0.1', port=29431, fini
                                  vista_predict_observe=vista_predict_observe, vista_state_dir=vista_state_dir,
                                  thin_images=thin_images, view_diff_dedup=view_diff_dedup,
                                  compact_receipts=compact_receipts, action_batch=action_batch,
-                                 image_detail=image_detail, smart_views=smart_views, mosaic_views=mosaic_views)
+                                 image_detail=image_detail, smart_views=smart_views, mosaic_views=mosaic_views,
+                                 thin_planner=thin_planner, plan_sketch=plan_sketch)
     _startup('serving')
     if transport == 'stdio' and argument_tolerance:
         await run_stdio_parsing_string_arguments(server)
@@ -1430,6 +1490,10 @@ def main():
                         help='harness option: action-aware 0/1/4 view selection (omit stationary side/rear views)')
     parser.add_argument('--mosaic-views', choices=('off', 'on'), default='off',
                         help='harness option: pack multi-view observations into one 2x2 labeled contact sheet')
+    parser.add_argument('--thin-planner', choices=('off', 'on'), default='off',
+                        help='harness option: ultra-thin zero-domain spatiotemporal schedule planner (plan_schedule)')
+    parser.add_argument('--plan-sketch', choices=('off', 'on'), default='off',
+                        help='harness option: zero-solver plain-text global schedule recorder (record_plan)')
     args = parser.parse_args()
     asyncio.run(run(args.bridge, transport=args.transport, host=args.host, port=args.port,
                     finish_guard=args.finish_guard == 'on', guard_state=args.guard_state,
@@ -1468,7 +1532,9 @@ def main():
                     action_batch=args.action_batch == 'on',
                     image_detail=args.image_detail,
                     smart_views=args.smart_views == 'on',
-                    mosaic_views=args.mosaic_views == 'on'))
+                    mosaic_views=args.mosaic_views == 'on',
+                    thin_planner=args.thin_planner == 'on',
+                    plan_sketch=args.plan_sketch == 'on'))
 
 
 if __name__ == '__main__':
