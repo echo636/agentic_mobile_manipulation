@@ -112,6 +112,13 @@ PLAN_SKETCH_ADDON = (
     "stays pinned in view; update it only if major phases change."
 )
 
+PI_V5_COORD_ADDON = (
+    "\n- Division of roles (avoid duplication): use record_plan ONCE for the global execution order; use update_notes "
+    "strictly for a brief dynamic `[ ]`/`[x]` goal checklist, `t=...` active timers, and discovered hidden container "
+    "counts (do NOT copy the plan into notes). Before calling finish, verify every `[ ]`/`[x]` item via fresh RGB or "
+    "inspect_views."
+)
+
 
 def _health(url: str):
     try:
@@ -309,17 +316,32 @@ def main():
     if chk.returncode != 0:
         raise SystemExit(f"Pi provider '{a.provider}' not ready: {chk.stdout.strip() or chk.stderr.strip()}")
 
+    b1k_entry = None
     if a.task in RC5_TASKS:
         input_dir, default_steps = RC5_TASKS[a.task]
         task_path = (ROUTE_AB / 'inputs' / input_dir / 'task.json').resolve()
         task_alias = a.task
+        spec = json.loads(task_path.read_text())
+        instruction = '\n'.join([spec['public_instruction'], *spec.get('public_context', [])])
+    elif a.task.upper().startswith('B1K-'):
+        suite = json.loads((ROUTE_AB / 'benchmark_suite_30_rc4_20261127.json').read_text())
+        code = a.task.upper()
+        matches = [t for t in suite.get('tasks', []) if str(t.get('code', '')).upper() == code]
+        if not matches:
+            raise SystemExit(f"Unknown B1K code {a.task!r} in benchmark_suite_30_rc4_20261127.json")
+        b1k_entry = matches[0]
+        task_path = None
+        task_alias = code
+        default_steps = int(b1k_entry.get('recommended_max_agent_steps') or 140)
+        spec = {'id': f"{code}:{b1k_entry['task']}"}
+        instruction = str(b1k_entry['instruction'])
     else:
         task_path = Path(a.task).resolve()
         default_steps = 180
         task_alias = task_path.parent.name
+        spec = json.loads(task_path.read_text())
+        instruction = '\n'.join([spec['public_instruction'], *spec.get('public_context', [])])
     max_steps = a.max_agent_steps or default_steps
-    spec = json.loads(task_path.read_text())
-    instruction = '\n'.join([spec['public_instruction'], *spec.get('public_context', [])])
 
     out = EXP / 'runs' / a.name
     out.mkdir(parents=True, exist_ok=False)
@@ -346,7 +368,7 @@ def main():
         'started_at_unix': time.time(),
         'task_alias': task_alias,
         'task_id': spec.get('id') or task_alias,
-        'task_file': str(task_path),
+        'task_file': str(task_path) if task_path is not None else f"b1k:{b1k_entry['task']}:inst{b1k_entry.get('b1k_instance', 301)}:seed{b1k_entry.get('b1k_seed', 0)}",
         'sim_host': '4090',
         'gpu': slot_info['gpu'],
         'slot': slot_info['slot'],
@@ -420,7 +442,16 @@ def main():
         bridge_cmd = [
             PY, '-B', '-u', '-m', 'manipulation_agent.vision_cli',
             '--backend', 'omnigibson', '--policy', 'serve',
-            '--custom-task', str(task_path),
+            *(
+                [
+                    '--task', str(b1k_entry['task']),
+                    '--instance', str(b1k_entry.get('b1k_instance', 301)),
+                    '--seed', str(b1k_entry.get('b1k_seed', 0)),
+                    '--instruction', instruction,
+                ]
+                if b1k_entry is not None
+                else ['--custom-task', str(task_path)]
+            ),
             '--output', str(out / 'run'),
             '--port', str(port),
             '--agent-profile', 'basic-skills',
@@ -495,6 +526,7 @@ def main():
             + (THIN_PLANNER_ADDON if a.thin_planner == 'on' else '')
             + (PLANNER_NUDGE_ADDON if (a.thin_planner == 'on' and a.planner_nudge == 'on') else '')
             + (PLAN_SKETCH_ADDON if a.plan_sketch == 'on' else '')
+            + (PI_V5_COORD_ADDON if (a.thin_memory == 'on' and a.plan_sketch == 'on') else '')
         )
 
         t1 = time.monotonic()
