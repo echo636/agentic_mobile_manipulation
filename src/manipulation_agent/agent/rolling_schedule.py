@@ -10,17 +10,26 @@ from .advisor_ordering import COST_MODEL, NONNEGATIVE, SECONDS, STRING, array, l
 from .schedule_times import bounds
 from . import schedule_clock_review, schedule_execution
 
-GUIDANCE = """After initialize, call solve_schedule using the current revision and version 0, or resume the schedule returned by initialize. Give one work row per remaining milestone with its id and entry zone. Estimate active_s in robot seconds from the actions and movement within that milestone. Start with a rounded estimate or a plausible {min_s,max_s} range, even before measuring. Estimate travel between milestones separately using default_transfer_s or directional transfers. Use null only when even a rough estimate has no basis. In evidence distinguish estimates from measured times.
-Use after for a required completed result. Put a parent also in after_active when only starting it is required. Use passive_s for unattended time and resource for an occupied tool or site. A timing estimate helps decide when to check progress; confirm completion from observations. Use a shared zone label only for places you can identify.
-Use next_work or order to choose work. If ranking is unresolved, choose among first_choices from the current view. Use robot tools for the steps within that milestone.
-When an observation confirms a milestone, record its id in finished before starting the next one. At process start, report it in running. If you are unsure which milestone is running, set identity_pending=true on that id. Inspect the item or continue independent work. Confirm the same id with identity_pending=false, or move the run with running=[{from_id: old_id, id: correct_id}]. Revise affected pending dependencies in the same call. The old milestone returns to pending unless you withdraw it. Omit timing to keep the timer. Use total_s for a revised duration from the first report at start, or remaining_s for time left now.
-If work is blocked, you switch objectives, or a new observation changes the order, call solve_schedule from your current zone and describe the change in evidence. Use elapsed robot time from comparable actions or trips to refine estimates at the next update. Use the latest observation revision and saved schedule version; work=[] keeps all work rows. Send revised pending rows when their work, dependencies or timing change."""
+GUIDANCE = """After initialize, resume any saved schedule. For work with route choices, dependencies, shared resources or timing, call solve_schedule before committing to an order. Start with version 0 for a new plan. Always send the current observation revision, saved version and start_zone.
+
+Choose work rows by asking which decisions could change the outcome. Split a job where reordering or interleaving parts could save travel or waiting, meet a deadline or free a resource. Keep fixed sequences of robot actions together. Group items when they can actually travel or run as one batch.
+The solver can reorder rows but cannot see trips inside one row. When pickup or delivery locations differ, give each independent item or batch a row with a stable id, entry at pickup and exit at delivery. Use distinct, consistent zone names for identifiable locations when travel between them matters. Leave independent moves unordered. Use after only for prerequisites. Include the parent in after_active too when only its active part is needed.
+Count handling and movement from entry to exit once in active_s. Budget travel from the current zone or previous exit to the next entry separately with default_transfer_s or directional transfers. Same-zone transfers cost zero. Use rounded robot seconds or plausible ranges, and null only without a basis for an estimate. Distinguish estimates from measurements in evidence. Use passive_s for unattended time and resource for exclusive use.
+
+Use next_work to start and follow the feasible part of order with robot tools. If ranking is unresolved, choose among first_choices from current observations. Verify each outcome. Batch confirmed ids in finished at the next update or before handoff. Continue along a valid route without solving after each item.
+Report a process start immediately in running. If its identity is uncertain, set identity_pending=true and verify it or continue independent work. Confirm with identity_pending=false or use from_id to transfer the timer to the correct id. The old work becomes pending unless withdrawn. Omit timing to keep an existing timer. Use total_s to revise its duration or remaining_s for time left now. Verify results from observations.
+Re-solve when new facts, delays or blocked work affect the remaining choices. Keep uncertain work broad until observations reveal the choices. To split a pending row, withdraw its id, add new rows and revise dependent rows in the same call. Send full rows only for new or changed work, or work=[] to keep the rows. Update costs from comparable trips and actions."""
 
 
-work_fields = {**COST_MODEL['properties']['work']['items']['properties'],
-               'active_s': {**SECONDS, 'description': 'Estimated robot seconds for work within this milestone. Use a rounded value or a plausible range.'},
-               'after': array(STRING),
-               'conditions': array(obj(name=STRING, value=STRING))}
+work_fields = {
+    **COST_MODEL['properties']['work']['items']['properties'],
+    'id': {**STRING, 'description': 'Stable name for one independently schedulable outcome. Distinguish items and stages.'},
+    'entry': {**STRING, 'description': 'Where this work starts. For a move, use the pickup zone.'},
+    'exit': {**STRING, 'description': 'Where the robot ends this work. For a move, use the delivery zone. Defaults to entry.'},
+    'active_s': {**SECONDS, 'description': 'Robot seconds for handling and internal travel from entry to exit. Exclude approach to entry.'},
+    'after': {**array(STRING), 'description': 'Prerequisites only. Leave preferred ordering to the solver.'},
+    'conditions': array(obj(name=STRING, value=STRING)),
+}
 running_item = dict(type='object', required=['id'], additionalProperties=False, properties={
     'id': {**STRING, 'description': 'Work id to credit for this process.'},
     'from_id': {**STRING, 'description': 'Move the existing run and its timer from this old work id to id. The old work is pending again unless withdrawn. Supply any new work row and dependency edits in the same call.'},
@@ -31,17 +40,21 @@ running_item = dict(type='object', required=['id'], additionalProperties=False, 
 })
 TOOL = dict(name='solve_schedule', description=(
     'Order your remaining work on the local CPU. This call uses no advisor or robot action. '
-    'Supply the current zone, a timing basis, and one row per work item initially. '
-    'To record progress, send finished or running with work=[] to keep the existing rows. '
+    'Supply the current zone and timing basis. Separate moves or stages whose order matters. '
+    'Keep actions that always run together in one row. '
+    'Report starts promptly in running. Batch verified progress in finished. Use work=[] to retain rows. '
     'For unclear identity set running[].identity_pending. Use running[].from_id to correct the work id of the same run without restarting it. '
     'A missing exit means the entry zone; omitted dependencies are empty, passive time is zero '
     'and resource is unrestricted. Estimate inter-zone travel with default_transfer_s or transfers.'),
     inputSchema=dict(type='object', additionalProperties=False,
         properties={**COST_MODEL['properties'], 'version': NONNEGATIVE, 'revision': NONNEGATIVE,
-                    'facts': array(obj(name=STRING, value=STRING)), 'finished': array(STRING), 'withdraw': array(STRING),
+                    'facts': array(obj(name=STRING, value=STRING)),
+                    'finished': dict(array(STRING), description='All newly verified work ids since the last update.'),
+                    'withdraw': dict(array(STRING), description='Remove superseded pending ids and revise their dependents in work.'),
                     'running': array(running_item),
-                    'work':array(dict(type='object', properties=work_fields,
-                    required=['id','entry','active_s'], additionalProperties=False))},
+                    'work': dict(array(dict(type='object', properties=work_fields,
+                        required=['id','entry','active_s'], additionalProperties=False)),
+                        description='Initially supply the work to order. Later supply full rows for new or revised pending work only.')},
         required=['revision','version','start_zone','evidence','work']),
     annotations=dict(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
 
