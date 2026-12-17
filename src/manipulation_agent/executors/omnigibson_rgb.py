@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -128,6 +129,13 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         self._base_target = None
         self.image_size=int(os.environ.get('MAS_RGB_IMAGE_SIZE','512'))
         self.hide_toggle_markers = os.environ.get('MAS_RGB_HIDE_TOGGLE_MARKERS', '0') == '1'
+        # Keep the default benchmark protocol until a worker has optical validation.
+        self.observation_subframes = int(os.environ.get('MAS_RGB_CAPTURE_SUBFRAMES', '1'))
+        if self.observation_subframes < 1:
+            raise ValueError('MAS_RGB_CAPTURE_SUBFRAMES must be a positive integer')
+        self.observation_fence_stride = int(os.environ.get('MAS_RGB_FENCE_STRIDE', '1'))
+        if self.observation_fence_stride < 1 or (self.observation_fence_stride > 1 and self.observation_subframes > 1):
+            raise ValueError('Use a positive RGB fence stride, separately from subframe batching')
         if self.image_size not in (512,768,1024,2048):
             raise ValueError('RGB image size must be 512, 768, 1024 or 2048')
         self.rgb_jpeg_quality=int(os.environ.get('MAS_RGB_JPEG_QUALITY','92'))
@@ -351,14 +359,32 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         before = state()
         # delta_time=0 is the official no-time-advance mode. Do not use
         # wait_until_complete(), which stops Replicator generation.
+        # RTX can integrate several subframes at the same simulation time
+        # before transferring the final annotations. Retain a synchronous
+        # fence on every dispatch. Never reduce the integration count, even
+        # when a requested batch does not divide it evenly.
+        batch = min(getattr(self, 'observation_subframes', 1), render_passes)
+        stride = getattr(self, 'observation_fence_stride', 1)
+        dispatches = renderer_ticks = 0
+        started = time.monotonic()
         with component(self, 'render_annotation_barrier'):
-            # Replicator updates SDGPipeline USD attributes while dispatching
-            # the capture. OG requires these writes in its edit scope, whose
-            # exit also synchronizes the changes to Fabric.
-            for _ in range(render_passes):
+            for offset in range(0, render_passes, batch):
+                # Keep separate rendered frames for temporal accumulation. Only
+                # synchronize annotation buffers on the first, last and periodic
+                # frames. The readback below always follows a completed fence.
+                if stride > 1 and offset % stride and offset + 1 < render_passes:
+                    self.og.sim.render()
+                    renderer_ticks += 1
+                    self._check_renderer_health()
+                    continue
+                dispatches += 1
+                # Replicator writes USD attributes. Exit the OG edit scope
+                # after each dispatch to synchronize the changes to Fabric.
                 with self.og.sim.editing_usd():
                     lazy.omni.replicator.core.orchestrator.step(
-                        delta_time=0.0, pause_timeline=False, wait_for_render=True, rt_subframes=1)
+                        delta_time=0.0, pause_timeline=False, wait_for_render=True,
+                        rt_subframes=min(batch, render_passes - offset))
+        elapsed = time.monotonic() - started
         self._check_renderer_health()
         after = state()
         changed = [key for key in ('env_step', 'sim_step_index') if before[key] != after[key]]
@@ -369,7 +395,9 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
         with (self.output / 'annotation_barriers.jsonl').open('a') as stream:
             stream.write(json.dumps({'at': now(), 'audience': 'executor_private',
                 'status': 'failed' if changed else 'passed', 'api': 'replicator.orchestrator.step',
-                'delta_time': 0., 'pause_timeline': False, 'wait_for_render': True, 'rt_subframes': 1,
+                'delta_time': 0., 'pause_timeline': False, 'wait_for_render': True, 'rt_subframes': batch,
+                'dispatch_calls': dispatches, 'renderer_ticks': renderer_ticks,
+                'fence_stride': stride, 'wall_seconds': elapsed,
                 'render_passes': render_passes, 'before': before, 'after': after, 'changed_fields': changed}) + '\n')
         if changed:
             raise RuntimeError('Replicator capture changed simulation state: ' + ', '.join(changed))
@@ -1158,6 +1186,8 @@ class RGBBackend(LocalRGBManipulation, DemoMotion, CheckedClothActions, CheckedM
             'departure_certificate':False,'endpoint_settling_gate':False,
             'physics_steps_after_transfer':1,'model_visible_gt':False}
         result['robot_camera_views'] = list(DIRECTIONS)
+        result['observation_subframes'] = getattr(self, 'observation_subframes', 1)
+        result['observation_fence_stride'] = getattr(self, 'observation_fence_stride', 1)
         result['native_toggle_markers'] = 'hidden' if getattr(self, 'hide_toggle_markers', False) else 'benchmark'
         result['private_grounding_provider']=('same-pixel visual ray at measured depth; same-capture private instance labels resolve numerical ties'
             if getattr(self,'renderer_pixel_owner',False) else

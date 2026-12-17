@@ -154,9 +154,7 @@ def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max
                 self.send_error(413)
                 return
             headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_HEADERS}
-            request = Request(upstream.rstrip('/') + self.path, body, headers, method='POST')
-            # Local instrumentation may read these counts; they are not HTTP headers.
-            request.image_pruning = dict(image_stats or {}, input_bytes=length, forwarded_bytes=len(body))
+            url = upstream.rstrip('/') + self.path
             queue.count('requests')
             sent_headers = False
             attempt = 0
@@ -166,6 +164,11 @@ def make_server(address, upstream, capacity, *, retry_base=2., ca_file=None, max
                     delay = min(30., retry_base * 2 ** min(attempt-1, 4))
                     with queue.slot(self.alive):
                         try:
+                            # urllib mutates the host, selector and scheme when it sets a proxy.
+                            # Every retry must start with the original HTTPS target.
+                            request = Request(url, body, headers, method='POST')
+                            request.image_pruning = dict(image_stats or {}, input_bytes=length,
+                                                         forwarded_bytes=len(body))
                             response = opener.open(request, timeout=300)
                         except HTTPError as exc:
                             response = exc

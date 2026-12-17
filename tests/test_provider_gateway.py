@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import copy
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 import os
 import threading
@@ -343,6 +344,32 @@ class ProviderGatewayTests(unittest.TestCase):
         self.assertEqual(status['retries'], 7)
         self.assertEqual(status['active'], 0)
         self.assertEqual(status['queued'], 0)
+
+    def test_https_proxy_retries_start_from_the_original_request(self):
+        seen = []
+        body = b'{"input":[]}'
+
+        def attempt(request, timeout):
+            seen.append((request.type, request.host, request.selector, request.data,
+                         request.image_pruning['forwarded_bytes']))
+            # urllib's ProxyHandler changes the request in place before sending it.
+            request.set_proxy('proxy.invalid:8080', 'http')
+            if len(seen) < 3:
+                raise HTTPError(request.full_url, 429, 'Limited', {}, BytesIO())
+            response = BytesIO(b'accepted')
+            response.status = 200
+            response.headers = {}
+            return response
+
+        with patch('manipulation_agent.provider_gateway.build_opener') as factory:
+            factory.return_value.open.side_effect = attempt
+            gateway = make_server(('127.0.0.1', 0), 'https://provider.invalid/v1',
+                                  1, retry_base=.001)
+            with serving(gateway) as local:
+                with urlopen(Request(local + '/responses', body), timeout=5) as response:
+                    self.assertEqual(response.read(), b'accepted')
+
+        self.assertEqual(seen, [('https', 'provider.invalid', '/v1/responses', body, len(body))] * 3)
 
     def test_nonretryable_auth_failure_is_returned_once(self):
         calls = []

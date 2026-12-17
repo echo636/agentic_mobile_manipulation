@@ -126,6 +126,60 @@ class CameraReadiness(unittest.TestCase):
             self.assertFalse(b._test_editing_usd)
             self.assertTrue(all(r['before']==r['after'] and r['status']=='passed' for r in barriers))
 
+    def test_batched_subframes_preserve_total_and_finish_at_frozen_time(self):
+        for batch in (8, 13, 64):
+            with self.subTest(batch=batch), tempfile.TemporaryDirectory() as d:
+                b = self.backend(d, ready_after=1)
+                b.observation_subframes = batch
+                counts = []
+
+                def complete(*, delta_time, pause_timeline, wait_for_render, rt_subframes):
+                    self.assertEqual((delta_time, pause_timeline, wait_for_render), (0., False, True))
+                    self.assertTrue(b._test_editing_usd)
+                    counts.append(rt_subframes)
+                    b._completed_render = b.og.sim.render.call_count
+
+                b._test_orchestrator.step.side_effect = complete
+                b._render_rgb_views(require_calibration=True)
+                self.assertEqual(sum(counts), OBSERVATION_RENDER_PASSES)
+                self.assertTrue(all(0 < i <= batch for i in counts))
+                self.assertEqual(b.og.sim.editing_usd.call_count, len(counts))
+                b.og.sim.step.assert_not_called()
+                audit = json.loads((Path(d)/'annotation_barriers.jsonl').read_text())
+                self.assertEqual(audit['before'], audit['after'])
+                self.assertEqual(audit['dispatch_calls'], len(counts))
+                self.assertGreaterEqual(audit['wall_seconds'], 0)
+                b._wait_for_rgb_annotations(1)
+                self.assertEqual(counts[-1], 1)
+
+    def test_intermediate_ticks_keep_full_frame_count_and_last_fence(self):
+        for stride in (2, 7, 64, 90):
+            with self.subTest(stride=stride), tempfile.TemporaryDirectory() as d:
+                b = self.backend(d, ready_after=1)
+                b.observation_fence_stride = stride
+                b._render_rgb_views(require_calibration=True)
+                audit = json.loads((Path(d) / 'annotation_barriers.jsonl').read_text())
+                self.assertEqual(audit['before'], audit['after'])
+                self.assertEqual(audit['dispatch_calls'] + audit['renderer_ticks'], OBSERVATION_RENDER_PASSES)
+                self.assertGreaterEqual(audit['dispatch_calls'], 2)
+                self.assertGreater(audit['renderer_ticks'], 0)
+                self.assertEqual(b._completed_render, b.og.sim.render.call_count)
+                self.assertEqual(audit['renderer_ticks'] + 4, b.og.sim.render.call_count)
+                self.assertEqual(b._test_orchestrator.step.call_count, audit['dispatch_calls'])
+                b.og.sim.step.assert_not_called()
+                b._wait_for_rgb_annotations(1)
+                self.assertEqual(b._test_orchestrator.step.call_count, audit['dispatch_calls'] + 1)
+
+    def test_render_only_motion_is_detected_before_readback(self):
+        with tempfile.TemporaryDirectory() as d:
+            b = self.backend(d, ready_after=1)
+            b.observation_fence_stride = 8
+            def moved():
+                b.steps += 1
+            b.og.sim.render.side_effect = moved
+            with self.assertRaisesRegex(RuntimeError, 'Replicator capture changed simulation state'):
+                b._wait_for_rgb_annotations(8)
+
     def test_permanent_invalid_calibration_fails_with_bounded_diagnostics(self):
         with tempfile.TemporaryDirectory() as d:
             b=self.backend(d,ready_after=1000)
