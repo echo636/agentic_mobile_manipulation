@@ -16,6 +16,7 @@ import itertools
 import re
 import tomllib
 from dataclasses import asdict, replace
+from contextlib import ExitStack
 
 from manipulation_agent.clients import ClientConfig, get_adapter
 from manipulation_agent.clients.events import write_derived_events
@@ -132,6 +133,11 @@ def preflight_server(command, args, expected, output, deadline, *, attempt_timeo
 
 
 def main(argv=None, *, allow_client=False):
+    with ExitStack() as resources:
+        return _run(argv, allow_client=allow_client, resources=resources)
+
+
+def _run(argv, *, allow_client, resources):
     argv = list(sys.argv[1:] if argv is None else argv)
     probing = allow_client and '--probe' in argv
     from manipulation_agent.agent.experiment_arms import ARMS, controller_defaults
@@ -143,6 +149,12 @@ def main(argv=None, *, allow_client=False):
         p.add_argument('--client', choices=['codex', 'claude', 'opencode', 'kimi', 'agy'], default='codex')
         p.add_argument('--probe', action='store_true', help='Report installed CLI capabilities; does not call a model')
     p.add_argument("--model", default='gpt-6.1-sol')
+    p.add_argument('--warm-robot-stdio', action='store_true',
+                   help='Keep the SDK interpreter warm across preflight and client reconnections')
+    p.add_argument('--in-process-robot-stack', action='store_true',
+                   help='Share a Python process across the standard memory, RGB feedback and robot MCP servers')
+    p.add_argument('--interaction-memory', action='store_true',
+                   help='Recall earlier RGB selections and their surrounding views')
     p.add_argument('--vista-visual-memory', action='store_true', help='Index and inspect the RGB actually returned in this episode')
     p.add_argument('--vista-notes', action='store_true', help='Enable persistent actor-authored notes')
     p.add_argument('--state-memory', choices=('off','on'), default='off', help='Summarize public manipulation receipts')
@@ -171,6 +183,10 @@ def main(argv=None, *, allow_client=False):
     p.add_argument('--planner-provider-profile', help='Provider profile for the planning advisor; defaults to the actor profile')
     p.add_argument('--planner-provider-gateway', help='Request gateway for the planning advisor; defaults to the actor gateway')
     p.add_argument('--planner-client', choices=['codex','gemini'], default='codex', help='Protocol used by the independent visual advisor')
+    p.add_argument('--schedule-clock-review', action='store_true',
+                   help='Compare reported running work with public switch times and planned durations')
+    p.add_argument('--schedule-execution-review', action='store_true',
+                   help='Use live public schedule feedback and rank resource returns and time windows')
     p.add_argument('--actor-solver', action='store_true', help='Let the actor schedule its own work on the local CPU')
     p.add_argument('--planner-ordering', choices=['default','model','solver'], default='default', help='Compare the advisor and local scheduler on the same cost model')
     p.add_argument('--planner-model', help='Optional independent visual planning model; basic-skills profile only')
@@ -317,6 +333,8 @@ def main(argv=None, *, allow_client=False):
         args.request_handoff = True
     if args.request_handoff:
         args.work_revisits = args.work_checkpoints = True
+    if args.interaction_memory and (not args.vista_visual_memory or args.state_memory != 'on'):
+        p.error('--interaction-memory requires --vista-visual-memory and --state-memory on')
     if args.placement_history and args.action_feedback != 'evidence':
         p.error('--placement-history requires RGB evidence feedback')
     if args.async_planner and not subagent_dag:
@@ -385,6 +403,12 @@ def main(argv=None, *, allow_client=False):
     if args.navigation_progress and args.action_feedback != 'evidence':
         p.error('--navigation-progress requires evidence feedback')
     feedback_mode = args.action_feedback
+    if args.warm_robot_stdio and (not args.in_process_robot_stack or client != 'codex'
+                                  or args.planner_model or args.actor_dag):
+        p.error('--warm-robot-stdio requires Codex and a direct in-process robot stack')
+    if args.in_process_robot_stack and (feedback_mode == 'off' or not args.vista_visual_memory
+                                        or args.state_memory != 'on'):
+        p.error('--in-process-robot-stack requires RGB feedback, --vista-visual-memory and --state-memory on')
     if args.action_continuation:
         args.action_intent = True
     if args.action_intent and feedback_mode == 'off':
@@ -422,6 +446,10 @@ def main(argv=None, *, allow_client=False):
             p.error('Set MAS_GEMINI_PLANNER_KEY for the Gemini advisor')
     if args.planner_model and (args.agent_profile != 'basic-skills' or not planner_provider or not planner_gateway):
         p.error('The planning subagent requires basic-skills and an explicit provider/gateway')
+    if args.schedule_clock_review and not args.actor_solver:
+        p.error('--schedule-clock-review requires --actor-solver')
+    if args.schedule_execution_review and not args.actor_solver:
+        p.error('--schedule-execution-review requires --actor-solver')
     if args.actor_solver and (args.planner_model or args.actor_dag):
         p.error('--actor-solver uses the local scheduler as its only planner')
     if args.actor_dag and (args.agent_profile != 'basic-skills' or args.planner_model):
@@ -474,16 +502,28 @@ def main(argv=None, *, allow_client=False):
         from manipulation_agent.memory_server import memory_catalog
         from manipulation_agent.agent.vista_harness import vista_instructions
         memory_root = (args.output / 'episode_memory').resolve()
-        memory_config = dict(directory=str(memory_root), actor_solver=args.actor_solver, filtered_hand=feedback_mode in ('sensor_only', 'evidence'), visual_history=args.vista_visual_memory, notes=args.vista_notes,
+        memory_config = dict(directory=str(memory_root), actor_solver=args.actor_solver,
+                             schedule_clock_review=args.schedule_clock_review or args.schedule_execution_review,
+                             schedule_execution_review=args.schedule_execution_review,
+                             interaction_memory=args.interaction_memory,
+                             in_process_robot_stack=args.in_process_robot_stack,
+                             filtered_hand=feedback_mode in ('sensor_only', 'evidence'), visual_history=args.vista_visual_memory, notes=args.vista_notes,
                              dag_progress=bool(args.planner_model or args.actor_dag),
                              state_memory=args.state_memory == 'on', rolling_steps=args.rolling_handoff_steps,
                              rolling_images=args.rolling_handoff_images)
         catalog = memory_catalog(catalog, memory_config)
         hint = vista_instructions(visual_memory=args.vista_visual_memory, notes=args.vista_notes,
-                                 dag_progress=memory_config['dag_progress'], solver_progress=args.actor_solver)
+                                 dag_progress=memory_config['dag_progress'],
+                                 solver_progress=args.actor_solver and not args.schedule_execution_review)
         if args.actor_solver:
             from manipulation_agent.agent.rolling_schedule import GUIDANCE
             instructions += '\n' + GUIDANCE + '\n'
+            if args.schedule_execution_review:
+                from manipulation_agent.agent import schedule_execution
+                instructions += schedule_execution.GUIDANCE + '\n'
+        if args.interaction_memory:
+            from manipulation_agent.agent.interaction_memory import GUIDANCE as interaction_guidance
+            instructions += '\n' + interaction_guidance + '\n'
         if hint:
             instructions += '\n' + hint + '\n'
         memory_path = (args.output / 'episode_memory_config.json').resolve()
@@ -613,6 +653,11 @@ def main(argv=None, *, allow_client=False):
     if args.async_planner:
         from manipulation_agent.agent.async_planner import describe_tool as describe_async_tool
         catalog = [describe_async_tool(spec) for spec in catalog]
+    endpoint = None
+    if args.warm_robot_stdio:
+        from manipulation_agent.transport.episode_stdio import EpisodeStdio
+        endpoint = EpisodeStdio(resources, args.mcp_command, memory_path)
+        args.mcp_args_json = json.dumps(endpoint.args)
     config = ClientConfig(client, args.model, args.instruction, args.mcp_command,
                           json.loads(args.mcp_args_json), args.output, args.timeout,
                           args.agent_profile, args.isolate_client_storage,
@@ -673,6 +718,9 @@ def main(argv=None, *, allow_client=False):
         return 124
     if deadline.expired:return expired_before_policy('before_mcp_handshake')
     try:
+        if endpoint:
+            metadata['mcp_stack_pid'] = resources.enter_context(
+                endpoint.run(project.mcp_prefix, args.output, deadline.remaining(90)))
         mcp_command=args.mcp_command; mcp_args=json.loads(args.mcp_args_json)
         if native_sessions is not None:
             # Validate the same namespace the model will use, including SSH's

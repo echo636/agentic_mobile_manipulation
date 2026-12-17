@@ -83,8 +83,19 @@ def test_controller_replay_keeps_calls_whose_client_ids_restart_in_a_new_session
     assert mem.ingest_compat_events(second, namespace='segment1') == 0
 
 
-def test_controller_passes_a_distinct_namespace_per_session():
-    from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / 'scripts/run_codex_controller.py').read_text()
-    assert "ingest_compat_events(segment_events, namespace='segment0')" in src
-    assert "ingest_compat_events(segment_events, namespace=f'segment{attempt}')" in src
+def test_live_memory_restores_the_pickup_across_client_sessions(tmp_path):
+    # The live controller delegates state to the MCP memory server. Each
+    # invocation reopens the same episode directory, regardless of CLI ids.
+    from manipulation_agent.memory_server import EpisodeMemory
+    cfg = dict(directory=str(tmp_path), state_memory=True, visual_history=False,
+               notes=False, filtered_hand=True, rolling_steps=0, rolling_images=0)
+    for rev, action in enumerate((_grasp, _place_ok, _grasp), start=1):
+        session = EpisodeMemory(cfg)
+        args, receipt = action(rev)
+        state = receipt.pop('robot')['hand']
+        receipt['hand'] = {'state': 'holding' if state == 'holding_item' else state}
+        session.record('act', args, receipt, [])
+    restored = EpisodeMemory(cfg).ledger
+    assert restored.hand_holding['item'] == 'item_2'
+    assert restored.object_states['item_1']['verified_placement'] is True
+    assert restored.public_view()['verified_placements_count'] == 1

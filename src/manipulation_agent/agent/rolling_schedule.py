@@ -8,6 +8,7 @@ from ..records import write_json
 from ..runtime.elapsed_clock import elapsed_seconds
 from .advisor_ordering import COST_MODEL, NONNEGATIVE, SECONDS, STRING, array, label, obj, simulate_orders
 from .schedule_times import bounds
+from . import schedule_clock_review, schedule_execution
 
 GUIDANCE = """After initialize, call solve_schedule using the current revision and version 0, or resume the schedule returned by initialize. Give one work row per remaining milestone with its id and entry zone. Estimate active_s in robot seconds from the actions and movement within that milestone. Start with a rounded estimate or a plausible {min_s,max_s} range, even before measuring. Estimate travel between milestones separately using default_transfer_s or directional transfers. Use null only when even a rough estimate has no basis. In evidence distinguish estimates from measured times.
 Use after for a required completed result. Put a parent also in after_active when only starting it is required. Use passive_s for unattended time and resource for an occupied tool or site. A timing estimate helps decide when to check progress; confirm completion from observations. Use a shared zone label only for places you can identify.
@@ -45,7 +46,7 @@ TOOL = dict(name='solve_schedule', description=(
     annotations=dict(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
 
 
-def solve(arguments, *, running=None):
+def solve(arguments, *, running=None, signed_ready=None, shared_factor_tenths=None):
     rows = arguments['work']
     pending = {row['id']:set(row.get('after', ())) for row in rows}
     if len(pending) != len(rows):
@@ -63,6 +64,16 @@ def solve(arguments, *, running=None):
         seed.append(key)
         done.add(key)
         del pending[key]
+    if signed_ready is not None:
+        from .schedule_dispatch import dispatch, known_prefix
+        result = dispatch(arguments, running or {}, signed_ready=signed_ready, consider_delays=True,
+                          shared_factor_tenths=shared_factor_tenths)
+        if result is not None:
+            return result
+        if any('resume' in row for row in [*rows, *arguments.get('deferred', ())]):
+            return dict(ok=True, status='return_timing_unresolved', order=None,
+                        **known_prefix(arguments, running or {}, signed_ready,
+                                       shared_factor_tenths=shared_factor_tenths))
     work = [dict(id=r['id'], entry=r['entry'], exit=r.get('exit',r['entry']),
                  active_s=r['active_s'], passive_s=r.get('passive_s',0), resource=r.get('resource'),
                  after_active=r.get('after_active',[]), basis=r.get('basis',arguments['evidence'])) for r in rows]
@@ -124,7 +135,9 @@ def running_update(item, previous, row, clock, proof):
 
 
 class ScheduleLedger:
-    def __init__(self, folder):
+    def __init__(self, folder, *, clock_review=False, execution_review=False):
+        self.execution_review = execution_review
+        self.clock_review = clock_review or execution_review
         self.folder = folder
         self.path = folder/'schedule_state.json'
         self.observation = folder/'schedule_observation.json'
@@ -135,24 +148,54 @@ class ScheduleLedger:
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield
 
-    def observe(self, body):
+    def observe(self, body, *, primitive=None):
         revision = (body.get('observation') or {}).get('revision')
         if type(revision) != int:
             return
         clock = elapsed_seconds(body.get('elapsed_robot_seconds'))
         with self.locked():
+            previous = {}
             if self.observation.exists():
                 previous = json.loads(self.observation.read_text())
                 if previous['revision'] > revision:
                     return
                 if previous['revision'] == revision and clock is None:
                     clock = previous['clock']
-            write_json(self.observation, dict(revision=revision, clock=clock))
+            observation = dict(revision=revision, clock=clock)
+            if self.clock_review:
+                edge = schedule_clock_review.switch_revision(body, previous, revision)
+                if edge is not None:
+                    observation['switch_revision'] = edge
+                if self.execution_review:
+                    schedule_execution.remember_activation(previous, observation)
+                    schedule_execution.remember_interval(previous, observation, primitive)
+                if self.path.exists():
+                    state = json.loads(self.path.read_text())
+                    if review := schedule_clock_review.review(state, clock):
+                        body['schedule_clock'] = review
+                    if self.execution_review:
+                        body['schedule_review'] = schedule_execution.review(state, observation)
+            write_json(self.observation, observation)
 
     def current(self):
         if not self.path.exists():
             return None
-        return json.loads(self.path.read_text())['receipt']
+        state = json.loads(self.path.read_text())
+        receipt = state['receipt']
+        if self.clock_review:
+            obs = json.loads(self.observation.read_text()) if self.observation.exists() else {'clock': None}
+            if review := schedule_clock_review.review(state, obs['clock']):
+                receipt['schedule_clock'] = review
+            if self.execution_review:
+                receipt['schedule_review'] = schedule_execution.review(state, obs)
+                # A reconnect must not label an old remaining-time estimate as live.
+                for key, item in state['running'].items():
+                    if obs['clock'] is not None and item['clock'] is not None:
+                        if obs['clock'] >= item['clock']:
+                            age = schedule_clock_review.whole_elapsed(
+                                item['clock'], obs['clock'], item['remaining_s'])
+                            receipt['running'][key]['remaining_s'] = residual(item['remaining_s'], age)
+        return receipt
 
     def apply(self, args):
         with self.locked():
@@ -163,16 +206,36 @@ class ScheduleLedger:
             obs = json.loads(self.observation.read_text())
             if args['revision'] != obs['revision'] or args['version'] != state['version']:
                 return dict(ok=False, error='Use the current observation and schedule version.',
-                            revision=obs['revision'], version=state['version'], latest=state.get('receipt'))
+                            revision=obs['revision'], version=state['version'],
+                            latest=self.current() if self.execution_review else state.get('receipt'))
             if not state['version'] and not args['work']:
                 raise ValueError('Supply an opening work graph')
-            receipt = self.update(state, args, obs)
-            state['receipt'] = receipt
+            if self.execution_review:
+                args = schedule_execution.prepare(state, args, obs)
+            previous_running = set(state['running']) if self.clock_review else None
+            receipt = self.update(state, args, obs, execution_review=self.execution_review)
+            # Store only the solve response. Stopwatch readings are per observation.
+            state['receipt'] = receipt.copy()
+            if self.clock_review:
+                schedule_clock_review.update_starts(state, args, obs, previous_running)
+                if self.execution_review:
+                    state['planned_clock'] = obs['clock']
+                    for item in args.get('running', ()):
+                        if 'switch_revision' in item:
+                            state['switch_starts'][item['id']] = obs['latest_activation']
+                            state['last_bound_switch'] = item['switch_revision']
+                if review := schedule_clock_review.review(state, obs['clock']):
+                    receipt['schedule_clock'] = review
+                if self.execution_review:
+                    receipt['schedule_review'] = schedule_execution.review(state, obs)
+            else:
+                state.pop('switch_starts', None)
+                state.pop('last_bound_switch', None)
             write_json(self.path, state)
             return receipt
 
     @staticmethod
-    def update(state, args, obs):
+    def update(state, args, obs, *, execution_review=False):
         proof = dict(revision=obs['revision'], evidence=label(args['evidence']))
         work, finished, running = (state[k] for k in ('work','finished','running'))
         rows = args['work']
@@ -214,12 +277,23 @@ class ScheduleLedger:
             if previous_run is None and key in args.get('finished', []):
                 raise ValueError('A newly reported run cannot also be finished in the same update: '+key)
             running[key] = running_update(item, previous_run, work[key], obs['clock'], proof)
+            if execution_review and 'switch_revision' in item:
+                start = obs['latest_activation']['clock']
+                running[key]['started_clock'] = start
+                if 'total_s' in item:
+                    running[key]['clock'] = start
         for key in args.get('finished', []):
             if key not in work:
                 raise ValueError('Unknown completed work: '+key)
             if running.get(key, {}).get('identity_pending'):
                 raise ValueError('Confirm the running identity before finishing this work: '+key)
-            finished.setdefault(key, proof)
+            completion = proof.copy()
+            if execution_review and key in running:
+                run = running[key]
+                lo, hi = bounds(run['remaining_s'])
+                if lo == hi and run['clock'] is not None:
+                    completion['ready_clock'] = run['clock'] + lo
+            finished.setdefault(key, completion)
             running.pop(key,None)
         pending = {k:r for k,r in work.items() if k not in finished and k not in running}
         unidentified = {key for key, item in running.items() if item.get('identity_pending')}
@@ -244,30 +318,58 @@ class ScheduleLedger:
         for key, item in running.items():
             elapsed = 0
             if obs['clock'] is not None and item['clock'] is not None:
-                # Both public clock readings have tenths-of-a-second precision.
-                elapsed = max(0, math.floor(round(obs['clock'] - item['clock'], 1)))
+                if execution_review and obs['clock'] >= item['clock']:
+                    elapsed = schedule_clock_review.whole_elapsed(
+                        item['clock'], obs['clock'], item['remaining_s'])
+                else:
+                    elapsed = max(0, math.floor(round(obs['clock'] - item['clock'], 1)))
             underway[key] = dict(resource=item['resource'], remaining_s=residual(item['remaining_s'], elapsed))
             if key in unidentified:
                 underway[key]['identity_pending'] = True
         for field in ('transfers','default_transfer_s'):
             if field in args:
                 state[field] = args[field]
+        signed = schedule_execution.projected_ready(state, obs['clock']) if execution_review else None
+        resources = {k: r.get('resource') for k, r in work.items()} if execution_review else {}
         receipt = solve(dict(start_zone=args['start_zone'], evidence=args['evidence'], work=active,
-                             transfers=state['transfers'], default_transfer_s=state['default_transfer_s']), running=underway)
+                             running_deadlines=(schedule_execution.running_deadlines(state, obs['clock'])
+                                                if execution_review else {}),
+                             resources=resources, deferred=[pending[k] for k in sorted(blocked)],
+                             transfers=state['transfers'], default_transfer_s=state['default_transfer_s']),
+                        running=underway, signed_ready=signed,
+                        shared_factor_tenths=(schedule_execution.slowdown_tenths(state)
+                                              if execution_review else None))
+        details = receipt.get('dispatch') or receipt.get('prefix_dispatch') or {}
+        if execution_review and 'delay_check' in details:
+            details['delay_check'].update(
+                matched_samples=len(state.get('elapsed_ratios', [])),
+                basis='Median elapsed/forecast of matching first visits without waits, with two 2x prior samples.')
         previous = state.get('receipt',{})
         previous_next = previous.get('next_work', [])
         next_work = (receipt.get('order') or [])[:1]
-        if active and receipt.get('order') is None:
+        if active and receipt.get('order') is None and receipt['status'] != 'review_resource_dependencies':
             # The topological seed follows submission order and has no cost advantage.
             # Expose only legal possible starts; in-flight dependencies may imply a wait.
             choices = []
+            held = {}
+            if execution_review:
+                for visit in pending.values():
+                    source = visit.get('resume')
+                    if source in finished or source in underway:
+                        resource = underway.get(source, work[source]).get('resource')
+                        if resource:
+                            held[resource] = visit['id']
             for row in sorted(active, key=lambda item:item['id']):
                 parents = set(row.get('after', []))
+                if held.get(row.get('resource'), row['id']) != row['id']:
+                    continue
                 if parents <= underway.keys():
                     choices.append(dict(id=row['id'],entry=row['entry'],
                                         wait_for_result=sorted(parents-set(row.get('after_active', [])))))
             receipt['first_choices'] = choices
-            if len(choices) == 1:
+            if receipt.get('planned_prefix'):
+                next_work = receipt['planned_prefix'][:1]
+            elif len(choices) == 1:
                 next_work = [choices[0]['id']]
         state['version'] += 1
         state.update(start_zone=args['start_zone'], **proof)

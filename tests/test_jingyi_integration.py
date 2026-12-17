@@ -167,7 +167,6 @@ class OriginalMotorIntegration(RGBBridgeFixture):
         controller = module_from_spec(spec)
         spec.loader.exec_module(controller)
         revisions = []
-        results = []
 
         async def use_tools():
             params = StdioServerParameters(command=sys.executable, env=self.env,
@@ -185,27 +184,32 @@ class OriginalMotorIntegration(RGBBridgeFixture):
                     step = await use('look', {'revision': revision, 'yaw_degrees': 30})
                     self.assertTrue(step['rolling_handoff']['due'])
                     await use('update_notes', {'working': 'Left drawer checked.'})
-                    refused = await use('look', {'revision': step['observation']['revision'], 'yaw_degrees': 30})
+                    arguments = {'outcome': 'blocked', 'reason': 'Notes saved for the next session.'}
+                    refused = await use('finish', arguments)
+                    self.assertFalse(refused['closed'])
                     self.assertFalse(refused['error']['action_step_used'])
+                    checkpoint = output / 'episode_memory' / 'handoff-request.json'
+                    self.assertEqual(json.loads(checkpoint.read_text()), {'tool': 'finish'})
+                    return arguments, refused
                 else:
                     self.assertEqual(len(revisions), 2)
                     self.assertEqual(revisions[1], revisions[0] + 1)
                     self.assertIn('Left drawer checked.', str(init['notes']))
-                    closed = await use('finish', {'outcome':'achieved','reason':'Fixture completed.'})
+                    arguments = {'outcome': 'achieved', 'reason': 'Fixture completed.'}
+                    closed = await use('finish', arguments)
                     self.assertTrue(closed['closed'])
-                    results.append(closed)
+                    return arguments, closed
 
         def segment(project, path, timeout, on_start):
-            asyncio.run(use_tools())
-            events = []
-            if results:
-                events = [{'type':'assistant','message':{'content':[{'type':'tool_use','id':'toolu_done',
-                    'name':'mcp__manipulation__finish','input':{'outcome':'achieved','reason':'Fixture completed.'}}]}},
-                    {'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':'toolu_done',
-                    'content':[{'type':'text','text':json.dumps(results[0])}]}]}}]
+            arguments, result = asyncio.run(use_tools())
+            call_id = f'toolu_finish_{len(revisions)}'
+            events = [{'type':'assistant','message':{'content':[{'type':'tool_use','id':call_id,
+                'name':'mcp__manipulation__finish','input':arguments}]}},
+                {'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':call_id,
+                'content':[{'type':'text','text':json.dumps(result)}]}]}}]
             (path / 'model_events.jsonl').write_text(''.join(json.dumps(e)+'\n' for e in events))
-            return ClientRunResult(0, False, time.time(), .1, 1, bool(results),
-                                   None if results else 'memory_handoff')
+            return ClientRunResult(0, False, time.time(), .1, 1, result['closed'],
+                                   None if result['closed'] else 'memory_handoff')
         with patch.object(ClaudeAdapter,'probe',return_value=ClientCapability('claude','available')), patch.object(ClaudeAdapter,'run',side_effect=segment):
             status = controller.main(['--client','claude','--model','fixture','--instruction','Inspect drawer.',
                 '--experiment-arm','memory','--rolling-handoff-steps','1','--output',str(output),
