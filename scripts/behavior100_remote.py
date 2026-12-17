@@ -229,15 +229,13 @@ def assets(manifest, data_root):
     for task in manifest['tasks']:
         if task.get('catalog_task_spec'):
             from manipulation_agent.tasks.catalog_tasks import load_catalog_spec
-            from manipulation_agent.batch.asset_preflight import inspect_model_assets
+            from manipulation_agent.batch.asset_preflight import inspect_model_assets, scene_models
             path = Path(task['catalog_task_spec'])
             if hashlib.sha256(path.read_bytes()).hexdigest() != task['catalog_task_spec_sha256']:
                 raise ValueError('Frozen catalog specification changed')
             spec = load_catalog_spec(path)
             scene = json.loads((path.parent / spec['frozen_instance']['path']).read_text())
-            models = {(obj['args']['category'], obj['args']['model'])
-                      for obj in scene['objects_info']['init_info'].values()
-                      if obj['class_name'] == 'DatasetObject'}
+            models = scene_models(scene, data_root / 'data/omnigibson/behavior-1k-assets')
             check = inspect_model_assets(models, data_root / 'data/omnigibson/behavior-1k-assets')
             definition = data_root / 'src/BEHAVIOR-1K/bddl3/bddl/activity_definitions' / spec['task'] / 'problem0.bddl'
             matches = (hashlib.sha256(definition.read_bytes()).hexdigest() == spec['bddl_sha256'] == task['bddl_sha256']
@@ -255,13 +253,12 @@ def assets(manifest, data_root):
             custom = json.loads(custom_path.read_text())
             if custom.get('standalone_scene'):
                 from manipulation_agent.tasks.custom_tasks import load_spec
-                from manipulation_agent.batch.asset_preflight import inspect_model_assets, inspect_particle_system_assets
+                from manipulation_agent.batch.asset_preflight import inspect_model_assets, inspect_particle_system_assets, scene_models
                 custom, validation = load_spec(custom_path, require_frozen=True)
                 frozen = Path(validation['scene_path'])
                 data = json.loads(frozen.read_text())
                 assets_root = data_root / 'data/omnigibson/behavior-1k-assets'
-                models = {(o['args']['category'], o['args']['model'])
-                          for o in data['objects_info']['init_info'].values() if o['class_name'] == 'DatasetObject'}
+                models = scene_models(data, assets_root)
                 check = inspect_model_assets(models, assets_root)
                 systems = {r['system'] for r in custom['evaluation']['predicates'].values() if r.get('system')}
                 particles = [inspect_particle_system_assets(s, assets_root) for s in sorted(systems)]

@@ -319,6 +319,9 @@ class CustomTaskBackend(RGBBackend):
                 args = {k:item[k] for k in ('name','category','model','prim_type','fixed_base','scale') if k in item}
                 scene['objects_info']['init_info'][name] = {
                     'class_module':'omnigibson.objects.dataset_object', 'class_name':'DatasetObject', 'args':args}
+                if 'visual_contents' in item:
+                    from .food_mesh import configure_dish
+                    configure_dish(scene['objects_info']['init_info'][name], item['visual_contents'])
                 scene['state']['registry']['object_registry'][name] = {
                     'is_asleep':False, 'root_link':{
                         'pos':item['position'], 'ori':item.get('orientation',[0.,0.,0.,1.]),

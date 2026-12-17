@@ -83,6 +83,21 @@ def inspect_particle_system_assets(system_name, asset_root):
             'missing_assets': [str(p.relative_to(asset_root)) for p in required if not p.is_file()]}
 
 
+def scene_models(data, asset_root):
+    models = set()
+    for entry in data['objects_info']['init_info'].values():
+        if entry.get('class_name') not in ('DatasetObject', 'DishWithContents'):
+            continue
+        args = entry['args']
+        models.add((args['category'], args['model']))
+        if entry['class_name'] == 'DishWithContents':
+            from ..executors.food_mesh import verified_food_asset
+            food = args['load_config']['visual_contents']
+            verified_food_asset(asset_root, food)
+            models.add((food['category'], food['model']))
+    return models
+
+
 def inspect_scene_assets(template, instance, asset_root, scene, *, task_name=None):
     asset_root = Path(asset_root)
     deferred = []
@@ -91,13 +106,7 @@ def inspect_scene_assets(template, instance, asset_root, scene, *, task_name=Non
     full = selected.with_name(selected.name.replace('-partial_rooms', ''))
     if full != selected and full.is_file():
         restore_static_floor_geometry(data, json.loads(full.read_text()))
-    models = set()
-    for entry in data['objects_info']['init_info'].values():
-        if entry.get('class_name') != 'DatasetObject':
-            continue
-        args = entry['args']
-        category, model = args['category'], args['model']
-        models.add((category, model))
+    models = scene_models(data, asset_root)
     dependencies = inspect_model_assets(models, asset_root)
     layout = asset_root / 'scenes' / scene / 'layout'
     return {**dependencies,
